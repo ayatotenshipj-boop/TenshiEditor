@@ -1371,7 +1371,7 @@ private fun CleanPreviewViewport(
                     )
 
                     // Reset framing button ONLY when reframed
-                    if (slotKind is SlotKind.Winner && selectedSlot != null) {
+                    if (slotKind is SlotKind.Winner) {
                         val isCropped = slotKind.crop.scale > 1.01f ||
                             abs(slotKind.crop.tx) > 0.01f ||
                             abs(slotKind.crop.ty) > 0.01f

@@ -1148,19 +1148,24 @@ class EditorViewModel(
     private fun clampCropY(cropY: Float): Float =
         runCatching { coreBridge.clampBoxCropY(cropY) }.getOrElse { cropY.coerceIn(-0.5f, 0.5f) }
 
+    /**
+     * Clamps [requestedSlip] strictly inside `[0, clipFrames - 1]` so the user's chosen clip
+     * moment is never wiped back to `0` on a longer trailing slot (both [PreviewPlayer] and
+     * [VideoExporter] loop seamlessly when a slot extends past the clip's end).
+     */
     private fun clampSlip(
         requestedSlip: Long,
         clipDurationUs: Long,
-        slotFrames: Long,
+        @Suppress("UNUSED_PARAMETER") slotFrames: Long,
         fps: Int,
-        speed: Float,
+        @Suppress("UNUSED_PARAMETER") speed: Float,
     ): Long = runCatching {
         coreBridge.clampSlipFrameWithSpeed(
             requestedSlip = requestedSlip,
             clipDurationUs = clipDurationUs,
-            slotFrames = slotFrames.coerceAtLeast(1L),
+            slotFrames = 1L,
             fps = fps,
-            speed = speed,
+            speed = 1.0f,
         )
     }.getOrDefault(requestedSlip.coerceAtLeast(0L))
 

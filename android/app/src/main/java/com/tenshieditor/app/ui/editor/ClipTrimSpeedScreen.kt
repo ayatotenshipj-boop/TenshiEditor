@@ -109,7 +109,6 @@ import com.tenshieditor.core.BoxSide
 import com.tenshieditor.core.CropTransform
 import kotlinx.coroutines.delay
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -154,11 +153,11 @@ fun ClipTrimSpeedScreen(
 
     val inPointSec = slipFrame.toDouble() / safeFps.toDouble()
     val consumedSec = slotDurSec * speed.toDouble()
-    // Matches Rust `clamp_slip_frame_with_speed` 1:1 so Apply never jumps backward from preview.
-    val maxSlipFrame = remember(safeClipDurUs, safeFps, slotDurationFrames, speed) {
+    // Allow picking any starting moment inside the clip; both PreviewPlayer and VideoExporter
+    // loop seamlessly if the slot lasts longer than the remaining clip tail.
+    val maxSlipFrame = remember(safeClipDurUs, safeFps) {
         val clipFrames = (safeClipDurUs * safeFps) / 1_000_000L
-        val consumedFrames = ceil(slotDurationFrames.coerceAtLeast(1L).toDouble() * speed.toDouble()).toLong()
-        (clipFrames - consumedFrames).coerceAtLeast(0L)
+        (clipFrames - 1L).coerceAtLeast(0L)
     }
 
     LaunchedEffect(maxSlipFrame) {

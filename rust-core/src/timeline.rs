@@ -625,7 +625,6 @@ pub fn build_export_plan(
         let start_us = frame_to_us(slot.start_frame, fps);
         let end_us = frame_to_us(slot.end_frame, fps);
         let duration_us = end_us - start_us;
-        let slot_frames = slot.end_frame - slot.start_frame;
 
         let kind = match &slot.kind {
             SlotKind::BoxSplit { box_id } => {
@@ -633,19 +632,21 @@ pub fn build_export_plan(
                 let geometry = compute_box_split_rects(width, height)?;
                 let speed_a = clamp_clip_speed(clip_box.clip_a_speed);
                 let speed_b = clamp_clip_speed(clip_box.clip_b_speed);
+                // VideoExporter loops seamlessly when slot_frames * speed > remaining clip tail,
+                // so preserve the user's chosen starting moment anywhere inside [0, clip_frames - 1].
                 let safe_slip_a = clamp_slip_frame_with_speed(
                     clip_box.clip_a_slip_frame,
                     clip_box.clip_a.duration_us,
-                    slot_frames,
+                    1,
                     fps,
-                    speed_a,
+                    1.0,
                 );
                 let safe_slip_b = clamp_slip_frame_with_speed(
                     clip_box.clip_b_slip_frame,
                     clip_box.clip_b.duration_us,
-                    slot_frames,
+                    1,
                     fps,
-                    speed_b,
+                    1.0,
                 );
                 ExportSlotKind::BoxSplit {
                     clip_a_uri: clip_box.clip_a.uri.clone(),
@@ -669,13 +670,8 @@ pub fn build_export_plan(
             } => {
                 let clip = resolve_winner_clip(project, slot)?;
                 let safe_speed = clamp_clip_speed(*speed);
-                let safe_slip = clamp_slip_frame_with_speed(
-                    *slip_frame,
-                    clip.duration_us,
-                    slot_frames,
-                    fps,
-                    safe_speed,
-                );
+                let safe_slip =
+                    clamp_slip_frame_with_speed(*slip_frame, clip.duration_us, 1, fps, 1.0);
                 ExportSlotKind::Winner {
                     clip_uri: clip.uri.clone(),
                     clip_duration_us: clip.duration_us,
@@ -1009,5 +1005,35 @@ mod tests {
             ty: f32::NEG_INFINITY,
         });
         assert_eq!(nan_crop, CropTransform::default());
+    }
+
+    #[test]
+    fn export_plan_preserves_user_slip_when_slot_exceeds_clip_duration() {
+        let mut proj = sample_project();
+        // Make slot-1 10 seconds long (600 frames) at 1.5x speed on a 5-second clip (300 frames)
+        // with slip_frame = 90 (1.5s). Exporter loops seamlessly, so slip_us must stay 1.5s.
+        proj.slots[1].end_frame = 660;
+        if let SlotKind::Winner {
+            ref mut slip_frame,
+            ref mut speed,
+            ..
+        } = proj.slots[1].kind
+        {
+            *slip_frame = 90;
+            *speed = 1.5;
+        }
+        let caps = DeviceCapabilities {
+            has_hw_h264: true,
+            has_hw_hevc: true,
+            has_hw_av1: false,
+        };
+        let plan = build_export_plan(&proj, caps, ExportProfile::SmoothEditing).expect("plan");
+        match &plan.slots[1].kind {
+            ExportSlotKind::Winner { slip_us, speed, .. } => {
+                assert_eq!(*slip_us, frame_to_us(90, 60));
+                assert!((*speed - 1.5).abs() < 1e-6);
+            }
+            _ => panic!("expected Winner slot"),
+        }
     }
 }
