@@ -80,7 +80,26 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add aarch64-linux-android
-          cargo install --locked cargo-ndk
+
+      - name: Cache Cargo Android cross-compile & cargo-ndk
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust-core/target/
+          key: ${{ runner.os }}-cargo-android-${{ hashFiles('rust-core/Cargo.lock', 'rust-core/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-android-
+
+      - name: Ensure cargo-ndk is installed
+        working-directory: rust-core
+        run: |
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install --locked cargo-ndk
+          fi
 
       - name: Cross-compile rust-core for arm64-v8a (16 KB aligned)
         working-directory: rust-core
