@@ -60,16 +60,16 @@ class EditorViewModelTest {
     )
 
     @Test
-    fun box_defaults_to_top_bottom_and_supports_inheritance_and_isolated_override() = runTest {
+    fun box_defaults_to_top_bottom_and_supports_inheritance_and_isolated_override() = runTest(testDispatcher) {
         val bridge = FakeCoreBridge()
-        val repo = FileProjectRepository(tempFolder.newFolder("proj_editor"), bridge)
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_editor"), bridge, ioDispatcher = testDispatcher)
         val settingsRepo = object : SettingsRepository {
             private val flow = MutableStateFlow(AppSettings())
             override val settings: StateFlow<AppSettings> = flow.asStateFlow()
             override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
         }
         val created = repo.createProject("Edit 1", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
-        val vm = EditorViewModel(repo, settingsRepo, bridge)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
 
         vm.onEvent(EditorUiEvent.LoadProject(created.id))
         advanceUntilIdle()
@@ -114,16 +114,16 @@ class EditorViewModelTest {
     }
 
     @Test
-    fun sensitivity_slider_updates_markers_without_rerunning_pcm_analysis() = runTest {
+    fun sensitivity_slider_updates_markers_without_rerunning_pcm_analysis() = runTest(testDispatcher) {
         val bridge = FakeCoreBridge()
-        val repo = FileProjectRepository(tempFolder.newFolder("proj_sens"), bridge)
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_sens"), bridge, ioDispatcher = testDispatcher)
         val settingsRepo = object : SettingsRepository {
             private val flow = MutableStateFlow(AppSettings())
             override val settings: StateFlow<AppSettings> = flow.asStateFlow()
             override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
         }
         val created = repo.createProject("Beat Edit", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
-        val vm = EditorViewModel(repo, settingsRepo, bridge)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
 
         vm.onEvent(EditorUiEvent.LoadProject(created.id))
         advanceUntilIdle()

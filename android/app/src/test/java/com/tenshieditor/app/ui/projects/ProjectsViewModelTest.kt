@@ -47,7 +47,11 @@ class ProjectsViewModelTest {
     }
 
     private fun createVm(hasHwAv1: Boolean = false): ProjectsViewModel {
-        val repo = FileProjectRepository(tempFolder.newFolder("projects"), FakeCoreBridge())
+        val repo = FileProjectRepository(
+            projectsDir = tempFolder.newFolder("projects"),
+            coreBridge = FakeCoreBridge(),
+            ioDispatcher = testDispatcher,
+        )
         val settingsRepo = object : SettingsRepository {
             private val flow = MutableStateFlow(AppSettings())
             override val settings: StateFlow<AppSettings> = flow.asStateFlow()
@@ -61,7 +65,7 @@ class ProjectsViewModelTest {
     }
 
     @Test
-    fun creating_project_with_blank_name_generates_default_name_and_respects_3x4_or_4x5() = runTest {
+    fun creating_project_with_blank_name_generates_default_name_and_respects_3x4_or_4x5() = runTest(testDispatcher) {
         val vm = createVm()
         vm.onEvent(
             ProjectsUiEvent.CreateProject(
@@ -81,7 +85,7 @@ class ProjectsViewModelTest {
     }
 
     @Test
-    fun rename_duplicate_delete_project_updates_state_atomically() = runTest {
+    fun rename_duplicate_delete_project_updates_state_atomically() = runTest(testDispatcher) {
         val vm = createVm()
         vm.onEvent(
             ProjectsUiEvent.CreateProject(

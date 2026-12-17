@@ -5,6 +5,7 @@ import com.tenshieditor.core.AspectRatio
 import com.tenshieditor.core.Fps
 import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.VideoCodec
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -31,6 +32,7 @@ class FileProjectRepository(
     private val projectsDir: File,
     private val coreBridge: CoreBridge,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ProjectRepository {
 
     private val writeMutex = Mutex()
@@ -39,7 +41,7 @@ class FileProjectRepository(
         projectsDir.mkdirs()
     }
 
-    override suspend fun listProjects(): List<ProjectState> = withContext(Dispatchers.IO) {
+    override suspend fun listProjects(): List<ProjectState> = withContext(ioDispatcher) {
         val files = projectsDir.listFiles { file ->
             file.isFile && file.extension.equals("json", ignoreCase = true)
         } ?: return@withContext emptyList()
@@ -49,7 +51,7 @@ class FileProjectRepository(
         }.sortedByDescending { it.updatedAtEpochMs }
     }
 
-    override suspend fun getProject(id: String): ProjectState? = withContext(Dispatchers.IO) {
+    override suspend fun getProject(id: String): ProjectState? = withContext(ioDispatcher) {
         val file = projectFile(id)
         if (!file.exists()) return@withContext null
         runCatching { coreBridge.deserializeProjectJson(file.readText()) }.getOrNull()
@@ -60,7 +62,7 @@ class FileProjectRepository(
         aspectRatio: AspectRatio,
         fps: Fps,
         codec: VideoCodec,
-    ): ProjectState = withContext(Dispatchers.IO) {
+    ): ProjectState = withContext(ioDispatcher) {
         val existingCount = listProjects().size
         val resolvedName = name.trim().ifEmpty { "Projeto ${existingCount + 1}" }
         val project = ProjectState(
@@ -79,13 +81,13 @@ class FileProjectRepository(
         project
     }
 
-    override suspend fun saveProject(project: ProjectState): ProjectState = withContext(Dispatchers.IO) {
+    override suspend fun saveProject(project: ProjectState): ProjectState = withContext(ioDispatcher) {
         val updated = project.copy(updatedAtEpochMs = clockMs())
         writeProjectAtomic(updated)
         updated
     }
 
-    override suspend fun renameProject(id: String, newName: String): ProjectState? = withContext(Dispatchers.IO) {
+    override suspend fun renameProject(id: String, newName: String): ProjectState? = withContext(ioDispatcher) {
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) return@withContext null
         val current = getProject(id) ?: return@withContext null
@@ -94,7 +96,7 @@ class FileProjectRepository(
         renamed
     }
 
-    override suspend fun duplicateProject(id: String): ProjectState? = withContext(Dispatchers.IO) {
+    override suspend fun duplicateProject(id: String): ProjectState? = withContext(ioDispatcher) {
         val current = getProject(id) ?: return@withContext null
         val duplicated = current.copy(
             id = UUID.randomUUID().toString(),
@@ -105,7 +107,7 @@ class FileProjectRepository(
         duplicated
     }
 
-    override suspend fun deleteProject(id: String) = withContext(Dispatchers.IO) {
+    override suspend fun deleteProject(id: String) = withContext(ioDispatcher) {
         val file = projectFile(id)
         if (file.exists()) {
             file.delete()

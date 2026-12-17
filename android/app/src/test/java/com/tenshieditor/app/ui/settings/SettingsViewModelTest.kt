@@ -47,7 +47,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun settings_hides_and_rejects_av1_when_hardware_encoder_unavailable_and_clears_cache() = runTest {
+    fun settings_hides_and_rejects_av1_when_hardware_encoder_unavailable_and_clears_cache() = runTest(testDispatcher) {
         val cacheManager = CacheManager(tempFolder.newFolder("cache"))
         File(cacheManager.proxiesDir, "proxy.mp4").writeBytes(ByteArray(1024))
 
@@ -71,7 +71,14 @@ class SettingsViewModelTest {
             },
         )
 
-        val vm = SettingsViewModel(settingsRepo, cacheManager, detector, updater, "0.1.0")
+        val vm = SettingsViewModel(
+            settingsRepository = settingsRepo,
+            cacheManager = cacheManager,
+            codecDetector = detector,
+            updater = updater,
+            appVersion = "0.1.0",
+            ioDispatcher = testDispatcher,
+        )
         vm.onEvent(SettingsUiEvent.RefreshStorage)
         advanceUntilIdle()
         assertEquals(1024L, vm.state.value.cacheUsage.previewProxiesBytes)

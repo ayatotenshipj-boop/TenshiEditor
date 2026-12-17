@@ -18,6 +18,7 @@ import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.SlotKind
 import com.tenshieditor.core.SplitAxis
 import com.tenshieditor.core.TimelineSlot
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -125,6 +126,7 @@ class EditorViewModel(
     private val settingsRepository: SettingsRepository,
     private val coreBridge: CoreBridge,
     private val waveformBucketCount: Int = 240,
+    private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -209,7 +211,7 @@ class EditorViewModel(
         val currentProject = _state.value.project ?: return
         val fps = _state.value.fpsInt
         viewModelScope.launch {
-            val analysis = withContext(Dispatchers.Default) {
+            val analysis = withContext(defaultDispatcher) {
                 val beats = coreBridge.detectBeatsPcm(event.monoSamples, event.sampleRate)
                 val peaks = coreBridge.computeWaveformPeaks(event.monoSamples, waveformBucketCount)
                 val totalFrames = coreBridge.snapUsToFrame(event.durationUs, fps).coerceAtLeast(fps.toLong())
@@ -269,7 +271,7 @@ class EditorViewModel(
         val fps = _state.value.fpsInt
         viewModelScope.launch {
             runCatching {
-                withContext(Dispatchers.Default) {
+                withContext(defaultDispatcher) {
                     if (fileName.lowercase().endsWith(".amproj")) {
                         coreBridge.parseAmprojBytes(bytes, fps)
                     } else {

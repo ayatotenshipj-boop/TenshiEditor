@@ -16,6 +16,7 @@ import com.tenshieditor.core.DeviceCapabilities
 import com.tenshieditor.core.ExportProfile
 import com.tenshieditor.core.UpdateInfo
 import com.tenshieditor.core.VideoCodec
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -66,6 +67,7 @@ class SettingsViewModel(
     private val codecDetector: HardwareCodecDetector,
     private val updater: GitHubUpdater,
     private val appVersion: String,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -106,7 +108,7 @@ class SettingsViewModel(
             is SettingsUiEvent.SetCacheLimit -> {
                 updateSettings { it.copy(cacheLimit = event.preset) }
                 viewModelScope.launch {
-                    val updated = withContext(Dispatchers.IO) {
+                    val updated = withContext(ioDispatcher) {
                         cacheManager.enforceLimit(event.preset.bytes)
                     }
                     _state.update { it.copy(cacheUsage = updated) }
@@ -126,14 +128,14 @@ class SettingsViewModel(
 
     private fun refreshCache() {
         viewModelScope.launch {
-            val usage = withContext(Dispatchers.IO) { cacheManager.usageBreakdown() }
+            val usage = withContext(ioDispatcher) { cacheManager.usageBreakdown() }
             _state.update { it.copy(cacheUsage = usage) }
         }
     }
 
     private fun clearCache() {
         viewModelScope.launch {
-            val usage = withContext(Dispatchers.IO) { cacheManager.clearCache() }
+            val usage = withContext(ioDispatcher) { cacheManager.clearCache() }
             _state.update { it.copy(cacheUsage = usage) }
             _effects.send(SettingsUiEffect.ShowMessage("Cache limpo com segurança."))
         }
