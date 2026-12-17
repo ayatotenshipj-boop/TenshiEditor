@@ -62,8 +62,14 @@ pub enum BoxSide {
 
 pub const MIN_CLIP_SPEED: f32 = 0.25;
 pub const MAX_CLIP_SPEED: f32 = 4.0;
+pub const MIN_AUDIO_VOLUME: f32 = 0.0;
+pub const MAX_AUDIO_VOLUME: f32 = 1.5;
 
 fn default_speed() -> f32 {
+    1.0
+}
+
+fn default_volume() -> f32 {
     1.0
 }
 
@@ -99,12 +105,20 @@ pub struct ClipBox {
     #[serde(default)]
     pub clip_a_crop_x: f32,
     pub clip_a_crop_y: f32,
+    #[serde(default = "default_volume")]
+    pub clip_a_volume: f32,
+    #[serde(default = "default_true")]
+    pub clip_a_muted: bool,
     pub clip_b_slip_frame: i64,
     #[serde(default = "default_speed")]
     pub clip_b_speed: f32,
     #[serde(default)]
     pub clip_b_crop_x: f32,
     pub clip_b_crop_y: f32,
+    #[serde(default = "default_volume")]
+    pub clip_b_volume: f32,
+    #[serde(default = "default_true")]
+    pub clip_b_muted: bool,
 }
 
 impl Default for ClipBox {
@@ -118,10 +132,14 @@ impl Default for ClipBox {
             clip_a_speed: default_speed(),
             clip_a_crop_x: 0.0,
             clip_a_crop_y: 0.0,
+            clip_a_volume: default_volume(),
+            clip_a_muted: true,
             clip_b_slip_frame: 0,
             clip_b_speed: default_speed(),
             clip_b_crop_x: 0.0,
             clip_b_crop_y: 0.0,
+            clip_b_volume: default_volume(),
+            clip_b_muted: true,
         }
     }
 }
@@ -167,6 +185,10 @@ pub enum SlotKind {
         crop: CropTransform,
         #[serde(default = "default_true")]
         inherit_timing: bool,
+        #[serde(default = "default_volume")]
+        volume: f32,
+        #[serde(default = "default_true")]
+        muted: bool,
     },
     Clip {
         clip: ClipRef,
@@ -175,6 +197,10 @@ pub enum SlotKind {
         speed: f32,
         #[serde(default)]
         crop: CropTransform,
+        #[serde(default = "default_volume")]
+        volume: f32,
+        #[serde(default)]
+        muted: bool,
     },
 }
 
@@ -226,6 +252,10 @@ pub struct ProjectState {
     pub codec: VideoCodec,
     pub audio_uri: Option<String>,
     pub audio_is_aac_compatible: bool,
+    #[serde(default = "default_volume")]
+    pub audio_volume: f32,
+    #[serde(default)]
+    pub audio_muted: bool,
     pub updated_at_epoch_ms: i64,
     pub boxes: Vec<ClipBox>,
     pub slots: Vec<TimelineSlot>,
@@ -251,6 +281,8 @@ impl Default for ProjectState {
             codec: VideoCodec::H264,
             audio_uri: None,
             audio_is_aac_compatible: false,
+            audio_volume: default_volume(),
+            audio_muted: false,
             updated_at_epoch_ms: 0,
             boxes: Vec::new(),
             slots: Vec::new(),
@@ -294,12 +326,16 @@ pub enum ExportSlotKind {
         clip_a_speed: f32,
         clip_a_crop_x: f32,
         clip_a_crop_y: f32,
+        clip_a_volume: f32,
+        clip_a_muted: bool,
         clip_b_uri: String,
         clip_b_duration_us: i64,
         clip_b_slip_us: i64,
         clip_b_speed: f32,
         clip_b_crop_x: f32,
         clip_b_crop_y: f32,
+        clip_b_volume: f32,
+        clip_b_muted: bool,
         geometry: BoxSplitGeometry,
     },
     Winner {
@@ -308,6 +344,8 @@ pub enum ExportSlotKind {
         slip_us: i64,
         speed: f32,
         crop: CropTransform,
+        volume: f32,
+        muted: bool,
     },
     Clip {
         clip_uri: String,
@@ -315,6 +353,8 @@ pub enum ExportSlotKind {
         slip_us: i64,
         speed: f32,
         crop: CropTransform,
+        volume: f32,
+        muted: bool,
     },
 }
 
@@ -336,6 +376,8 @@ pub struct ExportPlan {
     pub keyframe_interval_frames: u32,
     pub can_copy_audio: bool,
     pub audio_uri: Option<String>,
+    pub audio_volume: f32,
+    pub audio_muted: bool,
     pub total_frames: i64,
     pub total_duration_us: i64,
     pub slots: Vec<ExportSlotPlan>,
@@ -384,6 +426,15 @@ pub fn compute_box_split_rects(
 pub fn clamp_clip_speed(speed: f32) -> f32 {
     if speed.is_finite() {
         speed.clamp(MIN_CLIP_SPEED, MAX_CLIP_SPEED)
+    } else {
+        1.0
+    }
+}
+
+/// Clamps audio volume multiplier to `[0.0, 1.5]` (0%–150%), replacing non-finite values with `1.0`.
+pub fn clamp_audio_volume(volume: f32) -> f32 {
+    if volume.is_finite() {
+        volume.clamp(MIN_AUDIO_VOLUME, MAX_AUDIO_VOLUME)
     } else {
         1.0
     }
@@ -606,6 +657,8 @@ pub fn split_slot_at_frame(
             slip_frame,
             speed,
             crop,
+            volume,
+            muted,
             ..
         } => {
             let clip_dur = resolve_winner_clip(project, slot)
@@ -619,6 +672,8 @@ pub fn split_slot_at_frame(
                 speed: *speed,
                 crop: *crop,
                 inherit_timing: false,
+                volume: *volume,
+                muted: *muted,
             }
         }
         SlotKind::Clip {
@@ -626,6 +681,8 @@ pub fn split_slot_at_frame(
             slip_frame,
             speed,
             crop,
+            volume,
+            muted,
         } => SlotKind::Clip {
             clip: clip.clone(),
             slip_frame: advance_slip_frame(
@@ -637,6 +694,8 @@ pub fn split_slot_at_frame(
             ),
             speed: *speed,
             crop: *crop,
+            volume: *volume,
+            muted: *muted,
         },
     };
 
@@ -823,6 +882,8 @@ pub fn append_free_clip_slot(
             slip_frame: 0,
             speed: 1.0,
             crop: CropTransform::default(),
+            volume: default_volume(),
+            muted: false,
         },
     });
     out
@@ -874,6 +935,8 @@ fn shift_slot_kind_slip(
             slip_frame,
             speed,
             crop,
+            volume,
+            muted,
             ..
         } => {
             let dur = resolve_winner_clip(project, slot)
@@ -887,6 +950,8 @@ fn shift_slot_kind_slip(
                 speed: *speed,
                 crop: *crop,
                 inherit_timing: false,
+                volume: *volume,
+                muted: *muted,
             }
         }
         SlotKind::Clip {
@@ -894,6 +959,8 @@ fn shift_slot_kind_slip(
             slip_frame,
             speed,
             crop,
+            volume,
+            muted,
         } => SlotKind::Clip {
             clip: clip.clone(),
             slip_frame: advance_slip_frame(
@@ -905,6 +972,8 @@ fn shift_slot_kind_slip(
             ),
             speed: *speed,
             crop: *crop,
+            volume: *volume,
+            muted: *muted,
         },
     })
 }
@@ -1160,12 +1229,16 @@ pub fn build_export_plan(
                     clip_a_speed: speed_a,
                     clip_a_crop_x: clamp_box_crop_y(clip_box.clip_a_crop_x),
                     clip_a_crop_y: clamp_box_crop_y(clip_box.clip_a_crop_y),
+                    clip_a_volume: clamp_audio_volume(clip_box.clip_a_volume),
+                    clip_a_muted: clip_box.clip_a_muted,
                     clip_b_uri: clip_box.clip_b.uri.clone(),
                     clip_b_duration_us: clip_box.clip_b.duration_us,
                     clip_b_slip_us: frame_to_us(safe_slip_b, fps),
                     clip_b_speed: speed_b,
                     clip_b_crop_x: clamp_box_crop_y(clip_box.clip_b_crop_x),
                     clip_b_crop_y: clamp_box_crop_y(clip_box.clip_b_crop_y),
+                    clip_b_volume: clamp_audio_volume(clip_box.clip_b_volume),
+                    clip_b_muted: clip_box.clip_b_muted,
                     geometry,
                 }
             }
@@ -1173,6 +1246,8 @@ pub fn build_export_plan(
                 slip_frame,
                 speed,
                 crop,
+                volume,
+                muted,
                 ..
             } => {
                 let clip = resolve_winner_clip(project, slot)?;
@@ -1185,6 +1260,8 @@ pub fn build_export_plan(
                     slip_us: frame_to_us(safe_slip, fps),
                     speed: safe_speed,
                     crop: clamp_crop_transform(*crop),
+                    volume: clamp_audio_volume(*volume),
+                    muted: *muted,
                 }
             }
             SlotKind::Clip {
@@ -1192,6 +1269,8 @@ pub fn build_export_plan(
                 slip_frame,
                 speed,
                 crop,
+                volume,
+                muted,
             } => {
                 let safe_speed = clamp_clip_speed(*speed);
                 let safe_slip =
@@ -1202,6 +1281,8 @@ pub fn build_export_plan(
                     slip_us: frame_to_us(safe_slip, fps),
                     speed: safe_speed,
                     crop: clamp_crop_transform(*crop),
+                    volume: clamp_audio_volume(*volume),
+                    muted: *muted,
                 }
             }
         };
@@ -1217,6 +1298,18 @@ pub fn build_export_plan(
 
     let total_frames = project.slots.last().map_or(0, |s| s.end_frame);
     let total_duration_us = frame_to_us(total_frames, fps);
+    let safe_audio_volume = clamp_audio_volume(project.audio_volume);
+    let any_clip_audio_active = export_slots.iter().any(|s| match &s.kind {
+        ExportSlotKind::BoxSplit {
+            clip_a_muted,
+            clip_a_volume,
+            clip_b_muted,
+            clip_b_volume,
+            ..
+        } => (!clip_a_muted && *clip_a_volume > 0.001) || (!clip_b_muted && *clip_b_volume > 0.001),
+        ExportSlotKind::Winner { muted, volume, .. }
+        | ExportSlotKind::Clip { muted, volume, .. } => !muted && *volume > 0.001,
+    });
 
     Ok(ExportPlan {
         width,
@@ -1224,8 +1317,14 @@ pub fn build_export_plan(
         fps,
         codec: project.codec,
         keyframe_interval_frames,
-        can_copy_audio: project.audio_uri.is_some() && project.audio_is_aac_compatible,
+        can_copy_audio: project.audio_uri.is_some()
+            && project.audio_is_aac_compatible
+            && !project.audio_muted
+            && (safe_audio_volume - 1.0).abs() < 0.01
+            && !any_clip_audio_active,
         audio_uri: project.audio_uri.clone(),
+        audio_volume: safe_audio_volume,
+        audio_muted: project.audio_muted,
         total_frames,
         total_duration_us,
         slots: export_slots,
@@ -1284,10 +1383,14 @@ mod tests {
             clip_a_speed: 1.5,
             clip_a_crop_x: 0.15,
             clip_a_crop_y: -0.1,
+            clip_a_volume: 1.0,
+            clip_a_muted: true,
             clip_b_slip_frame: 0,
             clip_b_speed: 1.0,
             clip_b_crop_x: -0.25,
             clip_b_crop_y: 0.2,
+            clip_b_volume: 1.0,
+            clip_b_muted: true,
         };
         ProjectState {
             schema_version: 3,
@@ -1298,6 +1401,8 @@ mod tests {
             codec: VideoCodec::H264,
             audio_uri: Some("content://media/external/audio/1".to_string()),
             audio_is_aac_compatible: true,
+            audio_volume: 1.0,
+            audio_muted: false,
             updated_at_epoch_ms: 1_700_000_000_000,
             boxes: vec![box1],
             slots: vec![
@@ -1329,6 +1434,8 @@ mod tests {
                             ty: -0.02,
                         },
                         inherit_timing: true,
+                        volume: 1.0,
+                        muted: true,
                     },
                 },
             ],

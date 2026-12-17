@@ -66,8 +66,10 @@ class ExportViewModelTest {
             codec = VideoCodec.H264,
             audioUri = null,
             audioIsAacCompatible = false,
+            audioVolume = 1.0f,
+            audioMuted = false,
             updatedAtEpochMs = 0L,
-            boxes = listOf(ClipBox("b1", "Caixa 1", clip, clip, 0L, 1.0f, 0.0f, 0.0f, 0L, 1.0f, 0.0f, 0.0f)),
+            boxes = listOf(ClipBox("b1", "Caixa 1", clip, clip, 0L, 1.0f, 0.0f, 0.0f, 1.0f, true, 0L, 1.0f, 0.0f, 0.0f, 1.0f, true)),
             slots = listOf(
                 TimelineSlot(
                     id = "s0",

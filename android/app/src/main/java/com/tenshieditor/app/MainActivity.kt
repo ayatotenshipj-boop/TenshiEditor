@@ -58,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.tenshieditor.app.core.CacheManager
 import com.tenshieditor.app.core.CoreBridge
+import com.tenshieditor.app.core.MediaUriValidator
 import com.tenshieditor.app.media.AudioPcmDecoder
 import com.tenshieditor.app.media.ExportResolutionPreset
 import com.tenshieditor.app.media.ExportService
@@ -67,6 +68,7 @@ import com.tenshieditor.app.media.MediaStoreExportOutputPublisher
 import com.tenshieditor.app.media.PreviewProxyManager
 import com.tenshieditor.app.media.PublishedExport
 import com.tenshieditor.app.media.PublishingExportRunner
+import com.tenshieditor.app.media.VideoAudioExtractor
 import com.tenshieditor.app.ui.editor.ClipTrimSpeedScreen
 import com.tenshieditor.app.ui.editor.EditorRoute
 import com.tenshieditor.app.ui.editor.EditorUiEvent
@@ -116,6 +118,7 @@ private const val PICKER_REPLACE_BOX = "replace_box"
 private const val PICKER_OVERRIDE_WINNER = "override_winner"
 private const val PICKER_ADD_FREE_CLIP = "add_free_clip"
 private const val PICKER_REPLACE_FREE_CLIP = "replace_free_clip"
+private const val PICKER_EXTRACT_AUDIO = "extract_audio"
 
 private data class ActiveTrimTarget(
     val isBoxMode: Boolean,
@@ -271,6 +274,7 @@ class MainActivity : ComponentActivity() {
         var pendingExportFpsOverride by rememberSaveable { mutableStateOf<Int?>(null) }
         var exportDialogProject by remember { mutableStateOf<ProjectState?>(null) }
         var activeTrimTarget by remember { mutableStateOf<ActiveTrimTarget?>(null) }
+        var audioExtractProgress by remember { mutableStateOf<Float?>(null) }
 
         val exportState by exportViewModel.state.collectAsStateWithLifecycle()
         val appSettings by settingsRepository.settings.collectAsStateWithLifecycle()
@@ -368,7 +372,60 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        fun loadAndAnalyzeAudioUri(uri: Uri, audioName: String?) {
+            if (!isAllowedMediaUri(uri)) {
+                editorViewModel.onEvent(EditorUiEvent.ReportError("URI de áudio não permitida."))
+                return
+            }
+            lifecycleScope.launch {
+                val resolvedName = audioName ?: resolveDisplayNameOffMainThread(uri)
+                    ?.substringBeforeLast('.')
+                    ?.ifBlank { null }
+                runCatching {
+                    AudioPcmDecoder.decodeMonoPcm(
+                        context = applicationContext,
+                        uri = uri,
+                        waveformBucketCount = deviceTier.waveformBuckets,
+                    )
+                }.onSuccess { decoded ->
+                    editorViewModel.onEvent(
+                        EditorUiEvent.AnalyzeAudioPcmBytes(
+                            audioUri = uri.toString(),
+                            isAacCompatible = decoded.isAacCompatible,
+                            pcmI16Le = decoded.pcmI16Le,
+                            sampleRate = decoded.sampleRate,
+                            durationUs = decoded.durationUs,
+                            displayName = resolvedName,
+                            startOffsetUs = decoded.firstPtsUs,
+                            precomputedWaveformPeaks = decoded.waveformPeaks,
+                        )
+                    )
+                }.onFailure { err ->
+                    val durationUs = readMediaDurationUsOffMainThread(uri)
+                    editorViewModel.onEvent(
+                        EditorUiEvent.AnalyzeAudioPcmBytes(
+                            audioUri = uri.toString(),
+                            isAacCompatible = false,
+                            pcmI16Le = ByteArray(0),
+                            sampleRate = 22_050,
+                            durationUs = durationUs,
+                            displayName = resolvedName,
+                        )
+                    )
+                    editorViewModel.onEvent(
+                        EditorUiEvent.ReportError(
+                            "Áudio carregado sem análise automática: ${err.message ?: "formato não suportado"}"
+                        )
+                    )
+                }
+            }
+        }
+
         fun handlePickedVideo(uri: Uri, explicitName: String?) {
+            if (!isAllowedMediaUri(uri)) {
+                editorViewModel.onEvent(EditorUiEvent.ReportError("URI de vídeo inválida."))
+                return
+            }
             takeReadPermission(uri)
             when (pickerMode) {
                 PICKER_NEW_BOX_A -> {
@@ -467,6 +524,39 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+
+                PICKER_EXTRACT_AUDIO -> {
+                    val projectId = activeEditorProjectId ?: editorViewModel.state.value.project?.id
+                    routeKind = ROUTE_EDITOR
+                    if (projectId == null) return
+                    lifecycleScope.launch {
+                        val videoName = (explicitName ?: resolveDisplayNameOffMainThread(uri))
+                            ?.substringBeforeLast('.')
+                            ?.ifBlank { null }
+                        val validationError = VideoAudioExtractor.prevalidateVideoAudio(applicationContext, uri)
+                        if (validationError != null) {
+                            editorViewModel.onEvent(EditorUiEvent.ReportError(validationError))
+                            return@launch
+                        }
+                        audioExtractProgress = 0f
+                        appContainer.videoAudioExtractor.extractAudioFromVideo(
+                            projectId = projectId,
+                            sourceVideoUri = uri,
+                            onProgress = { p -> audioExtractProgress = p },
+                            onCompleted = { extracted ->
+                                audioExtractProgress = null
+                                loadAndAnalyzeAudioUri(
+                                    uri = Uri.parse(extracted.fileUri),
+                                    audioName = videoName?.let { "$it (áudio)" } ?: "Áudio extraído",
+                                )
+                            },
+                            onFailed = { reason ->
+                                audioExtractProgress = null
+                                editorViewModel.onEvent(EditorUiEvent.ReportError(reason))
+                            },
+                        )
+                    }
+                }
             }
         }
 
@@ -522,48 +612,7 @@ class MainActivity : ComponentActivity() {
         ) { uri ->
             if (uri != null) {
                 takeReadPermission(uri)
-                lifecycleScope.launch {
-                    val audioName = resolveDisplayNameOffMainThread(uri)
-                        ?.substringBeforeLast('.')
-                        ?.ifBlank { null }
-                    runCatching {
-                        AudioPcmDecoder.decodeMonoPcm(
-                            context = applicationContext,
-                            uri = uri,
-                            waveformBucketCount = deviceTier.waveformBuckets,
-                        )
-                    }.onSuccess { decoded ->
-                        editorViewModel.onEvent(
-                            EditorUiEvent.AnalyzeAudioPcmBytes(
-                                audioUri = uri.toString(),
-                                isAacCompatible = decoded.isAacCompatible,
-                                pcmI16Le = decoded.pcmI16Le,
-                                sampleRate = decoded.sampleRate,
-                                durationUs = decoded.durationUs,
-                                displayName = audioName,
-                                startOffsetUs = decoded.firstPtsUs,
-                                precomputedWaveformPeaks = decoded.waveformPeaks,
-                            )
-                        )
-                    }.onFailure { err ->
-                        val durationUs = readMediaDurationUsOffMainThread(uri)
-                        editorViewModel.onEvent(
-                            EditorUiEvent.AnalyzeAudioPcmBytes(
-                                audioUri = uri.toString(),
-                                isAacCompatible = false,
-                                pcmI16Le = ByteArray(0),
-                                sampleRate = 22_050,
-                                durationUs = durationUs,
-                                displayName = audioName,
-                            )
-                        )
-                        editorViewModel.onEvent(
-                            EditorUiEvent.ReportError(
-                                "Áudio carregado sem análise automática: ${err.message ?: "formato não suportado"}"
-                            )
-                        )
-                    }
-                }
+                loadAndAnalyzeAudioUri(uri, audioName = null)
             }
         }
 
@@ -603,6 +652,11 @@ class MainActivity : ComponentActivity() {
                         previewQuality = appSettings.previewQuality,
                         onBack = { routeKind = ROUTE_PROJECTS },
                         onPickAudioForSync = { pickAudioLauncher.launch(arrayOf("audio/*")) },
+                        onExtractAudioFromVideo = {
+                            editorViewModel.onEvent(EditorUiEvent.DismissSheet)
+                            pickerMode = PICKER_EXTRACT_AUDIO
+                            routeKind = ROUTE_MEDIA_PICKER
+                        },
                         onPickBeatXmlOrAmproj = {
                             pickBeatFileLauncher.launch(
                                 arrayOf("text/xml", "application/xml", "application/zip", "*/*")
@@ -665,6 +719,7 @@ class MainActivity : ComponentActivity() {
                     }
                     PICKER_ADD_FREE_CLIP -> "Adicionar Vídeo Livre"
                     PICKER_REPLACE_FREE_CLIP -> "Substituir Clipe"
+                    PICKER_EXTRACT_AUDIO -> "Extrair Áudio de Vídeo"
                     else -> "Trocar Vencedor"
                 }
                 MediaPickerScreen(
@@ -743,6 +798,34 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        audioExtractProgress?.let { progress ->
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Extraindo áudio do vídeo...") },
+                text = {
+                    Column {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = TenshiAccent,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("${(progress * 100).toInt()}% concluído", style = TenshiMonoStyle)
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            appContainer.videoAudioExtractor.cancel()
+                            audioExtractProgress = null
+                        },
+                    ) {
+                        Text("Cancelar")
+                    }
+                },
+            )
+        }
+
         exportDialogProject?.let { proj ->
             ExportOptionsDialog(
                 project = proj,
@@ -809,6 +892,12 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun isAllowedMediaUri(uri: Uri): Boolean =
+        MediaUriValidator.isAllowedUri(
+            uriString = uri.toString(),
+            allowedRootDirs = listOf(cacheDir, appContainer.projectsRootDir),
+        )
+
     private fun takeReadPermission(uri: Uri) {
         runCatching {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -860,6 +949,7 @@ class MainActivity : ComponentActivity() {
         uri: Uri,
         explicitName: String? = null,
     ): ClipRef? = withContext(Dispatchers.IO) {
+        if (!isAllowedMediaUri(uri)) return@withContext null
         val resolvedName = (explicitName ?: resolveDisplayNameOffMainThread(uri))
             ?.substringBeforeLast('.')
             ?.ifBlank { explicitName }
@@ -871,7 +961,7 @@ class MainActivity : ComponentActivity() {
             }
         }.getOrNull()
 
-        if (rustMeta != null) {
+        if (rustMeta != null && rustMeta.durationUs > 0L && rustMeta.width > 0u && rustMeta.height > 0u) {
             return@withContext ClipRef(
                 id = UUID.randomUUID().toString().take(8),
                 uri = uri.toString(),
@@ -888,15 +978,22 @@ class MainActivity : ComponentActivity() {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(this@MainActivity, uri)
+                val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+                if (!hasVideo.equals("yes", ignoreCase = true)) {
+                    return@runCatching null
+                }
                 val durationMs =
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-                        ?: 3_000L
+                        ?: return@runCatching null
                 val width =
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toUIntOrNull()
-                        ?: 1080u
+                        ?: return@runCatching null
                 val height =
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toUIntOrNull()
-                        ?: 1920u
+                        ?: return@runCatching null
+                if (durationMs <= 0L || width == 0u || height == 0u) {
+                    return@runCatching null
+                }
                 val rotation =
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toUShortOrNull()
                         ?: 0u.toUShort()

@@ -106,6 +106,8 @@ fun MediaPickerScreen(
         mutableStateOf(if (importedClips.isNotEmpty()) PickerRegion.IMPORTED else PickerRegion.GALLERY)
     }
     var hasGalleryAccess by remember { mutableStateOf(hasVideoReadAccess(context)) }
+    var hasPartialAccess by remember { mutableStateOf(isPartialGalleryAccess(context)) }
+    var galleryReloadToken by remember { mutableStateOf(0) }
     var permissionRequestedOnce by rememberSaveable { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var videos by remember { mutableStateOf<List<DeviceVideoItem>>(emptyList()) }
@@ -118,14 +120,16 @@ fun MediaPickerScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         hasGalleryAccess = hasVideoReadAccess(context)
+        hasPartialAccess = isPartialGalleryAccess(context)
+        galleryReloadToken++
     }
 
-    LaunchedEffect(activeRegion, hasGalleryAccess) {
+    LaunchedEffect(activeRegion, hasGalleryAccess, galleryReloadToken) {
         if (activeRegion == PickerRegion.GALLERY) {
             if (!hasGalleryAccess && !permissionRequestedOnce) {
                 permissionRequestedOnce = true
                 permissionLauncher.launch(requiredGalleryPermissions())
-            } else if (hasGalleryAccess && videos.isEmpty()) {
+            } else if (hasGalleryAccess && (videos.isEmpty() || galleryReloadToken > 0)) {
                 isLoading = true
                 videos = DeviceVideoRepository.queryDeviceVideos(context)
                 isLoading = false
@@ -360,6 +364,42 @@ fun MediaPickerScreen(
                 }
 
                 PickerRegion.GALLERY -> {
+                    if (hasGalleryAccess && hasPartialAccess) {
+                        Surface(
+                            color = TenshiAccent.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .heightIn(min = 44.dp)
+                                .border(1.dp, TenshiAccent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { permissionLauncher.launch(requiredGalleryPermissions()) },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Acesso parcial à galeria",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TenshiTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "Selecionar mais vídeos",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = TenshiAccent,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                     when {
                         !hasGalleryAccess -> {
                             Box(
@@ -629,3 +669,14 @@ private fun hasVideoReadAccess(context: Context): Boolean = when {
             PackageManager.PERMISSION_GRANTED
     }
 }
+
+private fun isPartialGalleryAccess(context: Context): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+        ) == PackageManager.PERMISSION_GRANTED &&
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_MEDIA_VIDEO,
+        ) != PackageManager.PERMISSION_GRANTED

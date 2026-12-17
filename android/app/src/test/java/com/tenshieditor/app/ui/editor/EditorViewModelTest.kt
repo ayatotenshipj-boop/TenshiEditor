@@ -491,4 +491,59 @@ class EditorViewModelTest {
         assertNull(vm.state.value.pendingAudioCutPrompt)
         assertTrue(vm.state.value.project!!.slots.size > 1)
     }
+
+    @Test
+    fun phase3_audio_volume_and_mute_controls_work_for_base_audio_slots_and_boxes() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val projectsDir = tempFolder.newFolder("proj_audio_controls")
+        val repo = FileProjectRepository(projectsDir, bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Audio Mix", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+
+        // Base audio volume clamp + mute toggle
+        vm.onEvent(EditorUiEvent.SetProjectAudioVolume(2.4f))
+        advanceUntilIdle()
+        assertEquals(1.5f, vm.state.value.project!!.audioVolume, 1e-5f)
+        assertFalse(vm.state.value.project!!.audioMuted)
+
+        vm.onEvent(EditorUiEvent.ToggleProjectAudioMute)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.project!!.audioMuted)
+
+        // Free clip starts unmuted, toggle mutes it
+        vm.onEvent(EditorUiEvent.AddFreeClip(clip("free_audio")))
+        advanceUntilIdle()
+        val initialClip = vm.state.value.project!!.slots.first().kind as SlotKind.Clip
+        assertFalse(initialClip.muted)
+        vm.onEvent(EditorUiEvent.ToggleSelectedSlotMute)
+        advanceUntilIdle()
+        assertTrue((vm.state.value.project!!.slots.first().kind as SlotKind.Clip).muted)
+
+        // Box sides start muted by default, toggle unmutes side A only
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        advanceUntilIdle()
+        val box = vm.state.value.project!!.boxes.first()
+        assertTrue(box.clipAMuted)
+        assertTrue(box.clipBMuted)
+        vm.onEvent(EditorUiEvent.ToggleBoxSideMute(box.id, BoxSide.A))
+        advanceUntilIdle()
+        val updatedBox = vm.state.value.project!!.boxes.first()
+        assertFalse(updatedBox.clipAMuted)
+        assertTrue(updatedBox.clipBMuted)
+
+        // Deleting project also cleans up extracted audio folder
+        val extractedDir = java.io.File(projectsDir, created.id).apply { mkdirs() }
+        val extractedFile = java.io.File(extractedDir, "audio_deadbeef1234.m4a").apply { writeText("m4a") }
+        assertTrue(extractedFile.exists())
+        repo.deleteProject(created.id)
+        advanceUntilIdle()
+        assertFalse("Extracted audio directory must be cleaned on project delete", extractedDir.exists())
+    }
 }

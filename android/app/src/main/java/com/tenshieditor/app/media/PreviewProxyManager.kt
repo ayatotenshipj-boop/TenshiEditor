@@ -2,6 +2,8 @@ package com.tenshieditor.app.media
 
 import android.content.Context
 import android.graphics.Matrix
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -291,6 +293,7 @@ class PreviewProxyManager(
             if (next.tempFile.exists()) next.tempFile.delete()
 
             val mediaItem = MediaItem.fromUri(Uri.parse(next.originalUri))
+            val hasAudio = sourceHasAudioTrack(next.originalUri)
             val videoEffects = listOf(
                 ProxyScaleEffect(
                     maxShortSide = next.profile.maxShortSide,
@@ -299,13 +302,16 @@ class PreviewProxyManager(
                 FrameDropEffect.createDefaultFrameDropEffect(next.profile.targetFps),
             )
             val editedItem = EditedMediaItem.Builder(mediaItem)
-                .setRemoveAudio(true)
+                .setRemoveAudio(!hasAudio)
                 .setEffects(Effects(emptyList(), videoEffects))
                 .build()
 
-            val composition = Composition.Builder(
-                listOf(EditedMediaItemSequence.withVideoFrom(listOf(editedItem)))
-            )
+            val sequence = if (hasAudio) {
+                EditedMediaItemSequence.withAudioAndVideoFrom(listOf(editedItem))
+            } else {
+                EditedMediaItemSequence.withVideoFrom(listOf(editedItem))
+            }
+            val composition = Composition.Builder(listOf(sequence))
                 .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
                 .build()
 
@@ -319,9 +325,13 @@ class PreviewProxyManager(
                 )
                 .build()
 
-            val transformer = Transformer.Builder(context.applicationContext)
+            val transformerBuilder = Transformer.Builder(context.applicationContext)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setEncoderFactory(encoderFactory)
+            if (hasAudio) {
+                transformerBuilder.setAudioMimeType(MimeTypes.AUDIO_AAC)
+            }
+            val transformer = transformerBuilder
                 .addListener(
                     object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {
@@ -379,6 +389,22 @@ class PreviewProxyManager(
             if (next.tempFile.exists()) next.tempFile.delete()
             recordFailureOnMain(next.cacheKey)
             pumpNextOnMain()
+        }
+    }
+
+    private fun sourceHasAudioTrack(uriString: String): Boolean {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(context.applicationContext, Uri.parse(uriString), null)
+            (0 until extractor.trackCount).any { idx ->
+                extractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME)
+                    .orEmpty()
+                    .startsWith("audio/")
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { extractor.release() }
         }
     }
 

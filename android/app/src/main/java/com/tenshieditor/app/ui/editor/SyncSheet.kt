@@ -91,6 +91,8 @@ private enum class SyncTab(val label: String) {
 fun SyncSheet(
     hasAudio: Boolean,
     audioDisplayName: String?,
+    audioVolume: Float = 1.0f,
+    audioMuted: Boolean = false,
     detectedBpm: Float,
     sensitivity: Float,
     applyMode: BeatApplyMode = BeatApplyMode.REPLACE,
@@ -104,6 +106,9 @@ fun SyncSheet(
     isPlaying: Boolean,
     canUndoTap: Boolean,
     onPickAudioForAutoSync: () -> Unit,
+    onExtractAudioFromVideo: () -> Unit = {},
+    onAudioVolumeChange: (Float) -> Unit = {},
+    onToggleAudioMute: () -> Unit = {},
     onSensitivityChange: (Float) -> Unit,
     onSensitivityCommit: () -> Unit = {},
     onApplyModeChange: (BeatApplyMode) -> Unit = {},
@@ -189,28 +194,74 @@ fun SyncSheet(
                     ) {
                         Text("Adicionar Áudio", style = MaterialTheme.typography.labelLarge)
                     }
+                    OutlinedButton(
+                        onClick = onExtractAudioFromVideo,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text("Extrair áudio de vídeo", color = TenshiAccent)
+                    }
                 }
             } else {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(TenshiSurfaceElevated)
                         .border(1.dp, TenshiBorder, RoundedCornerShape(12.dp))
                         .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = "♪ ${audioDisplayName?.ifBlank { "Áudio do projeto" } ?: "Áudio do projeto"}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TenshiTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = onPickAudioForAutoSync) {
-                        Text("Trocar áudio", color = TenshiAccent)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "♪ ${audioDisplayName?.ifBlank { "Áudio do projeto" } ?: "Áudio do projeto"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TenshiTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            TextButton(onClick = onPickAudioForAutoSync) {
+                                Text("Trocar", color = TenshiAccent)
+                            }
+                            TextButton(onClick = onExtractAudioFromVideo) {
+                                Text("De vídeo", color = TenshiTextSecondary)
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MiniActionChip(
+                            label = if (audioMuted) "Mudo" else "Som",
+                            highlighted = !audioMuted,
+                            textColor = if (audioMuted) TenshiClipB else TenshiAccent,
+                            onClick = onToggleAudioMute,
+                        )
+                        Slider(
+                            value = if (audioMuted) 0f else audioVolume.coerceIn(0f, 1.5f),
+                            onValueChange = onAudioVolumeChange,
+                            valueRange = 0f..1.5f,
+                            modifier = Modifier.weight(1f),
+                            colors = SliderDefaults.colors(
+                                thumbColor = TenshiAccent,
+                                activeTrackColor = TenshiAccent,
+                                inactiveTrackColor = TenshiBorder,
+                            ),
+                        )
+                        Text(
+                            text = "${if (audioMuted) 0 else (audioVolume * 100f).toInt()}%",
+                            style = TenshiMonoStyle.copy(fontSize = 11.sp),
+                            color = TenshiTextSecondary,
+                        )
                     }
                 }
             }

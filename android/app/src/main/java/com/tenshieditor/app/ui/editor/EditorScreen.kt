@@ -87,6 +87,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -115,6 +116,7 @@ import com.tenshieditor.app.ui.theme.TenshiTextSecondary
 import com.tenshieditor.app.ui.theme.TenshiTextTertiary
 import com.tenshieditor.core.AspectRatio
 import com.tenshieditor.core.BoxSide
+import com.tenshieditor.core.ClipBox
 import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.SlotKind
@@ -133,6 +135,7 @@ fun EditorRoute(
     previewQuality: PreviewQuality,
     onBack: () -> Unit,
     onPickAudioForSync: () -> Unit,
+    onExtractAudioFromVideo: () -> Unit = {},
     onPickBeatXmlOrAmproj: () -> Unit,
     onCreateNewBox: () -> Unit,
     onReplaceBoxClip: (boxId: String, side: BoxSide) -> Unit,
@@ -335,6 +338,7 @@ fun EditorRoute(
         onBack = onBack,
         onEvent = viewModel::onEvent,
         onPickAudioForSync = onPickAudioForSync,
+        onExtractAudioFromVideo = onExtractAudioFromVideo,
         onPickBeatXmlOrAmproj = onPickBeatXmlOrAmproj,
         onCreateNewBox = onCreateNewBox,
         onReplaceBoxClip = onReplaceBoxClip,
@@ -368,6 +372,7 @@ fun EditorScreenContent(
     onBack: () -> Unit,
     onEvent: (EditorUiEvent) -> Unit,
     onPickAudioForSync: () -> Unit,
+    onExtractAudioFromVideo: () -> Unit = {},
     onPickBeatXmlOrAmproj: () -> Unit,
     onCreateNewBox: () -> Unit,
     onReplaceBoxClip: (boxId: String, side: BoxSide) -> Unit,
@@ -381,6 +386,7 @@ fun EditorScreenContent(
     val project = state.project
     val motion = LocalTenshiMotion.current
     var quickAddMenuOpen by remember { mutableStateOf(false) }
+    var audioMenuOpen by remember { mutableStateOf(false) }
 
     val handleWinnerCropCommit = remember(previewPlayer, onEvent) {
         { slotId: String, crop: CropTransform ->
@@ -516,14 +522,35 @@ fun EditorScreenContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                BottomToolAction(
-                    icon = TenshiIcons.MusicNote,
-                    label = "Áudio",
-                    accent = !state.hasAudio,
-                    enabled = project != null,
-                    onClick = onPickAudioForSync,
-                    modifier = Modifier.weight(1f),
-                )
+                Box(modifier = Modifier.weight(1f)) {
+                    BottomToolAction(
+                        icon = TenshiIcons.MusicNote,
+                        label = "Áudio",
+                        accent = !state.hasAudio,
+                        enabled = project != null,
+                        onClick = { audioMenuOpen = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    DropdownMenu(
+                        expanded = audioMenuOpen,
+                        onDismissRequest = { audioMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Escolher música (MP3/WAV)") },
+                            onClick = {
+                                audioMenuOpen = false
+                                onPickAudioForSync()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Extrair áudio de vídeo", color = TenshiAccent) },
+                            onClick = {
+                                audioMenuOpen = false
+                                onExtractAudioFromVideo()
+                            },
+                        )
+                    }
+                }
                 BottomToolAction(
                     icon = TenshiIcons.SyncWaveform,
                     label = "Batidas",
@@ -743,9 +770,11 @@ fun EditorScreenContent(
                                     if (selectedSlot != null && winnerSlotKind != null) {
                                         WinnerContextBar(
                                             activeSide = winnerSlotKind.side,
+                                            isMuted = winnerSlotKind.muted,
                                             onSelectSide = { side ->
                                                 onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, side))
                                             },
+                                            onToggleMute = { onEvent(EditorUiEvent.ToggleSelectedSlotMute) },
                                             onAdjustMomentSpeed = onAdjustSelectedSlot,
                                             onOverrideClip = { onOverrideWinnerClip(selectedSlot.id) },
                                         )
@@ -758,6 +787,8 @@ fun EditorScreenContent(
                                 ) {
                                     if (selectedSlot != null && freeClipSlotKind != null) {
                                         ClipContextBar(
+                                            isMuted = freeClipSlotKind.muted,
+                                            onToggleMute = { onEvent(EditorUiEvent.ToggleSelectedSlotMute) },
                                             onAdjustMomentSpeed = onAdjustSelectedSlot,
                                             onReplaceClip = { onReplaceFreeClip(selectedSlot.id) },
                                             onDuplicate = { onEvent(EditorUiEvent.DuplicateSelectedSlot) },
@@ -856,9 +887,11 @@ fun EditorScreenContent(
                                 if (selectedSlot != null && winnerSlotKind != null) {
                                     WinnerContextBar(
                                         activeSide = winnerSlotKind.side,
+                                        isMuted = winnerSlotKind.muted,
                                         onSelectSide = { side ->
                                             onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, side))
                                         },
+                                        onToggleMute = { onEvent(EditorUiEvent.ToggleSelectedSlotMute) },
                                         onAdjustMomentSpeed = onAdjustSelectedSlot,
                                         onOverrideClip = { onOverrideWinnerClip(selectedSlot.id) },
                                     )
@@ -872,6 +905,8 @@ fun EditorScreenContent(
                             ) {
                                 if (selectedSlot != null && freeClipSlotKind != null) {
                                     ClipContextBar(
+                                        isMuted = freeClipSlotKind.muted,
+                                        onToggleMute = { onEvent(EditorUiEvent.ToggleSelectedSlotMute) },
                                         onAdjustMomentSpeed = onAdjustSelectedSlot,
                                         onReplaceClip = { onReplaceFreeClip(selectedSlot.id) },
                                         onDuplicate = { onEvent(EditorUiEvent.DuplicateSelectedSlot) },
@@ -955,6 +990,8 @@ fun EditorScreenContent(
             SyncSheet(
                 hasAudio = state.hasAudio,
                 audioDisplayName = state.audioDisplayName,
+                audioVolume = project?.audioVolume ?: 1.0f,
+                audioMuted = project?.audioMuted ?: false,
                 detectedBpm = state.detectedBpm,
                 sensitivity = state.beatSensitivity,
                 applyMode = state.beatApplyMode,
@@ -968,6 +1005,12 @@ fun EditorScreenContent(
                 isPlaying = state.isPlaying,
                 canUndoTap = state.tapSyncHistory.isNotEmpty(),
                 onPickAudioForAutoSync = onPickAudioForSync,
+                onExtractAudioFromVideo = {
+                    onEvent(EditorUiEvent.DismissSheet)
+                    onExtractAudioFromVideo()
+                },
+                onAudioVolumeChange = { onEvent(EditorUiEvent.SetProjectAudioVolume(it)) },
+                onToggleAudioMute = { onEvent(EditorUiEvent.ToggleProjectAudioMute) },
                 onSensitivityChange = { onEvent(EditorUiEvent.UpdateBeatSensitivity(it)) },
                 onSensitivityCommit = { onEvent(EditorUiEvent.CommitBeatSensitivity) },
                 onApplyModeChange = { onEvent(EditorUiEvent.SetBeatApplyMode(it)) },
@@ -1098,6 +1141,8 @@ private fun PlayheadAwareTimelineCanvas(
 
 @Composable
 private fun ClipContextBar(
+    isMuted: Boolean,
+    onToggleMute: () -> Unit,
     onAdjustMomentSpeed: () -> Unit,
     onReplaceClip: () -> Unit,
     onDuplicate: () -> Unit,
@@ -1110,12 +1155,19 @@ private fun ClipContextBar(
             .border(0.5.dp, TenshiBorder)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        ContextActionPill("Momento/Vel.", TenshiTextPrimary, TenshiBorder, Modifier.weight(1.2f), onAdjustMomentSpeed)
-        ContextActionPill("Trocar", TenshiAccent, TenshiAccent.copy(alpha = 0.45f), Modifier.weight(0.9f), onReplaceClip)
-        ContextActionPill("Duplicar", TenshiTextPrimary, TenshiBorder, Modifier.weight(0.95f), onDuplicate)
-        ContextActionPill("Excluir", TenshiClipB, TenshiClipB.copy(alpha = 0.45f), Modifier.weight(0.85f), onDelete)
+        ContextActionPill(
+            label = if (isMuted) "Mudo" else "Som",
+            textColor = if (isMuted) TenshiTextSecondary else TenshiAccent,
+            borderColor = if (isMuted) TenshiBorder else TenshiAccent.copy(alpha = 0.5f),
+            modifier = Modifier.weight(0.75f),
+            onClick = onToggleMute,
+        )
+        ContextActionPill("Momento", TenshiTextPrimary, TenshiBorder, Modifier.weight(0.95f), onAdjustMomentSpeed)
+        ContextActionPill("Trocar", TenshiAccent, TenshiAccent.copy(alpha = 0.45f), Modifier.weight(0.85f), onReplaceClip)
+        ContextActionPill("Duplicar", TenshiTextPrimary, TenshiBorder, Modifier.weight(0.9f), onDuplicate)
+        ContextActionPill("Excluir", TenshiClipB, TenshiClipB.copy(alpha = 0.45f), Modifier.weight(0.8f), onDelete)
     }
 }
 
@@ -1153,7 +1205,9 @@ private fun ContextActionPill(
 @Composable
 private fun WinnerContextBar(
     activeSide: BoxSide,
+    isMuted: Boolean,
     onSelectSide: (BoxSide) -> Unit,
+    onToggleMute: () -> Unit,
     onAdjustMomentSpeed: () -> Unit,
     onOverrideClip: () -> Unit,
 ) {
@@ -1180,6 +1234,13 @@ private fun WinnerContextBar(
                 onClick = { onSelectSide(BoxSide.B) },
             )
         }
+        ContextActionPill(
+            label = if (isMuted) "Mudo" else "Som",
+            textColor = if (isMuted) TenshiTextSecondary else TenshiAccent,
+            borderColor = if (isMuted) TenshiBorder else TenshiAccent.copy(alpha = 0.5f),
+            modifier = Modifier.weight(0.75f),
+            onClick = onToggleMute,
+        )
         Surface(
             color = TenshiSurfaceElevated,
             shape = RoundedCornerShape(8.dp),
@@ -1191,7 +1252,7 @@ private fun WinnerContextBar(
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onAdjustMomentSpeed),
         ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
                 Text(
                     text = "Momento / Vel.",
                     style = MaterialTheme.typography.labelSmall,
@@ -1206,14 +1267,14 @@ private fun WinnerContextBar(
             color = TenshiSurfaceElevated,
             shape = RoundedCornerShape(8.dp),
             modifier = Modifier
-                .weight(1f)
+                .weight(0.95f)
                 .minimumInteractiveComponentSize()
                 .heightIn(min = 38.dp)
                 .border(1.dp, TenshiAccent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onOverrideClip),
         ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
                 Text(
                     text = "Trocar clipe",
                     style = MaterialTheme.typography.labelSmall,

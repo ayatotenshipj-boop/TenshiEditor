@@ -1579,10 +1579,14 @@ data class ClipBox (
     var `clipASpeed`: kotlin.Float, 
     var `clipACropX`: kotlin.Float, 
     var `clipACropY`: kotlin.Float, 
+    var `clipAVolume`: kotlin.Float, 
+    var `clipAMuted`: kotlin.Boolean, 
     var `clipBSlipFrame`: kotlin.Long, 
     var `clipBSpeed`: kotlin.Float, 
     var `clipBCropX`: kotlin.Float, 
-    var `clipBCropY`: kotlin.Float
+    var `clipBCropY`: kotlin.Float, 
+    var `clipBVolume`: kotlin.Float, 
+    var `clipBMuted`: kotlin.Boolean
 ) {
     
     companion object
@@ -1602,10 +1606,14 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -1618,10 +1626,14 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
             FfiConverterFloat.allocationSize(value.`clipASpeed`) +
             FfiConverterFloat.allocationSize(value.`clipACropX`) +
             FfiConverterFloat.allocationSize(value.`clipACropY`) +
+            FfiConverterFloat.allocationSize(value.`clipAVolume`) +
+            FfiConverterBoolean.allocationSize(value.`clipAMuted`) +
             FfiConverterLong.allocationSize(value.`clipBSlipFrame`) +
             FfiConverterFloat.allocationSize(value.`clipBSpeed`) +
             FfiConverterFloat.allocationSize(value.`clipBCropX`) +
-            FfiConverterFloat.allocationSize(value.`clipBCropY`)
+            FfiConverterFloat.allocationSize(value.`clipBCropY`) +
+            FfiConverterFloat.allocationSize(value.`clipBVolume`) +
+            FfiConverterBoolean.allocationSize(value.`clipBMuted`)
     )
 
     override fun write(value: ClipBox, buf: ByteBuffer) {
@@ -1633,10 +1645,14 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
             FfiConverterFloat.write(value.`clipASpeed`, buf)
             FfiConverterFloat.write(value.`clipACropX`, buf)
             FfiConverterFloat.write(value.`clipACropY`, buf)
+            FfiConverterFloat.write(value.`clipAVolume`, buf)
+            FfiConverterBoolean.write(value.`clipAMuted`, buf)
             FfiConverterLong.write(value.`clipBSlipFrame`, buf)
             FfiConverterFloat.write(value.`clipBSpeed`, buf)
             FfiConverterFloat.write(value.`clipBCropX`, buf)
             FfiConverterFloat.write(value.`clipBCropY`, buf)
+            FfiConverterFloat.write(value.`clipBVolume`, buf)
+            FfiConverterBoolean.write(value.`clipBMuted`, buf)
     }
 }
 
@@ -1778,6 +1794,8 @@ data class ExportPlan (
     var `keyframeIntervalFrames`: kotlin.UInt, 
     var `canCopyAudio`: kotlin.Boolean, 
     var `audioUri`: kotlin.String?, 
+    var `audioVolume`: kotlin.Float, 
+    var `audioMuted`: kotlin.Boolean, 
     var `totalFrames`: kotlin.Long, 
     var `totalDurationUs`: kotlin.Long, 
     var `slots`: List<ExportSlotPlan>
@@ -1799,6 +1817,8 @@ public object FfiConverterTypeExportPlan: FfiConverterRustBuffer<ExportPlan> {
             FfiConverterUInt.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterSequenceTypeExportSlotPlan.read(buf),
@@ -1813,6 +1833,8 @@ public object FfiConverterTypeExportPlan: FfiConverterRustBuffer<ExportPlan> {
             FfiConverterUInt.allocationSize(value.`keyframeIntervalFrames`) +
             FfiConverterBoolean.allocationSize(value.`canCopyAudio`) +
             FfiConverterOptionalString.allocationSize(value.`audioUri`) +
+            FfiConverterFloat.allocationSize(value.`audioVolume`) +
+            FfiConverterBoolean.allocationSize(value.`audioMuted`) +
             FfiConverterLong.allocationSize(value.`totalFrames`) +
             FfiConverterLong.allocationSize(value.`totalDurationUs`) +
             FfiConverterSequenceTypeExportSlotPlan.allocationSize(value.`slots`)
@@ -1826,6 +1848,8 @@ public object FfiConverterTypeExportPlan: FfiConverterRustBuffer<ExportPlan> {
             FfiConverterUInt.write(value.`keyframeIntervalFrames`, buf)
             FfiConverterBoolean.write(value.`canCopyAudio`, buf)
             FfiConverterOptionalString.write(value.`audioUri`, buf)
+            FfiConverterFloat.write(value.`audioVolume`, buf)
+            FfiConverterBoolean.write(value.`audioMuted`, buf)
             FfiConverterLong.write(value.`totalFrames`, buf)
             FfiConverterLong.write(value.`totalDurationUs`, buf)
             FfiConverterSequenceTypeExportSlotPlan.write(value.`slots`, buf)
@@ -2019,6 +2043,8 @@ data class ProjectState (
     var `codec`: VideoCodec, 
     var `audioUri`: kotlin.String?, 
     var `audioIsAacCompatible`: kotlin.Boolean, 
+    var `audioVolume`: kotlin.Float, 
+    var `audioMuted`: kotlin.Boolean, 
     var `updatedAtEpochMs`: kotlin.Long, 
     var `boxes`: List<ClipBox>, 
     var `slots`: List<TimelineSlot>, 
@@ -2047,6 +2073,8 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterTypeVideoCodec.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterSequenceTypeClipBox.read(buf),
             FfiConverterSequenceTypeTimelineSlot.read(buf),
@@ -2068,6 +2096,8 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterTypeVideoCodec.allocationSize(value.`codec`) +
             FfiConverterOptionalString.allocationSize(value.`audioUri`) +
             FfiConverterBoolean.allocationSize(value.`audioIsAacCompatible`) +
+            FfiConverterFloat.allocationSize(value.`audioVolume`) +
+            FfiConverterBoolean.allocationSize(value.`audioMuted`) +
             FfiConverterLong.allocationSize(value.`updatedAtEpochMs`) +
             FfiConverterSequenceTypeClipBox.allocationSize(value.`boxes`) +
             FfiConverterSequenceTypeTimelineSlot.allocationSize(value.`slots`) +
@@ -2088,6 +2118,8 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterTypeVideoCodec.write(value.`codec`, buf)
             FfiConverterOptionalString.write(value.`audioUri`, buf)
             FfiConverterBoolean.write(value.`audioIsAacCompatible`, buf)
+            FfiConverterFloat.write(value.`audioVolume`, buf)
+            FfiConverterBoolean.write(value.`audioMuted`, buf)
             FfiConverterLong.write(value.`updatedAtEpochMs`, buf)
             FfiConverterSequenceTypeClipBox.write(value.`boxes`, buf)
             FfiConverterSequenceTypeTimelineSlot.write(value.`slots`, buf)
@@ -2562,12 +2594,16 @@ sealed class ExportSlotKind {
         val `clipASpeed`: kotlin.Float, 
         val `clipACropX`: kotlin.Float, 
         val `clipACropY`: kotlin.Float, 
+        val `clipAVolume`: kotlin.Float, 
+        val `clipAMuted`: kotlin.Boolean, 
         val `clipBUri`: kotlin.String, 
         val `clipBDurationUs`: kotlin.Long, 
         val `clipBSlipUs`: kotlin.Long, 
         val `clipBSpeed`: kotlin.Float, 
         val `clipBCropX`: kotlin.Float, 
         val `clipBCropY`: kotlin.Float, 
+        val `clipBVolume`: kotlin.Float, 
+        val `clipBMuted`: kotlin.Boolean, 
         val `geometry`: BoxSplitGeometry) : ExportSlotKind() {
         companion object
     }
@@ -2577,7 +2613,9 @@ sealed class ExportSlotKind {
         val `clipDurationUs`: kotlin.Long, 
         val `slipUs`: kotlin.Long, 
         val `speed`: kotlin.Float, 
-        val `crop`: CropTransform) : ExportSlotKind() {
+        val `crop`: CropTransform, 
+        val `volume`: kotlin.Float, 
+        val `muted`: kotlin.Boolean) : ExportSlotKind() {
         companion object
     }
     
@@ -2586,7 +2624,9 @@ sealed class ExportSlotKind {
         val `clipDurationUs`: kotlin.Long, 
         val `slipUs`: kotlin.Long, 
         val `speed`: kotlin.Float, 
-        val `crop`: CropTransform) : ExportSlotKind() {
+        val `crop`: CropTransform, 
+        val `volume`: kotlin.Float, 
+        val `muted`: kotlin.Boolean) : ExportSlotKind() {
         companion object
     }
     
@@ -2608,12 +2648,16 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterFloat.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterFloat.read(buf),
+                FfiConverterFloat.read(buf),
+                FfiConverterBoolean.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterLong.read(buf),
                 FfiConverterLong.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterFloat.read(buf),
+                FfiConverterFloat.read(buf),
+                FfiConverterBoolean.read(buf),
                 FfiConverterTypeBoxSplitGeometry.read(buf),
                 )
             2 -> ExportSlotKind.Winner(
@@ -2622,6 +2666,8 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterTypeCropTransform.read(buf),
+                FfiConverterFloat.read(buf),
+                FfiConverterBoolean.read(buf),
                 )
             3 -> ExportSlotKind.Clip(
                 FfiConverterString.read(buf),
@@ -2629,6 +2675,8 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterTypeCropTransform.read(buf),
+                FfiConverterFloat.read(buf),
+                FfiConverterBoolean.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
@@ -2645,12 +2693,16 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 + FfiConverterFloat.allocationSize(value.`clipASpeed`)
                 + FfiConverterFloat.allocationSize(value.`clipACropX`)
                 + FfiConverterFloat.allocationSize(value.`clipACropY`)
+                + FfiConverterFloat.allocationSize(value.`clipAVolume`)
+                + FfiConverterBoolean.allocationSize(value.`clipAMuted`)
                 + FfiConverterString.allocationSize(value.`clipBUri`)
                 + FfiConverterLong.allocationSize(value.`clipBDurationUs`)
                 + FfiConverterLong.allocationSize(value.`clipBSlipUs`)
                 + FfiConverterFloat.allocationSize(value.`clipBSpeed`)
                 + FfiConverterFloat.allocationSize(value.`clipBCropX`)
                 + FfiConverterFloat.allocationSize(value.`clipBCropY`)
+                + FfiConverterFloat.allocationSize(value.`clipBVolume`)
+                + FfiConverterBoolean.allocationSize(value.`clipBMuted`)
                 + FfiConverterTypeBoxSplitGeometry.allocationSize(value.`geometry`)
             )
         }
@@ -2663,6 +2715,8 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 + FfiConverterLong.allocationSize(value.`slipUs`)
                 + FfiConverterFloat.allocationSize(value.`speed`)
                 + FfiConverterTypeCropTransform.allocationSize(value.`crop`)
+                + FfiConverterFloat.allocationSize(value.`volume`)
+                + FfiConverterBoolean.allocationSize(value.`muted`)
             )
         }
         is ExportSlotKind.Clip -> {
@@ -2674,6 +2728,8 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 + FfiConverterLong.allocationSize(value.`slipUs`)
                 + FfiConverterFloat.allocationSize(value.`speed`)
                 + FfiConverterTypeCropTransform.allocationSize(value.`crop`)
+                + FfiConverterFloat.allocationSize(value.`volume`)
+                + FfiConverterBoolean.allocationSize(value.`muted`)
             )
         }
     }
@@ -2688,12 +2744,16 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterFloat.write(value.`clipASpeed`, buf)
                 FfiConverterFloat.write(value.`clipACropX`, buf)
                 FfiConverterFloat.write(value.`clipACropY`, buf)
+                FfiConverterFloat.write(value.`clipAVolume`, buf)
+                FfiConverterBoolean.write(value.`clipAMuted`, buf)
                 FfiConverterString.write(value.`clipBUri`, buf)
                 FfiConverterLong.write(value.`clipBDurationUs`, buf)
                 FfiConverterLong.write(value.`clipBSlipUs`, buf)
                 FfiConverterFloat.write(value.`clipBSpeed`, buf)
                 FfiConverterFloat.write(value.`clipBCropX`, buf)
                 FfiConverterFloat.write(value.`clipBCropY`, buf)
+                FfiConverterFloat.write(value.`clipBVolume`, buf)
+                FfiConverterBoolean.write(value.`clipBMuted`, buf)
                 FfiConverterTypeBoxSplitGeometry.write(value.`geometry`, buf)
                 Unit
             }
@@ -2704,6 +2764,8 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.write(value.`slipUs`, buf)
                 FfiConverterFloat.write(value.`speed`, buf)
                 FfiConverterTypeCropTransform.write(value.`crop`, buf)
+                FfiConverterFloat.write(value.`volume`, buf)
+                FfiConverterBoolean.write(value.`muted`, buf)
                 Unit
             }
             is ExportSlotKind.Clip -> {
@@ -2713,6 +2775,8 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.write(value.`slipUs`, buf)
                 FfiConverterFloat.write(value.`speed`, buf)
                 FfiConverterTypeCropTransform.write(value.`crop`, buf)
+                FfiConverterFloat.write(value.`volume`, buf)
+                FfiConverterBoolean.write(value.`muted`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -2801,7 +2865,9 @@ sealed class SlotKind {
         val `slipFrame`: kotlin.Long, 
         val `speed`: kotlin.Float, 
         val `crop`: CropTransform, 
-        val `inheritTiming`: kotlin.Boolean) : SlotKind() {
+        val `inheritTiming`: kotlin.Boolean, 
+        val `volume`: kotlin.Float, 
+        val `muted`: kotlin.Boolean) : SlotKind() {
         companion object
     }
     
@@ -2809,7 +2875,9 @@ sealed class SlotKind {
         val `clip`: ClipRef, 
         val `slipFrame`: kotlin.Long, 
         val `speed`: kotlin.Float, 
-        val `crop`: CropTransform) : SlotKind() {
+        val `crop`: CropTransform, 
+        val `volume`: kotlin.Float, 
+        val `muted`: kotlin.Boolean) : SlotKind() {
         companion object
     }
     
@@ -2839,12 +2907,16 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 FfiConverterFloat.read(buf),
                 FfiConverterTypeCropTransform.read(buf),
                 FfiConverterBoolean.read(buf),
+                FfiConverterFloat.read(buf),
+                FfiConverterBoolean.read(buf),
                 )
             3 -> SlotKind.Clip(
                 FfiConverterTypeClipRef.read(buf),
                 FfiConverterLong.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterTypeCropTransform.read(buf),
+                FfiConverterFloat.read(buf),
+                FfiConverterBoolean.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
@@ -2873,6 +2945,8 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 + FfiConverterFloat.allocationSize(value.`speed`)
                 + FfiConverterTypeCropTransform.allocationSize(value.`crop`)
                 + FfiConverterBoolean.allocationSize(value.`inheritTiming`)
+                + FfiConverterFloat.allocationSize(value.`volume`)
+                + FfiConverterBoolean.allocationSize(value.`muted`)
             )
         }
         is SlotKind.Clip -> {
@@ -2883,6 +2957,8 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 + FfiConverterLong.allocationSize(value.`slipFrame`)
                 + FfiConverterFloat.allocationSize(value.`speed`)
                 + FfiConverterTypeCropTransform.allocationSize(value.`crop`)
+                + FfiConverterFloat.allocationSize(value.`volume`)
+                + FfiConverterBoolean.allocationSize(value.`muted`)
             )
         }
     }
@@ -2907,6 +2983,8 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 FfiConverterFloat.write(value.`speed`, buf)
                 FfiConverterTypeCropTransform.write(value.`crop`, buf)
                 FfiConverterBoolean.write(value.`inheritTiming`, buf)
+                FfiConverterFloat.write(value.`volume`, buf)
+                FfiConverterBoolean.write(value.`muted`, buf)
                 Unit
             }
             is SlotKind.Clip -> {
@@ -2915,6 +2993,8 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 FfiConverterLong.write(value.`slipFrame`, buf)
                 FfiConverterFloat.write(value.`speed`, buf)
                 FfiConverterTypeCropTransform.write(value.`crop`, buf)
+                FfiConverterFloat.write(value.`volume`, buf)
+                FfiConverterBoolean.write(value.`muted`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

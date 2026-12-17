@@ -13,6 +13,7 @@ import com.tenshieditor.app.data.ProjectRepository
 import com.tenshieditor.app.data.SettingsRepository
 import com.tenshieditor.app.data.SharedPrefsSettingsRepository
 import com.tenshieditor.app.media.PreviewProxyManager
+import com.tenshieditor.app.media.VideoAudioExtractor
 import com.tenshieditor.app.update.GitHubUpdater
 import java.io.File
 import java.util.concurrent.Executors
@@ -23,10 +24,11 @@ import java.util.concurrent.Executors
  * outlive an individual [MainActivity] instance.
  */
 class AppContainer(application: Application) {
+    val projectsRootDir: File = File(application.filesDir, "projects").apply { mkdirs() }
     val coreBridge: CoreBridge by lazy { UniFfiCoreBridge() }
     val cacheManager: CacheManager by lazy { CacheManager(application.cacheDir) }
     val projectRepository: ProjectRepository by lazy {
-        FileProjectRepository(File(application.filesDir, "projects"), coreBridge)
+        FileProjectRepository(projectsRootDir, coreBridge)
     }
     val settingsRepository: SettingsRepository by lazy {
         SharedPrefsSettingsRepository(application.applicationContext)
@@ -36,6 +38,12 @@ class AppContainer(application: Application) {
             context = application.applicationContext,
             cacheManager = cacheManager,
             cacheLimitBytesProvider = { settingsRepository.settings.value.cacheLimit.bytes },
+        )
+    }
+    val videoAudioExtractor: VideoAudioExtractor by lazy {
+        VideoAudioExtractor(
+            context = application.applicationContext,
+            projectsRootDir = projectsRootDir,
         )
     }
     val codecDetector: HardwareCodecDetector by lazy { AndroidHardwareCodecDetector() }

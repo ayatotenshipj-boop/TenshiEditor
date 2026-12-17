@@ -312,6 +312,8 @@ class FakeCoreBridge(
                 slipFrame = 0L,
                 speed = 1.0f,
                 crop = CropTransform(1f, 0f, 0f),
+                volume = 1.0f,
+                muted = false,
             ),
         )
     }
@@ -352,12 +354,16 @@ class FakeCoreBridge(
                         clipASpeed = clampClipSpeed(k.clipASpeedOverride ?: box.clipASpeed),
                         clipACropX = clampBoxCropY(box.clipACropX),
                         clipACropY = clampBoxCropY(box.clipACropY),
+                        clipAVolume = box.clipAVolume.coerceIn(0f, 1.5f),
+                        clipAMuted = box.clipAMuted,
                         clipBUri = box.clipB.uri,
                         clipBDurationUs = box.clipB.durationUs,
                         clipBSlipUs = (k.clipBSlipOverride ?: box.clipBSlipFrame) * 1_000_000L / fps,
                         clipBSpeed = clampClipSpeed(k.clipBSpeedOverride ?: box.clipBSpeed),
                         clipBCropX = clampBoxCropY(box.clipBCropX),
                         clipBCropY = clampBoxCropY(box.clipBCropY),
+                        clipBVolume = box.clipBVolume.coerceIn(0f, 1.5f),
+                        clipBMuted = box.clipBMuted,
                         geometry = computeBoxSplitRects(w, h),
                     )
                 }
@@ -372,6 +378,8 @@ class FakeCoreBridge(
                         slipUs = k.slipFrame * 1_000_000L / fps,
                         speed = clampClipSpeed(k.speed),
                         crop = clampCropTransform(k.crop),
+                        volume = k.volume.coerceIn(0f, 1.5f),
+                        muted = k.muted,
                     )
                 }
                 is SlotKind.Clip -> {
@@ -381,6 +389,8 @@ class FakeCoreBridge(
                         slipUs = k.slipFrame * 1_000_000L / fps,
                         speed = clampClipSpeed(k.speed),
                         crop = clampCropTransform(k.crop),
+                        volume = k.volume.coerceIn(0f, 1.5f),
+                        muted = k.muted,
                     )
                 }
             }
@@ -393,8 +403,10 @@ class FakeCoreBridge(
             fps = fps.toUInt(),
             codec = project.codec,
             keyframeIntervalFrames = if (profile == ExportProfile.SMOOTH_EDITING) (fps / 2).toUInt() else (fps * 2).toUInt(),
-            canCopyAudio = project.audioUri != null && project.audioIsAacCompatible,
+            canCopyAudio = project.audioUri != null && project.audioIsAacCompatible && !project.audioMuted,
             audioUri = project.audioUri,
+            audioVolume = project.audioVolume.coerceIn(0f, 1.5f),
+            audioMuted = project.audioMuted,
             totalFrames = totalFrames,
             totalDurationUs = totalFrames * 1_000_000L / fps,
             slots = slots,

@@ -317,6 +317,11 @@ sealed interface EditorUiEvent {
         val slipFrame: Long,
         val speed: Float,
     ) : EditorUiEvent
+    data class SetProjectAudioVolume(val volume: Float) : EditorUiEvent
+    data object ToggleProjectAudioMute : EditorUiEvent
+    data object ToggleSelectedSlotMute : EditorUiEvent
+    data class SetSelectedSlotVolume(val volume: Float) : EditorUiEvent
+    data class ToggleBoxSideMute(val boxId: String, val side: BoxSide) : EditorUiEvent
     data object RequestExport : EditorUiEvent
 }
 
@@ -468,6 +473,11 @@ class EditorViewModel(
             is EditorUiEvent.UpdateWinnerCrop -> updateWinnerCrop(event.slotId, event.crop)
             is EditorUiEvent.ResetWinnerCrop -> updateWinnerCrop(event.slotId, CropTransform(1f, 0f, 0f))
             is EditorUiEvent.UpdateWinnerTrimSpeed -> updateWinnerTrimSpeed(event)
+            is EditorUiEvent.SetProjectAudioVolume -> setProjectAudioVolume(event.volume)
+            EditorUiEvent.ToggleProjectAudioMute -> toggleProjectAudioMute()
+            EditorUiEvent.ToggleSelectedSlotMute -> toggleSelectedSlotMute()
+            is EditorUiEvent.SetSelectedSlotVolume -> setSelectedSlotVolume(event.volume)
+            is EditorUiEvent.ToggleBoxSideMute -> toggleBoxSideMute(event.boxId, event.side)
             EditorUiEvent.RequestExport -> requestExport()
         }
     }
@@ -1116,10 +1126,14 @@ class EditorViewModel(
             clipASpeed = 1.0f,
             clipACropX = 0.0f,
             clipACropY = 0.0f,
+            clipAVolume = 1.0f,
+            clipAMuted = true,
             clipBSlipFrame = 0L,
             clipBSpeed = 1.0f,
             clipBCropX = 0.0f,
             clipBCropY = 0.0f,
+            clipBVolume = 1.0f,
+            clipBMuted = true,
         )
         val updatedBoxes = project.boxes + newBox
         val updatedImported = mergeImportedClips(project.importedClips, event.clipA, event.clipB)
@@ -1346,6 +1360,8 @@ class EditorViewModel(
                         speed = safeSpeed,
                         crop = CropTransform(scale = 1.0f, tx = 0.0f, ty = 0.0f),
                         inheritTiming = true,
+                        volume = 1.0f,
+                        muted = true,
                     )
                 )
             } else {
@@ -1429,6 +1445,71 @@ class EditorViewModel(
         }
         persistAndPublish(project.copy(slots = updatedSlots), debounce = false) { it }
         emitEffect(EditorUiEffect.ShowMessage("Momento e velocidade (%.2fx) aplicados.".format(safeSpeed)))
+    }
+
+    private fun setProjectAudioVolume(volume: Float) {
+        val project = _state.value.project ?: return
+        val clamped = if (volume.isFinite()) volume.coerceIn(0f, 1.5f) else 1.0f
+        persistAndPublish(
+            project.copy(audioVolume = clamped, audioMuted = clamped <= 0.001f),
+            debounce = true,
+            recordUndo = false,
+        ) { it }
+    }
+
+    private fun toggleProjectAudioMute() {
+        val project = _state.value.project ?: return
+        val nextMuted = !project.audioMuted
+        val nextVolume = if (!nextMuted && project.audioVolume <= 0.001f) 1.0f else project.audioVolume
+        persistAndPublish(
+            project.copy(audioMuted = nextMuted, audioVolume = nextVolume),
+            debounce = false,
+        ) { it }
+    }
+
+    private fun toggleSelectedSlotMute() {
+        val current = _state.value
+        val project = current.project ?: return
+        val slot = current.selectedSlot ?: return
+        val updatedSlots = project.slots.map { s ->
+            if (s.id != slot.id) return@map s
+            when (val k = s.kind) {
+                is SlotKind.Clip -> s.copy(kind = k.copy(muted = !k.muted))
+                is SlotKind.Winner -> s.copy(kind = k.copy(muted = !k.muted))
+                is SlotKind.BoxSplit -> s
+            }
+        }
+        if (updatedSlots != project.slots) {
+            persistAndPublish(project.copy(slots = updatedSlots), debounce = false) { it }
+        }
+    }
+
+    private fun setSelectedSlotVolume(volume: Float) {
+        val current = _state.value
+        val project = current.project ?: return
+        val slot = current.selectedSlot ?: return
+        val clamped = if (volume.isFinite()) volume.coerceIn(0f, 1.5f) else 1.0f
+        val updatedSlots = project.slots.map { s ->
+            if (s.id != slot.id) return@map s
+            when (val k = s.kind) {
+                is SlotKind.Clip -> s.copy(kind = k.copy(volume = clamped, muted = clamped <= 0.001f))
+                is SlotKind.Winner -> s.copy(kind = k.copy(volume = clamped, muted = clamped <= 0.001f))
+                is SlotKind.BoxSplit -> s
+            }
+        }
+        if (updatedSlots != project.slots) {
+            persistAndPublish(project.copy(slots = updatedSlots), debounce = true, recordUndo = false) { it }
+        }
+    }
+
+    private fun toggleBoxSideMute(boxId: String, side: BoxSide) {
+        val project = _state.value.project ?: return
+        val updatedBoxes = project.boxes.map { box ->
+            if (box.id != boxId) box
+            else if (side == BoxSide.A) box.copy(clipAMuted = !box.clipAMuted)
+            else box.copy(clipBMuted = !box.clipBMuted)
+        }
+        persistAndPublish(project.copy(boxes = updatedBoxes), debounce = false) { it }
     }
 
     private fun requestExport() {

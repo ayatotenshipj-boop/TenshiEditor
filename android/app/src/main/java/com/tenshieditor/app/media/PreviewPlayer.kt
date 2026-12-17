@@ -267,6 +267,14 @@ class PreviewPlayer(
         val slotOffsetMs = (slotOffsetFrames * 1_000L) / safeFps
         val nowMs = SystemClock.elapsedRealtime()
 
+        // Keep base music track volume/mute synced live in preview.
+        audioPlayer?.let { ap ->
+            val targetAudioVol = if (project.audioMuted) 0f else project.audioVolume.coerceIn(0f, 1f)
+            if (abs(ap.volume - targetAudioVol) > 0.01f) {
+                ap.volume = targetAudioVol
+            }
+        }
+
         when (val kind = slot.kind) {
             is SlotKind.BoxSplit -> {
                 val box = project.boxes.firstOrNull { it.id == kind.boxId }
@@ -352,6 +360,10 @@ class PreviewPlayer(
                 }
 
                 val shouldPlay = isPlaying && !isScrubbing
+                val volA = if (box.clipAMuted) 0f else box.clipAVolume.coerceIn(0f, 1f)
+                val volB = if (box.clipBMuted) 0f else box.clipBVolume.coerceIn(0f, 1f)
+                if (abs(pA.volume - volA) > 0.01f) pA.volume = volA
+                if (abs(pB.volume - volB) > 0.01f) pB.volume = volB
                 if (pA.playWhenReady != shouldPlay) pA.playWhenReady = shouldPlay
                 if (pB.playWhenReady != shouldPlay) pB.playWhenReady = shouldPlay
 
@@ -397,12 +409,17 @@ class PreviewPlayer(
                 val forceCutSeek = slotChanged || kindChanged || playStateChanged || scrubJustEnded
                 val shouldPlay = isPlaying && !isScrubbing
 
+                val winnerVol = if (kind.muted) 0f else kind.volume.coerceIn(0f, 1f)
                 if (reuseWarmB) {
                     activeBoxCropXB = null
                     activeBoxCropYB = null
-                    videoPlayerA?.let { if (it.playWhenReady) it.playWhenReady = false }
+                    videoPlayerA?.let {
+                        if (it.playWhenReady) it.playWhenReady = false
+                        if (it.volume != 0f) it.volume = 0f
+                    }
 
                     val pB = ensureVideoPlayerB()
+                    if (abs(pB.volume - winnerVol) > 0.01f) pB.volume = winnerVol
                     applySeekParamsB(pB, seekParams)
                     if (abs(currentSpeedB - speed) > 0.005f) {
                         currentSpeedB = speed
@@ -422,9 +439,13 @@ class PreviewPlayer(
                 } else {
                     activeBoxCropXA = null
                     activeBoxCropYA = null
-                    videoPlayerB?.let { if (it.playWhenReady) it.playWhenReady = false }
+                    videoPlayerB?.let {
+                        if (it.playWhenReady) it.playWhenReady = false
+                        if (it.volume != 0f) it.volume = 0f
+                    }
 
                     val pA = ensureVideoPlayerA()
+                    if (abs(pA.volume - winnerVol) > 0.01f) pA.volume = winnerVol
                     applySeekParamsA(pA, seekParams)
                     if (abs(currentSpeedA - speed) > 0.005f) {
                         currentSpeedA = speed
@@ -480,6 +501,9 @@ class PreviewPlayer(
                 val shouldPlay = isPlaying && !isScrubbing
 
                 val pA = ensureVideoPlayerA()
+                videoPlayerB?.let { if (it.volume != 0f) it.volume = 0f }
+                val clipVol = if (kind.muted) 0f else kind.volume.coerceIn(0f, 1f)
+                if (abs(pA.volume - clipVol) > 0.01f) pA.volume = clipVol
                 applySeekParamsA(pA, seekParams)
                 if (abs(currentSpeedA - speed) > 0.005f) {
                     currentSpeedA = speed
@@ -799,10 +823,8 @@ class PreviewPlayer(
             .build()
             .apply {
                 repeatMode = Player.REPEAT_MODE_ONE
+                volume = 0f
                 setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
-                trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                    .build()
                 setSeekParameters(SeekParameters.CLOSEST_SYNC)
             }
     }

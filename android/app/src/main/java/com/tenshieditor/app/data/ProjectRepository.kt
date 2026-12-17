@@ -67,6 +67,8 @@ class FileProjectRepository(
                 codec = codec,
                 audioUri = null,
                 audioIsAacCompatible = false,
+                audioVolume = 1.0f,
+                audioMuted = false,
                 updatedAtEpochMs = clockMs(),
                 boxes = emptyList(),
                 slots = emptyList(),
@@ -119,6 +121,11 @@ class FileProjectRepository(
             val file = projectFile(id)
             if (file.exists()) {
                 file.delete()
+            }
+            val safeId = id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            val projectAssetsDir = File(projectsDir, safeId)
+            if (projectAssetsDir.exists() && projectAssetsDir.isDirectory) {
+                projectAssetsDir.deleteRecursively()
             }
         }
         Unit
