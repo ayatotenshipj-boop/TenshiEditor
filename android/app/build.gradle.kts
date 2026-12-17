@@ -27,7 +27,7 @@ android {
         buildConfigField(
             "String",
             "GITHUB_REPO",
-            "\"${project.findProperty("TENSHI_GITHUB_REPO") ?: "andrey/TenshiEditor"}\""
+            "\"${project.findProperty("TENSHI_GITHUB_REPO") ?: "ayatotenshipj-boop/TenshiEditor"}\""
         )
     }
 
