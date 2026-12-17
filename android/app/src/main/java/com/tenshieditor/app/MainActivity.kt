@@ -90,6 +90,7 @@ import com.tenshieditor.app.update.GitHubUpdater
 import com.tenshieditor.core.AspectRatio
 import com.tenshieditor.core.BoxSide
 import com.tenshieditor.core.ClipRef
+import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.ExportPlan
 import com.tenshieditor.core.Fps
 import com.tenshieditor.core.ProjectState
@@ -129,14 +130,17 @@ private data class ActiveTrimTarget(
     val targetTitle: String,
     val clipName: String,
     val clipUri: String,
+    val otherHalfUri: String? = null,
     val clipDurationUs: Long,
     val aspectRatio: AspectRatio,
     val fps: Int,
     val slotDurationFrames: Long,
     val initialSlipFrame: Long,
     val initialSpeed: Float,
+    val initialScale: Float = 1f,
     val initialCropX: Float,
     val initialCropY: Float,
+    val initialWinnerCrop: CropTransform = CropTransform(1f, 0f, 0f),
 )
 
 class MainActivity : ComponentActivity() {
@@ -273,6 +277,11 @@ class MainActivity : ComponentActivity() {
         var pendingExportPresetName by rememberSaveable { mutableStateOf(ExportResolutionPreset.NATIVE_1080P.name) }
         var pendingExportFpsOverride by rememberSaveable { mutableStateOf<Int?>(null) }
         var exportDialogProject by remember { mutableStateOf<ProjectState?>(null) }
+        var trimIsBoxMode by rememberSaveable { mutableStateOf(false) }
+        var trimIsFreeClip by rememberSaveable { mutableStateOf(false) }
+        var trimBoxId by rememberSaveable { mutableStateOf("") }
+        var trimSlotId by rememberSaveable { mutableStateOf("") }
+        var trimSideName by rememberSaveable { mutableStateOf(BoxSide.A.name) }
         var activeTrimTarget by remember { mutableStateOf<ActiveTrimTarget?>(null) }
         var audioExtractProgress by remember { mutableStateOf<Float?>(null) }
 
@@ -286,47 +295,51 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        fun openBoxClipTrim(boxId: String, side: BoxSide) {
+        fun buildTrimTarget(
+            isBoxMode: Boolean,
+            boxId: String,
+            slotId: String,
+            side: BoxSide,
+        ): ActiveTrimTarget? {
             val ed = editorViewModel.state.value
-            val proj = ed.project ?: return
-            val box = proj.boxes.firstOrNull { it.id == boxId } ?: return
-            val clip = if (side == BoxSide.A) box.clipA else box.clipB
-            val slotFrames = (ed.selectedSlot?.let { it.endFrame - it.startFrame } ?: ed.fpsInt.toLong())
-                .coerceAtLeast(1L)
-            activeTrimTarget = ActiveTrimTarget(
-                isBoxMode = true,
-                boxId = box.id,
-                slotId = ed.selectedSlot?.id.orEmpty(),
-                side = side,
-                targetTitle = "${box.name} • Clip ${side.name} (${if (side == BoxSide.A) "Cima" else "Baixo"})",
-                clipName = clip.displayName.ifBlank { "Clip ${side.name}" },
-                clipUri = clip.uri,
-                clipDurationUs = clip.durationUs,
-                aspectRatio = proj.aspectRatio,
-                fps = ed.fpsInt,
-                slotDurationFrames = slotFrames,
-                initialSlipFrame = if (side == BoxSide.A) box.clipASlipFrame else box.clipBSlipFrame,
-                initialSpeed = if (side == BoxSide.A) box.clipASpeed else box.clipBSpeed,
-                initialCropX = if (side == BoxSide.A) box.clipACropX else box.clipBCropX,
-                initialCropY = if (side == BoxSide.A) box.clipACropY else box.clipBCropY,
-            )
-            editorViewModel.onEvent(EditorUiEvent.DismissSheet)
-            routeKind = ROUTE_TRIM_SPEED
-        }
-
-        fun openSelectedSlotTrim() {
-            val ed = editorViewModel.state.value
-            val proj = ed.project ?: return
-            val slot = ed.selectedSlot ?: return
-            when (val kind = slot.kind) {
-                is SlotKind.BoxSplit -> openBoxClipTrim(kind.boxId, BoxSide.A)
+            val proj = ed.project ?: return null
+            if (isBoxMode) {
+                val box = proj.boxes.firstOrNull { it.id == boxId } ?: return null
+                val clip = if (side == BoxSide.A) box.clipA else box.clipB
+                val otherClip = if (side == BoxSide.A) box.clipB else box.clipA
+                val slotFrames = (proj.slots.firstOrNull { it.id == slotId }?.let { it.endFrame - it.startFrame }
+                    ?: ed.selectedSlot?.let { it.endFrame - it.startFrame }
+                    ?: ed.fpsInt.toLong()).coerceAtLeast(1L)
+                return ActiveTrimTarget(
+                    isBoxMode = true,
+                    boxId = box.id,
+                    slotId = slotId.ifBlank { ed.selectedSlot?.id.orEmpty() },
+                    side = side,
+                    targetTitle = "${box.name} • Clip ${side.name} (${if (side == BoxSide.A) "Cima" else "Baixo"})",
+                    clipName = clip.displayName.ifBlank { "Clip ${side.name}" },
+                    clipUri = clip.uri,
+                    otherHalfUri = otherClip.uri,
+                    clipDurationUs = clip.durationUs,
+                    aspectRatio = proj.aspectRatio,
+                    fps = ed.fpsInt,
+                    slotDurationFrames = slotFrames,
+                    initialSlipFrame = if (side == BoxSide.A) box.clipASlipFrame else box.clipBSlipFrame,
+                    initialSpeed = if (side == BoxSide.A) box.clipASpeed else box.clipBSpeed,
+                    initialScale = if (side == BoxSide.A) box.clipAScale else box.clipBScale,
+                    initialCropX = if (side == BoxSide.A) box.clipACropX else box.clipBCropX,
+                    initialCropY = if (side == BoxSide.A) box.clipACropY else box.clipBCropY,
+                )
+            }
+            val slot = proj.slots.firstOrNull { it.id == slotId } ?: ed.selectedSlot ?: return null
+            val slotIdx = proj.slots.indexOfFirst { it.id == slot.id }.coerceAtLeast(0)
+            return when (val kind = slot.kind) {
+                is SlotKind.BoxSplit -> buildTrimTarget(isBoxMode = true, boxId = kind.boxId, slotId = slot.id, side = BoxSide.A)
                 is SlotKind.Winner -> {
                     val clip = kind.overrideClip ?: proj.boxes
                         .firstOrNull { it.id == kind.inheritedFromBoxId }
                         ?.let { if (kind.side == BoxSide.A) it.clipA else it.clipB }
-                        ?: return
-                    val slotIdx = proj.slots.indexOfFirst { it.id == slot.id }.coerceAtLeast(0)
-                    activeTrimTarget = ActiveTrimTarget(
+                        ?: return null
+                    ActiveTrimTarget(
                         isBoxMode = false,
                         boxId = kind.inheritedFromBoxId,
                         slotId = slot.id,
@@ -342,34 +355,55 @@ class MainActivity : ComponentActivity() {
                         initialSpeed = kind.speed,
                         initialCropX = 0f,
                         initialCropY = 0f,
+                        initialWinnerCrop = kind.crop,
                     )
-                    editorViewModel.onEvent(EditorUiEvent.DismissSheet)
-                    routeKind = ROUTE_TRIM_SPEED
                 }
-                is SlotKind.Clip -> {
-                    val slotIdx = proj.slots.indexOfFirst { it.id == slot.id }.coerceAtLeast(0)
-                    activeTrimTarget = ActiveTrimTarget(
-                        isBoxMode = false,
-                        isFreeClip = true,
-                        boxId = "",
-                        slotId = slot.id,
-                        side = BoxSide.A,
-                        targetTitle = "Clipe #${slotIdx + 1}",
-                        clipName = kind.clip.displayName.ifBlank { "Clipe" },
-                        clipUri = kind.clip.uri,
-                        clipDurationUs = kind.clip.durationUs,
-                        aspectRatio = proj.aspectRatio,
-                        fps = ed.fpsInt,
-                        slotDurationFrames = (slot.endFrame - slot.startFrame).coerceAtLeast(1L),
-                        initialSlipFrame = kind.slipFrame,
-                        initialSpeed = kind.speed,
-                        initialCropX = 0f,
-                        initialCropY = 0f,
-                    )
-                    editorViewModel.onEvent(EditorUiEvent.DismissSheet)
-                    routeKind = ROUTE_TRIM_SPEED
-                }
+                is SlotKind.Clip -> ActiveTrimTarget(
+                    isBoxMode = false,
+                    isFreeClip = true,
+                    boxId = "",
+                    slotId = slot.id,
+                    side = BoxSide.A,
+                    targetTitle = "Clipe #${slotIdx + 1}",
+                    clipName = kind.clip.displayName.ifBlank { "Clipe" },
+                    clipUri = kind.clip.uri,
+                    clipDurationUs = kind.clip.durationUs,
+                    aspectRatio = proj.aspectRatio,
+                    fps = ed.fpsInt,
+                    slotDurationFrames = (slot.endFrame - slot.startFrame).coerceAtLeast(1L),
+                    initialSlipFrame = kind.slipFrame,
+                    initialSpeed = kind.speed,
+                    initialCropX = 0f,
+                    initialCropY = 0f,
+                    initialWinnerCrop = kind.crop,
+                )
             }
+        }
+
+        fun openBoxClipTrim(boxId: String, side: BoxSide) {
+            val slotId = editorViewModel.state.value.selectedSlot?.id.orEmpty()
+            val built = buildTrimTarget(isBoxMode = true, boxId = boxId, slotId = slotId, side = side) ?: return
+            trimIsBoxMode = true
+            trimIsFreeClip = false
+            trimBoxId = built.boxId
+            trimSlotId = built.slotId
+            trimSideName = side.name
+            activeTrimTarget = built
+            editorViewModel.onEvent(EditorUiEvent.DismissSheet)
+            routeKind = ROUTE_TRIM_SPEED
+        }
+
+        fun openSelectedSlotTrim() {
+            val slot = editorViewModel.state.value.selectedSlot ?: return
+            val built = buildTrimTarget(isBoxMode = false, boxId = "", slotId = slot.id, side = BoxSide.A) ?: return
+            trimIsBoxMode = built.isBoxMode
+            trimIsFreeClip = built.isFreeClip
+            trimBoxId = built.boxId
+            trimSlotId = built.slotId
+            trimSideName = built.side.name
+            activeTrimTarget = built
+            editorViewModel.onEvent(EditorUiEvent.DismissSheet)
+            routeKind = ROUTE_TRIM_SPEED
         }
 
         fun loadAndAnalyzeAudioUri(uri: Uri, audioName: String?) {
@@ -737,15 +771,29 @@ class MainActivity : ComponentActivity() {
             }
 
             ROUTE_TRIM_SPEED -> {
+                val editorState by editorViewModel.state.collectAsStateWithLifecycle()
+                LaunchedEffect(routeKind, activeEditorProjectId, editorState.project?.id) {
+                    val pid = activeEditorProjectId
+                    if (pid != null && editorState.project?.id != pid) {
+                        editorViewModel.onEvent(EditorUiEvent.LoadProject(pid))
+                    } else if (activeTrimTarget == null && editorState.project != null) {
+                        val side = runCatching { BoxSide.valueOf(trimSideName) }.getOrDefault(BoxSide.A)
+                        val rehydrated = buildTrimTarget(trimIsBoxMode, trimBoxId, trimSlotId, side)
+                        if (rehydrated != null) {
+                            activeTrimTarget = rehydrated
+                        } else {
+                            routeKind = ROUTE_EDITOR
+                        }
+                    }
+                }
                 val target = activeTrimTarget
-                if (target == null) {
-                    LaunchedEffect(Unit) { routeKind = ROUTE_EDITOR }
-                } else {
+                if (target != null) {
                     ClipTrimSpeedScreen(
                         targetTitle = target.targetTitle,
                         clipName = target.clipName,
                         clipUri = target.clipUri,
                         previewUri = previewProxyManager.resolveUri(target.clipUri),
+                        otherHalfUri = target.otherHalfUri,
                         clipDurationUs = target.clipDurationUs,
                         aspectRatio = target.aspectRatio,
                         fps = target.fps,
@@ -754,13 +802,33 @@ class MainActivity : ComponentActivity() {
                         boxSide = target.side,
                         initialSlipFrame = target.initialSlipFrame,
                         initialSpeed = target.initialSpeed,
+                        initialScale = target.initialScale,
                         initialCropX = target.initialCropX,
                         initialCropY = target.initialCropY,
+                        initialWinnerCrop = target.initialWinnerCrop,
+                        onSwitchBoxSide = if (target.isBoxMode) {
+                            { nextSide, curSlip, curSpeed, curCropX, curCropY, curScale ->
+                                editorViewModel.onEvent(
+                                    EditorUiEvent.UpdateBoxClipTrimSpeed(
+                                        boxId = target.boxId,
+                                        side = target.side,
+                                        slipFrame = curSlip,
+                                        speed = curSpeed,
+                                        cropX = curCropX,
+                                        cropY = curCropY,
+                                        scale = curScale,
+                                    )
+                                )
+                                openBoxClipTrim(target.boxId, nextSide)
+                            }
+                        } else {
+                            null
+                        },
                         onBack = {
                             activeTrimTarget = null
                             routeKind = ROUTE_EDITOR
                         },
-                        onApply = { slipFrame, speed, cropX, cropY ->
+                        onApply = { slipFrame, speed, cropX, cropY, scale ->
                             if (target.isBoxMode) {
                                 editorViewModel.onEvent(
                                     EditorUiEvent.UpdateBoxClipTrimSpeed(
@@ -770,6 +838,7 @@ class MainActivity : ComponentActivity() {
                                         speed = speed,
                                         cropX = cropX,
                                         cropY = cropY,
+                                        scale = scale,
                                     )
                                 )
                             } else if (target.isFreeClip) {

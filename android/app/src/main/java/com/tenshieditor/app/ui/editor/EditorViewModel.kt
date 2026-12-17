@@ -299,17 +299,25 @@ sealed interface EditorUiEvent {
         val speed: Float,
         val cropY: Float,
         val cropX: Float = 0f,
+        val scale: Float? = null,
     ) : EditorUiEvent
     data class UpdateBoxCrop(
         val boxId: String,
         val side: BoxSide,
         val cropX: Float,
         val cropY: Float,
+        val scale: Float? = null,
     ) : EditorUiEvent
     data class ResetBoxCrop(val boxId: String) : EditorUiEvent
+    data class RenameBox(val boxId: String, val newName: String) : EditorUiEvent
+    data class ToggleBoxFavorite(val boxId: String) : EditorUiEvent
+    data class DuplicateBox(val boxId: String) : EditorUiEvent
+    data class InvertBoxSides(val boxId: String) : EditorUiEvent
+    data class DeleteBox(val boxId: String) : EditorUiEvent
     data class AssignBoxToSlot(val slotId: String, val boxId: String) : EditorUiEvent
     data class AssignWinnerToSlot(val slotId: String, val side: BoxSide) : EditorUiEvent
     data class OverrideWinnerClip(val slotId: String, val clip: ClipRef) : EditorUiEvent
+    data class ClearWinnerOverride(val slotId: String) : EditorUiEvent
     data class UpdateWinnerCrop(val slotId: String, val crop: CropTransform) : EditorUiEvent
     data class ResetWinnerCrop(val slotId: String) : EditorUiEvent
     data class UpdateWinnerTrimSpeed(
@@ -467,9 +475,15 @@ class EditorViewModel(
             is EditorUiEvent.UpdateBoxClipTrimSpeed -> updateBoxClipTrimSpeed(event)
             is EditorUiEvent.UpdateBoxCrop -> updateBoxCrop(event)
             is EditorUiEvent.ResetBoxCrop -> resetBoxCrop(event.boxId)
+            is EditorUiEvent.RenameBox -> renameBox(event.boxId, event.newName)
+            is EditorUiEvent.ToggleBoxFavorite -> toggleBoxFavorite(event.boxId)
+            is EditorUiEvent.DuplicateBox -> duplicateBox(event.boxId)
+            is EditorUiEvent.InvertBoxSides -> invertBoxSides(event.boxId)
+            is EditorUiEvent.DeleteBox -> deleteBox(event.boxId)
             is EditorUiEvent.AssignBoxToSlot -> assignBoxToSlot(event.slotId, event.boxId)
             is EditorUiEvent.AssignWinnerToSlot -> assignWinner(event.slotId, event.side)
             is EditorUiEvent.OverrideWinnerClip -> overrideWinnerClip(event.slotId, event.clip)
+            is EditorUiEvent.ClearWinnerOverride -> clearWinnerOverride(event.slotId)
             is EditorUiEvent.UpdateWinnerCrop -> updateWinnerCrop(event.slotId, event.crop)
             is EditorUiEvent.ResetWinnerCrop -> updateWinnerCrop(event.slotId, CropTransform(1f, 0f, 0f))
             is EditorUiEvent.UpdateWinnerTrimSpeed -> updateWinnerTrimSpeed(event)
@@ -1120,16 +1134,19 @@ class EditorViewModel(
         val newBox = ClipBox(
             id = "box-${UUID.randomUUID().toString().take(8)}",
             name = resolvedName,
+            isFavorite = false,
             clipA = event.clipA,
             clipB = event.clipB,
             clipASlipFrame = 0L,
             clipASpeed = 1.0f,
+            clipAScale = 1.0f,
             clipACropX = 0.0f,
             clipACropY = 0.0f,
             clipAVolume = 1.0f,
             clipAMuted = true,
             clipBSlipFrame = 0L,
             clipBSpeed = 1.0f,
+            clipBScale = 1.0f,
             clipBCropX = 0.0f,
             clipBCropY = 0.0f,
             clipBVolume = 1.0f,
@@ -1236,6 +1253,7 @@ class EditorViewModel(
                     box.copy(
                         clipASlipFrame = safeSlip,
                         clipASpeed = safeSpeed,
+                        clipAScale = event.scale?.takeIf { it.isFinite() }?.coerceIn(1f, 3f) ?: box.clipAScale,
                         clipACropX = safeCropX,
                         clipACropY = safeCropY,
                     )
@@ -1243,6 +1261,7 @@ class EditorViewModel(
                     box.copy(
                         clipBSlipFrame = safeSlip,
                         clipBSpeed = safeSpeed,
+                        clipBScale = event.scale?.takeIf { it.isFinite() }?.coerceIn(1f, 3f) ?: box.clipBScale,
                         clipBCropX = safeCropX,
                         clipBCropY = safeCropY,
                     )
@@ -1268,12 +1287,21 @@ class EditorViewModel(
         val project = _state.value.project ?: return
         val safeCropX = clampCropY(event.cropX)
         val safeCropY = clampCropY(event.cropY)
+        val safeScale = event.scale?.takeIf { it.isFinite() }?.coerceIn(1f, 3f)
         val updatedBoxes = project.boxes.map { box ->
             if (box.id == event.boxId) {
                 if (event.side == BoxSide.A) {
-                    box.copy(clipACropX = safeCropX, clipACropY = safeCropY)
+                    box.copy(
+                        clipAScale = safeScale ?: box.clipAScale,
+                        clipACropX = safeCropX,
+                        clipACropY = safeCropY,
+                    )
                 } else {
-                    box.copy(clipBCropX = safeCropX, clipBCropY = safeCropY)
+                    box.copy(
+                        clipBScale = safeScale ?: box.clipBScale,
+                        clipBCropX = safeCropX,
+                        clipBCropY = safeCropY,
+                    )
                 }
             } else {
                 box
@@ -1287,8 +1315,10 @@ class EditorViewModel(
         val updatedBoxes = project.boxes.map { box ->
             if (box.id == boxId) {
                 box.copy(
+                    clipAScale = 1f,
                     clipACropX = 0f,
                     clipACropY = 0f,
+                    clipBScale = 1f,
                     clipBCropX = 0f,
                     clipBCropY = 0f,
                 )
@@ -1297,6 +1327,137 @@ class EditorViewModel(
             }
         }
         persistAndPublish(project.copy(boxes = updatedBoxes), debounce = false, recordUndo = true) { it }
+    }
+
+    private fun renameBox(boxId: String, newName: String) {
+        val project = _state.value.project ?: return
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        val updatedBoxes = project.boxes.map { box ->
+            if (box.id == boxId) box.copy(name = trimmed.take(40)) else box
+        }
+        if (updatedBoxes != project.boxes) {
+            persistAndPublish(project.copy(boxes = updatedBoxes), debounce = false) { it }
+        }
+    }
+
+    private fun toggleBoxFavorite(boxId: String) {
+        val project = _state.value.project ?: return
+        val updatedBoxes = project.boxes.map { box ->
+            if (box.id == boxId) box.copy(isFavorite = !box.isFavorite) else box
+        }
+        persistAndPublish(project.copy(boxes = updatedBoxes), debounce = false) { it }
+    }
+
+    private fun duplicateBox(boxId: String) {
+        val project = _state.value.project ?: return
+        val original = project.boxes.firstOrNull { it.id == boxId } ?: return
+        val copy = original.copy(
+            id = "box-${UUID.randomUUID().toString().take(8)}",
+            name = "${original.name} (cópia)",
+            isFavorite = false,
+        )
+        persistAndPublish(project.copy(boxes = project.boxes + copy), debounce = false) { s ->
+            s.copy(lastActiveBoxId = copy.id)
+        }
+        emitEffect(EditorUiEffect.ShowMessage("Caixa duplicada: ${copy.name}"))
+    }
+
+    private fun invertBoxSides(boxId: String) {
+        val project = _state.value.project ?: return
+        val fps = _state.value.fpsInt
+        var swappedBoxRef: ClipBox? = null
+        val updatedBoxes = project.boxes.map { box ->
+            if (box.id == boxId) {
+                val swapped = box.copy(
+                    clipA = box.clipB,
+                    clipASlipFrame = box.clipBSlipFrame,
+                    clipASpeed = box.clipBSpeed,
+                    clipAScale = box.clipBScale,
+                    clipACropX = box.clipBCropX,
+                    clipACropY = box.clipBCropY,
+                    clipAVolume = box.clipBVolume,
+                    clipAMuted = box.clipBMuted,
+                    clipB = box.clipA,
+                    clipBSlipFrame = box.clipASlipFrame,
+                    clipBSpeed = box.clipASpeed,
+                    clipBScale = box.clipAScale,
+                    clipBCropX = box.clipACropX,
+                    clipBCropY = box.clipACropY,
+                    clipBVolume = box.clipAVolume,
+                    clipBMuted = box.clipAMuted,
+                )
+                swappedBoxRef = swapped
+                swapped
+            } else {
+                box
+            }
+        }
+        val syncedSlots = swappedBoxRef?.let { box ->
+            val afterA = syncDependentWinnersForBoxSide(project.slots, box, BoxSide.A, fps)
+            syncDependentWinnersForBoxSide(afterA, box, BoxSide.B, fps)
+        } ?: project.slots
+        persistAndPublish(project.copy(boxes = updatedBoxes, slots = syncedSlots), debounce = false) { s ->
+            s.copy(lastActiveBoxId = boxId)
+        }
+        emitEffect(EditorUiEffect.ShowMessage("Clipes A ↔ B invertidos."))
+    }
+
+    private fun deleteBox(boxId: String) {
+        val project = _state.value.project ?: return
+        if (project.boxes.none { it.id == boxId }) return
+        val remainingBoxes = project.boxes.filterNot { it.id == boxId }
+        val fallbackBox = remainingBoxes.lastOrNull()
+        val updatedSlots = if (fallbackBox != null) {
+            project.slots.map { slot ->
+                when (val k = slot.kind) {
+                    is SlotKind.BoxSplit -> if (k.boxId == boxId) {
+                        slot.copy(
+                            kind = SlotKind.BoxSplit(
+                                boxId = fallbackBox.id,
+                                clipASlipOverride = null,
+                                clipBSlipOverride = null,
+                                clipASpeedOverride = null,
+                                clipBSpeedOverride = null,
+                            )
+                        )
+                    } else {
+                        slot
+                    }
+                    is SlotKind.Winner -> if (k.inheritedFromBoxId == boxId && k.overrideClip == null) {
+                        slot.copy(kind = k.copy(inheritedFromBoxId = fallbackBox.id))
+                    } else {
+                        slot
+                    }
+                    is SlotKind.Clip -> slot
+                }
+            }
+        } else {
+            // Keep independent free clips and overridden winners; drop orphaned split slots
+            val kept = project.slots.filter { slot ->
+                when (val k = slot.kind) {
+                    is SlotKind.Clip -> true
+                    is SlotKind.Winner -> k.overrideClip != null
+                    is SlotKind.BoxSplit -> false
+                }
+            }
+            // Re-pack kept slots contiguously from frame 0
+            var cursor = 0L
+            kept.map { slot ->
+                val len = (slot.endFrame - slot.startFrame).coerceAtLeast(1L)
+                val packed = slot.copy(startFrame = cursor, endFrame = cursor + len)
+                cursor += len
+                packed
+            }
+        }
+        persistAndPublish(project.copy(boxes = remainingBoxes, slots = updatedSlots), debounce = false) { s ->
+            s.copy(
+                lastActiveBoxId = if (s.lastActiveBoxId == boxId) fallbackBox?.id else s.lastActiveBoxId,
+                selectedSlotId = updatedSlots.firstOrNull { it.id == s.selectedSlotId }?.id
+                    ?: updatedSlots.firstOrNull()?.id,
+            )
+        }
+        emitEffect(EditorUiEffect.ShowMessage("Caixa excluída."))
     }
 
     private fun assignBoxToSlot(slotId: String, boxId: String) {
@@ -1397,6 +1558,40 @@ class EditorViewModel(
         }
         val updatedImported = mergeImportedClips(project.importedClips, clip)
         persistAndPublish(project.copy(slots = updatedSlots, importedClips = updatedImported), debounce = false) { it }
+    }
+
+    private fun clearWinnerOverride(slotId: String) {
+        val project = _state.value.project ?: return
+        val fps = _state.value.fpsInt
+        val updatedSlots = project.slots.map { slot ->
+            val k = slot.kind
+            if (slot.id == slotId && k is SlotKind.Winner) {
+                val box = project.boxes.firstOrNull { it.id == k.inheritedFromBoxId }
+                    ?: project.boxes.lastOrNull()
+                if (box != null) {
+                    val clip = if (k.side == BoxSide.A) box.clipA else box.clipB
+                    val rawSlip = if (k.side == BoxSide.A) box.clipASlipFrame else box.clipBSlipFrame
+                    val rawSpeed = clampSpeed(if (k.side == BoxSide.A) box.clipASpeed else box.clipBSpeed)
+                    val safeSlip = clampSlip(rawSlip, clip.durationUs, slot.endFrame - slot.startFrame, fps, rawSpeed)
+                    slot.copy(
+                        kind = k.copy(
+                            inheritedFromBoxId = box.id,
+                            overrideClip = null,
+                            slipFrame = safeSlip,
+                            speed = rawSpeed,
+                            crop = CropTransform(1f, 0f, 0f),
+                            inheritTiming = true,
+                        )
+                    )
+                } else {
+                    slot
+                }
+            } else {
+                slot
+            }
+        }
+        persistAndPublish(project.copy(slots = updatedSlots), debounce = false) { it }
+        emitEffect(EditorUiEffect.ShowMessage("Vencedor restaurado da Caixa."))
     }
 
     private fun updateWinnerCrop(slotId: String, crop: CropTransform) {

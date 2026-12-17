@@ -39,6 +39,7 @@ data class WinnerFramingParams(
     val translateYFraction: Float,
     val maxPanX: Float,
     val maxPanY: Float,
+    val effectiveScale: Float = 1.0f,
 )
 
 object GeometryTransformMapper {
@@ -69,24 +70,27 @@ object GeometryTransformMapper {
     }
 
     /**
-     * Computes exact center-crop scale and X/Y framing translation (`cropX`, `cropY` in `[-0.5, 0.5]`)
-     * for a 50% Top/Bottom Box slot. Preserves natural center-crop headroom with zero extra zoom,
-     * and applies exact uniform coverage zoom only when panning past natural edges (zero black bars).
+     * Computes exact center-crop scale (`1.0..3.0`) and X/Y framing translation (`cropX`, `cropY`
+     * in `[-0.5, 0.5]`) for a 50% Top/Bottom Box slot. Preserves natural center-crop headroom with
+     * zero extra zoom, and applies exact uniform coverage zoom only when panning past natural edges
+     * (zero black bars).
      */
     fun computeBoxSlotFraming(
         sourceAspect: Float,
         slotAspect: Float,
         cropX: Float = 0f,
         cropY: Float = 0f,
+        scale: Float = 1f,
     ): SlotFramingParams {
         val safeSrc = sourceAspect.takeIf { it.isFinite() && it > 0.01f } ?: 1f
         val safeSlot = slotAspect.takeIf { it.isFinite() && it > 0.01f } ?: 1f
         val baseSx = if (safeSrc > safeSlot) safeSrc / safeSlot else 1f
         val baseSy = if (safeSrc < safeSlot) safeSlot / safeSrc else 1f
 
+        val safeScale = if (scale.isFinite()) scale.coerceIn(1.0f, 3.0f) else 1.0f
         val safeCropX = if (cropX.isFinite()) cropX.coerceIn(-0.5f, 0.5f) else 0f
         val safeCropY = if (cropY.isFinite()) cropY.coerceIn(-0.5f, 0.5f) else 0f
-        if (abs(safeCropX) < 0.0005f && abs(safeCropY) < 0.0005f) {
+        if (safeScale <= 1.0005f && abs(safeCropX) < 0.0005f && abs(safeCropY) < 0.0005f) {
             return SlotFramingParams(
                 scaleX = baseSx,
                 scaleY = baseSy,
@@ -97,7 +101,7 @@ object GeometryTransformMapper {
 
         val needZoomX = (1f + 2f * abs(safeCropX)) / baseSx
         val needZoomY = (1f + 2f * abs(safeCropY)) / baseSy
-        val extraZoom = maxOf(1f, needZoomX, needZoomY)
+        val extraZoom = maxOf(safeScale, needZoomX, needZoomY)
         val totalSx = baseSx * extraZoom
         val totalSy = baseSy * extraZoom
         val maxPanX = ((totalSx - 1f) * 0.5f).coerceAtLeast(0f)
@@ -151,6 +155,7 @@ object GeometryTransformMapper {
             translateYFraction = safeTy,
             maxPanX = maxPanX,
             maxPanY = maxPanY,
+            effectiveScale = effectiveScale,
         )
     }
 }

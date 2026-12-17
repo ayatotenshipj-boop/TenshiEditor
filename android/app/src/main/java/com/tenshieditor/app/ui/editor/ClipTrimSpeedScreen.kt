@@ -130,6 +130,7 @@ fun ClipTrimSpeedScreen(
     clipName: String,
     clipUri: String,
     previewUri: String = clipUri,
+    otherHalfUri: String? = null,
     clipDurationUs: Long,
     aspectRatio: AspectRatio,
     fps: Int,
@@ -138,10 +139,13 @@ fun ClipTrimSpeedScreen(
     boxSide: BoxSide,
     initialSlipFrame: Long,
     initialSpeed: Float,
+    initialScale: Float = 1f,
     initialCropX: Float = 0f,
     initialCropY: Float,
+    initialWinnerCrop: CropTransform = CropTransform(1f, 0f, 0f),
+    onSwitchBoxSide: ((BoxSide, currentSlip: Long, currentSpeed: Float, currentCropX: Float, currentCropY: Float, currentScale: Float) -> Unit)? = null,
     onBack: () -> Unit,
-    onApply: (slipFrame: Long, speed: Float, cropX: Float, cropY: Float) -> Unit,
+    onApply: (slipFrame: Long, speed: Float, cropX: Float, cropY: Float, scale: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -151,10 +155,11 @@ fun ClipTrimSpeedScreen(
     val slotDurSec = (slotDurationFrames.coerceAtLeast(1L).toDouble() / safeFps.toDouble())
     val effectivePreviewUri = previewUri.ifBlank { clipUri }
 
-    var slipFrame by remember(clipUri, initialSlipFrame) { mutableLongStateOf(initialSlipFrame.coerceAtLeast(0L)) }
-    var speed by remember(clipUri, initialSpeed) { mutableFloatStateOf(initialSpeed.coerceIn(0.25f, 4.0f)) }
-    var cropX by remember(clipUri, initialCropX) { mutableFloatStateOf(initialCropX.coerceIn(-0.5f, 0.5f)) }
-    var cropY by remember(clipUri, initialCropY) { mutableFloatStateOf(initialCropY.coerceIn(-0.5f, 0.5f)) }
+    var slipFrame by remember(clipUri, boxSide, initialSlipFrame) { mutableLongStateOf(initialSlipFrame.coerceAtLeast(0L)) }
+    var speed by remember(clipUri, boxSide, initialSpeed) { mutableFloatStateOf(initialSpeed.coerceIn(0.25f, 4.0f)) }
+    var boxScale by remember(clipUri, boxSide, initialScale) { mutableFloatStateOf(initialScale.coerceIn(1.0f, 3.0f)) }
+    var cropX by remember(clipUri, boxSide, initialCropX) { mutableFloatStateOf(initialCropX.coerceIn(-0.5f, 0.5f)) }
+    var cropY by remember(clipUri, boxSide, initialCropY) { mutableFloatStateOf(initialCropY.coerceIn(-0.5f, 0.5f)) }
     var isPlaying by remember { mutableStateOf(false) }
 
     val inPointSec = slipFrame.toDouble() / safeFps.toDouble()
@@ -200,9 +205,9 @@ fun ClipTrimSpeedScreen(
     fun applyPreviewMatrix() {
         val tv = textureViewRef ?: return
         if (isBoxMode) {
-            PreviewPlayer.applyBoxSlotVideoTransform(tv, videoSize, cropX, cropY)
+            PreviewPlayer.applyBoxSlotVideoTransform(tv, videoSize, cropX, cropY, boxScale)
         } else {
-            PreviewPlayer.applySlotVideoTransform(tv, videoSize, CropTransform(1f, 0f, 0f))
+            PreviewPlayer.applySlotVideoTransform(tv, videoSize, initialWinnerCrop)
         }
     }
 
@@ -241,12 +246,14 @@ fun ClipTrimSpeedScreen(
         exoPlayer.setPlaybackSpeed(speed)
     }
 
-    LaunchedEffect(cropX, cropY, videoSize, textureViewRef) {
+    LaunchedEffect(cropX, cropY, boxScale, videoSize, textureViewRef, initialWinnerCrop) {
         applyPreviewMatrix()
     }
 
     LaunchedEffect(slipFrame) {
         if (!isPlaying) {
+            // Debounce rapid filmstrip drag updates so HW decoder stays silky smooth.
+            delay(45L)
             exoPlayer.seekTo((inPointSec * 1_000.0).roundToLong())
         }
     }
@@ -270,6 +277,11 @@ fun ClipTrimSpeedScreen(
 
     val filmstripFrames by produceState<List<ImageBitmap>>(initialValue = emptyList(), key1 = clipUri) {
         value = DeviceVideoRepository.extractFilmstripFrames(context, clipUri, safeClipDurUs, count = 8)
+    }
+    val otherHalfThumb by produceState<ImageBitmap?>(initialValue = null, key1 = otherHalfUri) {
+        value = otherHalfUri?.takeIf { it.isNotBlank() }?.let {
+            DeviceVideoRepository.loadThumbnailForUri(context, it, maxEdgePx = 280)
+        }
     }
 
     Scaffold(
@@ -307,7 +319,7 @@ fun ClipTrimSpeedScreen(
                     Button(
                         onClick = {
                             isPlaying = false
-                            onApply(slipFrame.coerceIn(0L, maxSlipFrame), speed, cropX, cropY)
+                            onApply(slipFrame.coerceIn(0L, maxSlipFrame), speed, cropX, cropY, boxScale)
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = TenshiAccent,
@@ -380,7 +392,7 @@ fun ClipTrimSpeedScreen(
                                                 cropY = (startY + cumDy / h).coerceIn(-0.5f, 0.5f)
                                             }
                                             textureViewRef?.let { tv ->
-                                                PreviewPlayer.applyBoxSlotVideoTransform(tv, videoSize, cropX, cropY)
+                                                PreviewPlayer.applyBoxSlotVideoTransform(tv, videoSize, cropX, cropY, boxScale)
                                             }
                                         }
                                     }
@@ -412,8 +424,18 @@ fun ClipTrimSpeedScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
-                                                .background(Color.Black.copy(alpha = 0.72f)),
-                                        )
+                                                .background(Color.Black),
+                                        ) {
+                                            if (otherHalfThumb != null) {
+                                                Image(
+                                                    bitmap = otherHalfThumb!!,
+                                                    contentDescription = "Referência Clip A",
+                                                    contentScale = ContentScale.Crop,
+                                                    alpha = 0.35f,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            }
+                                        }
                                     }
                                     Text(
                                         text = "CIMA",
@@ -449,8 +471,18 @@ fun ClipTrimSpeedScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
-                                                .background(Color.Black.copy(alpha = 0.72f)),
-                                        )
+                                                .background(Color.Black),
+                                        ) {
+                                            if (otherHalfThumb != null) {
+                                                Image(
+                                                    bitmap = otherHalfThumb!!,
+                                                    contentDescription = "Referência Clip B",
+                                                    contentScale = ContentScale.Crop,
+                                                    alpha = 0.35f,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            }
+                                        }
                                     }
                                     Text(
                                         text = "BAIXO",
@@ -565,6 +597,55 @@ fun ClipTrimSpeedScreen(
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    if (isBoxMode && onSwitchBoxSide != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(BoxSide.A to "▲ Clip A (Cima)", BoxSide.B to "▼ Clip B (Baixo)").forEach { (side, label) ->
+                                val selected = boxSide == side
+                                val accentColor = if (side == BoxSide.A) TenshiClipA else TenshiClipB
+                                Surface(
+                                    color = if (selected) accentColor.copy(alpha = 0.2f) else TenshiSurface,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .heightIn(min = 44.dp)
+                                        .border(
+                                            1.dp,
+                                            if (selected) accentColor else TenshiBorder,
+                                            RoundedCornerShape(10.dp),
+                                        )
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(enabled = !selected) {
+                                            isPlaying = false
+                                            onSwitchBoxSide(
+                                                side,
+                                                slipFrame.coerceIn(0L, maxSlipFrame),
+                                                speed,
+                                                cropX,
+                                                cropY,
+                                                boxScale,
+                                            )
+                                        },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            ),
+                                            color = if (selected) accentColor else TenshiTextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Filmstrip Moment Selector
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         FlowRow(
@@ -585,10 +666,11 @@ fun ClipTrimSpeedScreen(
                                 CompactNudgeChip("+1f") {
                                     slipFrame = (slipFrame + 1L).coerceIn(0L, maxSlipFrame)
                                 }
-                                if (isBoxMode && (abs(cropX) > 0.01f || abs(cropY) > 0.01f)) {
+                                if (isBoxMode && (abs(cropX) > 0.01f || abs(cropY) > 0.01f || boxScale > 1.01f)) {
                                     CompactNudgeChip("Centralizar") {
                                         cropX = 0f
                                         cropY = 0f
+                                        boxScale = 1f
                                     }
                                 }
                             }
@@ -727,7 +809,8 @@ fun ClipTrimSpeedScreen(
                                     color = if (selected) TenshiAccent.copy(alpha = 0.16f) else TenshiSurfaceElevated,
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
-                                        .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .defaultMinSize(minWidth = 52.dp, minHeight = 44.dp)
                                         .border(
                                             width = 1.dp,
                                             color = if (selected) TenshiAccent else TenshiBorder,

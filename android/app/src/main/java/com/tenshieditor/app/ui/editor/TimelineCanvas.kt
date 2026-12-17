@@ -722,9 +722,11 @@ fun TimelineCanvas(
                             }
                             val frames = clip?.let { clipThumbnails[it.uri] }.orEmpty()
                             val accent = if (kind.side == BoxSide.A) TenshiClipA else TenshiClipB
+                            val boxNum = boxIndexById[kind.inheritedFromBoxId]
                             val isOverridden = kind.overrideClip != null || !kind.inheritTiming
                             val speedSuffix = if (abs(kind.speed - 1f) > 0.04f) " %.1fx".format(kind.speed) else ""
-                            badgeLabel = "Win ${kind.side.name}${if (isOverridden) "*" else ""}$speedSuffix"
+                            val prefix = if (boxNum != null) "C$boxNum·${kind.side.name}" else "Win ${kind.side.name}"
+                            badgeLabel = "$prefix${if (isOverridden) "*" else ""}$speedSuffix"
 
                             drawFilmstripRow(
                                 frames = frames,

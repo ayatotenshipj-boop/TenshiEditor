@@ -1573,16 +1573,19 @@ public object FfiConverterTypeBoxSplitGeometry: FfiConverterRustBuffer<BoxSplitG
 data class ClipBox (
     var `id`: kotlin.String, 
     var `name`: kotlin.String, 
+    var `isFavorite`: kotlin.Boolean, 
     var `clipA`: ClipRef, 
     var `clipB`: ClipRef, 
     var `clipASlipFrame`: kotlin.Long, 
     var `clipASpeed`: kotlin.Float, 
+    var `clipAScale`: kotlin.Float, 
     var `clipACropX`: kotlin.Float, 
     var `clipACropY`: kotlin.Float, 
     var `clipAVolume`: kotlin.Float, 
     var `clipAMuted`: kotlin.Boolean, 
     var `clipBSlipFrame`: kotlin.Long, 
     var `clipBSpeed`: kotlin.Float, 
+    var `clipBScale`: kotlin.Float, 
     var `clipBCropX`: kotlin.Float, 
     var `clipBCropY`: kotlin.Float, 
     var `clipBVolume`: kotlin.Float, 
@@ -1600,15 +1603,18 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
         return ClipBox(
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterTypeClipRef.read(buf),
             FfiConverterTypeClipRef.read(buf),
             FfiConverterLong.read(buf),
+            FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterLong.read(buf),
+            FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
@@ -1620,16 +1626,19 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
     override fun allocationSize(value: ClipBox) = (
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterBoolean.allocationSize(value.`isFavorite`) +
             FfiConverterTypeClipRef.allocationSize(value.`clipA`) +
             FfiConverterTypeClipRef.allocationSize(value.`clipB`) +
             FfiConverterLong.allocationSize(value.`clipASlipFrame`) +
             FfiConverterFloat.allocationSize(value.`clipASpeed`) +
+            FfiConverterFloat.allocationSize(value.`clipAScale`) +
             FfiConverterFloat.allocationSize(value.`clipACropX`) +
             FfiConverterFloat.allocationSize(value.`clipACropY`) +
             FfiConverterFloat.allocationSize(value.`clipAVolume`) +
             FfiConverterBoolean.allocationSize(value.`clipAMuted`) +
             FfiConverterLong.allocationSize(value.`clipBSlipFrame`) +
             FfiConverterFloat.allocationSize(value.`clipBSpeed`) +
+            FfiConverterFloat.allocationSize(value.`clipBScale`) +
             FfiConverterFloat.allocationSize(value.`clipBCropX`) +
             FfiConverterFloat.allocationSize(value.`clipBCropY`) +
             FfiConverterFloat.allocationSize(value.`clipBVolume`) +
@@ -1639,16 +1648,19 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
     override fun write(value: ClipBox, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`name`, buf)
+            FfiConverterBoolean.write(value.`isFavorite`, buf)
             FfiConverterTypeClipRef.write(value.`clipA`, buf)
             FfiConverterTypeClipRef.write(value.`clipB`, buf)
             FfiConverterLong.write(value.`clipASlipFrame`, buf)
             FfiConverterFloat.write(value.`clipASpeed`, buf)
+            FfiConverterFloat.write(value.`clipAScale`, buf)
             FfiConverterFloat.write(value.`clipACropX`, buf)
             FfiConverterFloat.write(value.`clipACropY`, buf)
             FfiConverterFloat.write(value.`clipAVolume`, buf)
             FfiConverterBoolean.write(value.`clipAMuted`, buf)
             FfiConverterLong.write(value.`clipBSlipFrame`, buf)
             FfiConverterFloat.write(value.`clipBSpeed`, buf)
+            FfiConverterFloat.write(value.`clipBScale`, buf)
             FfiConverterFloat.write(value.`clipBCropX`, buf)
             FfiConverterFloat.write(value.`clipBCropY`, buf)
             FfiConverterFloat.write(value.`clipBVolume`, buf)
@@ -2592,6 +2604,7 @@ sealed class ExportSlotKind {
         val `clipADurationUs`: kotlin.Long, 
         val `clipASlipUs`: kotlin.Long, 
         val `clipASpeed`: kotlin.Float, 
+        val `clipAScale`: kotlin.Float, 
         val `clipACropX`: kotlin.Float, 
         val `clipACropY`: kotlin.Float, 
         val `clipAVolume`: kotlin.Float, 
@@ -2600,6 +2613,7 @@ sealed class ExportSlotKind {
         val `clipBDurationUs`: kotlin.Long, 
         val `clipBSlipUs`: kotlin.Long, 
         val `clipBSpeed`: kotlin.Float, 
+        val `clipBScale`: kotlin.Float, 
         val `clipBCropX`: kotlin.Float, 
         val `clipBCropY`: kotlin.Float, 
         val `clipBVolume`: kotlin.Float, 
@@ -2649,10 +2663,12 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterFloat.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterFloat.read(buf),
+                FfiConverterFloat.read(buf),
                 FfiConverterBoolean.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterLong.read(buf),
                 FfiConverterLong.read(buf),
+                FfiConverterFloat.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterFloat.read(buf),
@@ -2691,6 +2707,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 + FfiConverterLong.allocationSize(value.`clipADurationUs`)
                 + FfiConverterLong.allocationSize(value.`clipASlipUs`)
                 + FfiConverterFloat.allocationSize(value.`clipASpeed`)
+                + FfiConverterFloat.allocationSize(value.`clipAScale`)
                 + FfiConverterFloat.allocationSize(value.`clipACropX`)
                 + FfiConverterFloat.allocationSize(value.`clipACropY`)
                 + FfiConverterFloat.allocationSize(value.`clipAVolume`)
@@ -2699,6 +2716,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 + FfiConverterLong.allocationSize(value.`clipBDurationUs`)
                 + FfiConverterLong.allocationSize(value.`clipBSlipUs`)
                 + FfiConverterFloat.allocationSize(value.`clipBSpeed`)
+                + FfiConverterFloat.allocationSize(value.`clipBScale`)
                 + FfiConverterFloat.allocationSize(value.`clipBCropX`)
                 + FfiConverterFloat.allocationSize(value.`clipBCropY`)
                 + FfiConverterFloat.allocationSize(value.`clipBVolume`)
@@ -2742,6 +2760,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.write(value.`clipADurationUs`, buf)
                 FfiConverterLong.write(value.`clipASlipUs`, buf)
                 FfiConverterFloat.write(value.`clipASpeed`, buf)
+                FfiConverterFloat.write(value.`clipAScale`, buf)
                 FfiConverterFloat.write(value.`clipACropX`, buf)
                 FfiConverterFloat.write(value.`clipACropY`, buf)
                 FfiConverterFloat.write(value.`clipAVolume`, buf)
@@ -2750,6 +2769,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.write(value.`clipBDurationUs`, buf)
                 FfiConverterLong.write(value.`clipBSlipUs`, buf)
                 FfiConverterFloat.write(value.`clipBSpeed`, buf)
+                FfiConverterFloat.write(value.`clipBScale`, buf)
                 FfiConverterFloat.write(value.`clipBCropX`, buf)
                 FfiConverterFloat.write(value.`clipBCropY`, buf)
                 FfiConverterFloat.write(value.`clipBVolume`, buf)

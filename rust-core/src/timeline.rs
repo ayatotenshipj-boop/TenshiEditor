@@ -64,8 +64,14 @@ pub const MIN_CLIP_SPEED: f32 = 0.25;
 pub const MAX_CLIP_SPEED: f32 = 4.0;
 pub const MIN_AUDIO_VOLUME: f32 = 0.0;
 pub const MAX_AUDIO_VOLUME: f32 = 1.5;
+pub const MIN_BOX_SCALE: f32 = 1.0;
+pub const MAX_BOX_SCALE: f32 = 3.0;
 
 fn default_speed() -> f32 {
+    1.0
+}
+
+fn default_box_scale() -> f32 {
     1.0
 }
 
@@ -97,11 +103,15 @@ pub struct ClipRef {
 pub struct ClipBox {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub is_favorite: bool,
     pub clip_a: ClipRef,
     pub clip_b: ClipRef,
     pub clip_a_slip_frame: i64,
     #[serde(default = "default_speed")]
     pub clip_a_speed: f32,
+    #[serde(default = "default_box_scale")]
+    pub clip_a_scale: f32,
     #[serde(default)]
     pub clip_a_crop_x: f32,
     pub clip_a_crop_y: f32,
@@ -112,6 +122,8 @@ pub struct ClipBox {
     pub clip_b_slip_frame: i64,
     #[serde(default = "default_speed")]
     pub clip_b_speed: f32,
+    #[serde(default = "default_box_scale")]
+    pub clip_b_scale: f32,
     #[serde(default)]
     pub clip_b_crop_x: f32,
     pub clip_b_crop_y: f32,
@@ -126,16 +138,19 @@ impl Default for ClipBox {
         Self {
             id: String::new(),
             name: String::new(),
+            is_favorite: false,
             clip_a: ClipRef::default(),
             clip_b: ClipRef::default(),
             clip_a_slip_frame: 0,
             clip_a_speed: default_speed(),
+            clip_a_scale: default_box_scale(),
             clip_a_crop_x: 0.0,
             clip_a_crop_y: 0.0,
             clip_a_volume: default_volume(),
             clip_a_muted: true,
             clip_b_slip_frame: 0,
             clip_b_speed: default_speed(),
+            clip_b_scale: default_box_scale(),
             clip_b_crop_x: 0.0,
             clip_b_crop_y: 0.0,
             clip_b_volume: default_volume(),
@@ -324,6 +339,7 @@ pub enum ExportSlotKind {
         clip_a_duration_us: i64,
         clip_a_slip_us: i64,
         clip_a_speed: f32,
+        clip_a_scale: f32,
         clip_a_crop_x: f32,
         clip_a_crop_y: f32,
         clip_a_volume: f32,
@@ -332,6 +348,7 @@ pub enum ExportSlotKind {
         clip_b_duration_us: i64,
         clip_b_slip_us: i64,
         clip_b_speed: f32,
+        clip_b_scale: f32,
         clip_b_crop_x: f32,
         clip_b_crop_y: f32,
         clip_b_volume: f32,
@@ -446,6 +463,15 @@ pub fn clamp_box_crop_y(crop_y: f32) -> f32 {
         crop_y.clamp(-0.5, 0.5)
     } else {
         0.0
+    }
+}
+
+/// Clamps zoom scale inside a 50% Top/Bottom box slot to `[1.0, 3.0]`.
+pub fn clamp_box_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(MIN_BOX_SCALE, MAX_BOX_SCALE)
+    } else {
+        1.0
     }
 }
 
@@ -1040,6 +1066,17 @@ pub fn validate_timeline(project: &ProjectState) -> Result<(), CoreError> {
                         detail: format!("box '{}' contains out-of-range speed", clip_box.id),
                     });
                 }
+                if !clip_box.clip_a_scale.is_finite()
+                    || clip_box.clip_a_scale < MIN_BOX_SCALE
+                    || clip_box.clip_a_scale > MAX_BOX_SCALE
+                    || !clip_box.clip_b_scale.is_finite()
+                    || clip_box.clip_b_scale < MIN_BOX_SCALE
+                    || clip_box.clip_b_scale > MAX_BOX_SCALE
+                {
+                    return Err(CoreError::TimelineInvariant {
+                        detail: format!("box '{}' contains out-of-range zoom scale", clip_box.id),
+                    });
+                }
                 if !clip_box.clip_a_crop_x.is_finite()
                     || clip_box.clip_a_crop_x < -0.5
                     || clip_box.clip_a_crop_x > 0.5
@@ -1227,6 +1264,7 @@ pub fn build_export_plan(
                     clip_a_duration_us: clip_box.clip_a.duration_us,
                     clip_a_slip_us: frame_to_us(safe_slip_a, fps),
                     clip_a_speed: speed_a,
+                    clip_a_scale: clamp_box_scale(clip_box.clip_a_scale),
                     clip_a_crop_x: clamp_box_crop_y(clip_box.clip_a_crop_x),
                     clip_a_crop_y: clamp_box_crop_y(clip_box.clip_a_crop_y),
                     clip_a_volume: clamp_audio_volume(clip_box.clip_a_volume),
@@ -1235,6 +1273,7 @@ pub fn build_export_plan(
                     clip_b_duration_us: clip_box.clip_b.duration_us,
                     clip_b_slip_us: frame_to_us(safe_slip_b, fps),
                     clip_b_speed: speed_b,
+                    clip_b_scale: clamp_box_scale(clip_box.clip_b_scale),
                     clip_b_crop_x: clamp_box_crop_y(clip_box.clip_b_crop_x),
                     clip_b_crop_y: clamp_box_crop_y(clip_box.clip_b_crop_y),
                     clip_b_volume: clamp_audio_volume(clip_box.clip_b_volume),
@@ -1377,16 +1416,19 @@ mod tests {
         let box1 = ClipBox {
             id: "box-1".to_string(),
             name: "Caixa 1".to_string(),
+            is_favorite: false,
             clip_a,
             clip_b,
             clip_a_slip_frame: 12,
             clip_a_speed: 1.5,
+            clip_a_scale: 1.0,
             clip_a_crop_x: 0.15,
             clip_a_crop_y: -0.1,
             clip_a_volume: 1.0,
             clip_a_muted: true,
             clip_b_slip_frame: 0,
             clip_b_speed: 1.0,
+            clip_b_scale: 1.0,
             clip_b_crop_x: -0.25,
             clip_b_crop_y: 0.2,
             clip_b_volume: 1.0,
@@ -1776,5 +1818,43 @@ mod tests {
         assert_eq!(proj.slots[1].start_frame, 75);
         assert_eq!(proj.slots[2].end_frame, 315);
         validate_timeline(&proj).expect("valid after ripple delete");
+    }
+
+    #[test]
+    fn box_scale_validation_and_export_plan_propagation() {
+        let mut proj = sample_project();
+        proj.boxes[0].is_favorite = true;
+        proj.boxes[0].clip_a_scale = 2.25;
+        proj.boxes[0].clip_b_scale = 1.5;
+
+        let json = serialize_project_json(&proj).expect("serialize");
+        let parsed = deserialize_project_json(&json).expect("deserialize");
+        assert!(parsed.boxes[0].is_favorite);
+        assert!((parsed.boxes[0].clip_a_scale - 2.25).abs() < 1e-5);
+        assert!((parsed.boxes[0].clip_b_scale - 1.5).abs() < 1e-5);
+
+        let caps = DeviceCapabilities {
+            has_hw_h264: true,
+            has_hw_hevc: true,
+            has_hw_av1: false,
+        };
+        let plan = build_export_plan(&parsed, caps, ExportProfile::SmoothEditing).expect("plan");
+        match &plan.slots[0].kind {
+            ExportSlotKind::BoxSplit {
+                clip_a_scale,
+                clip_b_scale,
+                ..
+            } => {
+                assert!((*clip_a_scale - 2.25).abs() < 1e-5);
+                assert!((*clip_b_scale - 1.5).abs() < 1e-5);
+            }
+            _ => panic!("expected BoxSplit"),
+        }
+
+        // Out-of-range scale must be rejected by validate_timeline
+        proj.boxes[0].clip_a_scale = 4.5;
+        assert!(validate_timeline(&proj).is_err());
+        proj.boxes[0].clip_a_scale = f32::NAN;
+        assert!(validate_timeline(&proj).is_err());
     }
 }

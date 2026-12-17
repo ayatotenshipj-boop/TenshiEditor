@@ -546,4 +546,68 @@ class EditorViewModelTest {
         advanceUntilIdle()
         assertFalse("Extracted audio directory must be cleaned on project delete", extractedDir.exists())
     }
+
+    @Test
+    fun phase4_first_class_box_actions_and_clear_winner_override_work_with_undo() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_box_studio"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Box Studio", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+
+        vm.onEvent(EditorUiEvent.CreateBox("Goku vs Vegeta", clip("goku"), clip("vegeta")))
+        advanceUntilIdle()
+        val box1 = vm.state.value.project!!.boxes.first()
+
+        // Rename & Favorite
+        vm.onEvent(EditorUiEvent.RenameBox(box1.id, "Luta Final"))
+        vm.onEvent(EditorUiEvent.ToggleBoxFavorite(box1.id))
+        vm.onEvent(EditorUiEvent.UpdateBoxCrop(box1.id, BoxSide.A, 0.1f, -0.2f, scale = 1.75f))
+        advanceUntilIdle()
+        val updated1 = vm.state.value.project!!.boxes.first()
+        assertEquals("Luta Final", updated1.name)
+        assertTrue(updated1.isFavorite)
+        assertEquals(1.75f, updated1.clipAScale, 1e-5f)
+
+        // Invert A <-> B swaps clips AND scale/crop
+        vm.onEvent(EditorUiEvent.InvertBoxSides(box1.id))
+        advanceUntilIdle()
+        val inverted = vm.state.value.project!!.boxes.first()
+        assertEquals("content://clip/vegeta", inverted.clipA.uri)
+        assertEquals("content://clip/goku", inverted.clipB.uri)
+        assertEquals(1.75f, inverted.clipBScale, 1e-5f)
+        assertEquals(1.0f, inverted.clipAScale, 1e-5f)
+
+        // Duplicate box then delete original -> slots safely reassigned to remaining copy
+        vm.onEvent(EditorUiEvent.DuplicateBox(box1.id))
+        advanceUntilIdle()
+        assertEquals(2, vm.state.value.project!!.boxes.size)
+        val copyId = vm.state.value.project!!.boxes[1].id
+
+        vm.onEvent(EditorUiEvent.DeleteBox(box1.id))
+        advanceUntilIdle()
+        assertEquals(1, vm.state.value.project!!.boxes.size)
+        assertEquals(copyId, (vm.state.value.project!!.slots.first().kind as SlotKind.BoxSplit).boxId)
+
+        // Winner override then ClearWinnerOverride restores inheritance from Caixa
+        val slotId = vm.state.value.project!!.slots.first().id
+        vm.onEvent(EditorUiEvent.AssignWinnerToSlot(slotId, BoxSide.A))
+        vm.onEvent(EditorUiEvent.OverrideWinnerClip(slotId, clip("custom_win")))
+        advanceUntilIdle()
+        val overridden = vm.state.value.project!!.slots.first().kind as SlotKind.Winner
+        assertEquals("content://clip/custom_win", overridden.overrideClip?.uri)
+        assertFalse(overridden.inheritTiming)
+
+        vm.onEvent(EditorUiEvent.ClearWinnerOverride(slotId))
+        advanceUntilIdle()
+        val restored = vm.state.value.project!!.slots.first().kind as SlotKind.Winner
+        assertNull(restored.overrideClip)
+        assertTrue(restored.inheritTiming)
+    }
 }

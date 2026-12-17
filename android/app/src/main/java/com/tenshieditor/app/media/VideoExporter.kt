@@ -67,6 +67,7 @@ class SlotCenterCropToCanvasEffect(
     private val canvasHeight: Int,
     private val cropX: Float = 0f,
     private val cropY: Float = 0f,
+    private val scale: Float = 1f,
 ) : MatrixTransformation {
     private val matrix = Matrix()
 
@@ -78,6 +79,7 @@ class SlotCenterCropToCanvasEffect(
             slotAspect = slotAspect,
             cropX = cropX,
             cropY = cropY,
+            scale = scale,
         )
         matrix.reset()
         matrix.setScale(framing.scaleX, framing.scaleY)
@@ -363,6 +365,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         canvasHeight = height,
                         cropX = kind.clipACropX,
                         cropY = kind.clipACropY,
+                        scale = kind.clipAScale,
                     )
                     val cropEffectB = SlotCenterCropToCanvasEffect(
                         slotWidth = rectB.width.toInt(),
@@ -371,6 +374,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         canvasHeight = height,
                         cropX = kind.clipBCropX,
                         cropY = kind.clipBCropY,
+                        scale = kind.clipBScale,
                     )
 
                     primaryTrackItems += buildExactDurationClipItems(

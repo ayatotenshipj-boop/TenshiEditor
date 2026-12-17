@@ -93,5 +93,32 @@ class GeometryTransformMapperTest {
         assertEquals(-0.15f, tall.translateYFraction, 1e-4f)
         assertTrue(abs(tall.translateXFraction) <= (tall.scaleX - 1f) * 0.5f + 1e-4f)
         assertTrue(abs(tall.translateYFraction) <= (tall.scaleY - 1f) * 0.5f + 1e-4f)
+        assertTrue("effectiveScale must reflect auto-cover zoom for smooth pinch start", tall.effectiveScale > 1.0f)
+    }
+
+    @Test
+    fun box_slot_framing_supports_pinch_scale_1x_to_3x_with_zero_black_borders() {
+        val zoomed = GeometryTransformMapper.computeBoxSlotFraming(
+            sourceAspect = 16f / 9f,
+            slotAspect = 1080f / 720f,
+            cropX = 0.2f,
+            cropY = -0.25f,
+            scale = 2.0f,
+        )
+        assertTrue("2x scale must scale both axes by >= 2x", zoomed.scaleY >= 2.0f - 1e-4f)
+        assertEquals(0.2f, zoomed.translateXFraction, 1e-4f)
+        assertEquals(-0.25f, zoomed.translateYFraction, 1e-4f)
+        assertTrue(abs(zoomed.translateXFraction) <= (zoomed.scaleX - 1f) * 0.5f + 1e-4f)
+        assertTrue(abs(zoomed.translateYFraction) <= (zoomed.scaleY - 1f) * 0.5f + 1e-4f)
+
+        val clampedMax = GeometryTransformMapper.computeBoxSlotFraming(
+            sourceAspect = 3f / 2f,
+            slotAspect = 3f / 2f,
+            cropX = 0f,
+            cropY = 0f,
+            scale = 9.0f,
+        )
+        assertEquals(3.0f, clampedMax.scaleX, 1e-4f)
+        assertEquals(3.0f, clampedMax.scaleY, 1e-4f)
     }
 }

@@ -57,6 +57,7 @@ private data class TransformCacheKey(
     val isBoxMode: Boolean,
     val cropXBits: Int,
     val cropYBits: Int,
+    val boxScaleBits: Int,
     val scaleBits: Int,
     val txBits: Int,
     val tyBits: Int,
@@ -110,8 +111,10 @@ class PreviewPlayer(
     private var activeWinnerCrop: CropTransform = CropTransform(1f, 0f, 0f)
     private var activeBoxCropXA: Float? = null
     private var activeBoxCropYA: Float? = null
+    private var activeBoxScaleA: Float = 1f
     private var activeBoxCropXB: Float? = null
     private var activeBoxCropYB: Float? = null
+    private var activeBoxScaleB: Float = 1f
     private var activeWinnerOnB: Boolean = false
     private var isLiveFramingDrag: Boolean = false
 
@@ -288,8 +291,10 @@ class PreviewPlayer(
                 if (!isLiveFramingDrag) {
                     activeBoxCropXA = box.clipACropX
                     activeBoxCropYA = box.clipACropY
+                    activeBoxScaleA = box.clipAScale.takeIf { it.isFinite() }?.coerceIn(1f, 3f) ?: 1f
                     activeBoxCropXB = box.clipBCropX
                     activeBoxCropYB = box.clipBCropY
+                    activeBoxScaleB = box.clipBScale.takeIf { it.isFinite() }?.coerceIn(1f, 3f) ?: 1f
                 }
 
                 val speedA = (kind.clipASpeedOverride ?: box.clipASpeed)
@@ -543,21 +548,43 @@ class PreviewPlayer(
     }
 
     /**
-     * Updates BoxSplit X & Y framing (`cropX`, `cropY` in `[-0.5, 0.5]`) live at 60-120Hz during
-     * direct Alight Motion-style drag with instant `TextureView.invalidate()`.
+     * Updates BoxSplit X, Y & zoom scale (`cropX`, `cropY` in `[-0.5, 0.5]`, `scale` in `[1.0, 3.0]`)
+     * live at 60-120Hz during direct Alight Motion-style drag/pinch with instant `TextureView.invalidate()`.
      */
-    fun updateBoxCropLive(side: BoxSide, cropX: Float, cropY: Float) {
+    fun updateBoxCropLive(side: BoxSide, cropX: Float, cropY: Float, scale: Float? = null) {
         val safeX = cropX.coerceIn(-0.5f, 0.5f)
         val safeY = cropY.coerceIn(-0.5f, 0.5f)
         if (side == BoxSide.A) {
             activeBoxCropXA = safeX
             activeBoxCropYA = safeY
+            if (scale != null && scale.isFinite()) activeBoxScaleA = scale.coerceIn(1f, 3f)
             applyTransformA()
         } else {
             activeBoxCropXB = safeX
             activeBoxCropYB = safeY
+            if (scale != null && scale.isFinite()) activeBoxScaleB = scale.coerceIn(1f, 3f)
             applyTransformB()
         }
+    }
+
+    /**
+     * Returns the current auto-cover effective scale for the active Winner/Clip viewport so
+     * pinch-after-pan starts smoothly from the true rendered zoom with zero visual jump.
+     */
+    fun currentWinnerEffectiveScale(crop: CropTransform): Float {
+        val view = if (activeWinnerOnB) textureViewB else textureViewA
+        val videoSize = if (activeWinnerOnB) videoSizeB else videoSizeA
+        val viewW = view?.width?.toFloat() ?: 0f
+        val viewH = view?.height?.toFloat() ?: 0f
+        val videoW = videoSize.width
+        val videoH = videoSize.height
+        if (viewW <= 0f || viewH <= 0f || videoW <= 0 || videoH <= 0) {
+            return crop.scale.coerceIn(1f, 4f)
+        }
+        val viewAspect = viewW / viewH
+        val pixelRatio = videoSize.pixelWidthHeightRatio.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val videoAspect = (videoW.toFloat() * pixelRatio) / videoH.toFloat()
+        return GeometryTransformMapper.computeWinnerFraming(videoAspect, viewAspect, crop).effectiveScale
     }
 
     /**
@@ -949,13 +976,14 @@ class PreviewPlayer(
             isBoxMode = isBoxMode,
             cropX = boxCropX ?: 0f,
             cropY = boxCropY ?: 0f,
+            boxScale = activeBoxScaleA,
             winnerCrop = activeWinnerCrop,
         ) ?: return
         if (key == lastTransformKeyA) return
         lastTransformKeyA = key
 
         if (isBoxMode) {
-            applyBoxSlotVideoTransform(view, videoSizeA, boxCropX ?: 0f, boxCropY ?: 0f)
+            applyBoxSlotVideoTransform(view, videoSizeA, boxCropX ?: 0f, boxCropY ?: 0f, activeBoxScaleA)
         } else {
             applySlotVideoTransform(view, videoSizeA, activeWinnerCrop)
         }
@@ -972,13 +1000,14 @@ class PreviewPlayer(
             isBoxMode = isBoxMode,
             cropX = boxCropX ?: 0f,
             cropY = boxCropY ?: 0f,
+            boxScale = activeBoxScaleB,
             winnerCrop = activeWinnerCrop,
         ) ?: return
         if (key == lastTransformKeyB) return
         lastTransformKeyB = key
 
         if (isBoxMode) {
-            applyBoxSlotVideoTransform(view, videoSizeB, boxCropX ?: 0f, boxCropY ?: 0f)
+            applyBoxSlotVideoTransform(view, videoSizeB, boxCropX ?: 0f, boxCropY ?: 0f, activeBoxScaleB)
         } else {
             applySlotVideoTransform(view, videoSizeB, activeWinnerCrop)
         }
@@ -990,6 +1019,7 @@ class PreviewPlayer(
         isBoxMode: Boolean,
         cropX: Float,
         cropY: Float,
+        boxScale: Float,
         winnerCrop: CropTransform,
     ): TransformCacheKey? {
         if (view.width <= 0 || view.height <= 0 || videoSize.width <= 0 || videoSize.height <= 0) return null
@@ -1002,6 +1032,7 @@ class PreviewPlayer(
             isBoxMode = isBoxMode,
             cropXBits = if (isBoxMode) cropX.toBits() else 0,
             cropYBits = if (isBoxMode) cropY.toBits() else 0,
+            boxScaleBits = if (isBoxMode) boxScale.toBits() else 0,
             scaleBits = if (isBoxMode) 0 else winnerCrop.scale.toBits(),
             txBits = if (isBoxMode) 0 else winnerCrop.tx.toBits(),
             tyBits = if (isBoxMode) 0 else winnerCrop.ty.toBits(),
@@ -1070,6 +1101,7 @@ class PreviewPlayer(
             videoSize: VideoSize,
             cropX: Float = 0f,
             cropY: Float = 0f,
+            scale: Float = 1f,
         ) {
             val viewW = textureView.width.toFloat()
             val viewH = textureView.height.toFloat()
@@ -1086,6 +1118,7 @@ class PreviewPlayer(
                 slotAspect = viewAspect,
                 cropX = cropX,
                 cropY = cropY,
+                scale = scale,
             )
 
             val matrix = Matrix().apply {
