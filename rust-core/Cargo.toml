@@ -15,7 +15,7 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi_bindgen.rs"
 
 [dependencies]
-quick-xml = { version = "0.37", features = ["serialize"] }
+quick-xml = "0.41"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
@@ -23,7 +23,7 @@ shiguredo_mp4 = "2026.5"
 stratum-dsp = "2.2"
 thiserror = "2.0"
 uniffi = { version = "0.29", features = ["cli"] }
-zip = { version = "2.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = "z"

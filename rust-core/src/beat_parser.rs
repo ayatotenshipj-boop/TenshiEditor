@@ -1,7 +1,7 @@
 use std::io::{Cursor, Read};
 
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader;
+use quick_xml::{Reader, XmlVersion};
 use zip::ZipArchive;
 
 use crate::error::CoreError;
@@ -135,7 +135,10 @@ pub fn parse_amproj_bytes(zip_bytes: &[u8], fps: u32) -> Result<ParsedBeatSheet,
             detail: err.to_string(),
         })?;
 
-        validate_zip_entry_path(entry.name())?;
+        let entry_name = entry.name().map_err(|err| CoreError::ZipError {
+            detail: err.to_string(),
+        })?;
+        validate_zip_entry_path(entry_name.as_ref())?;
 
         let uncompressed = entry.size();
         let compressed = entry.compressed_size();
@@ -150,7 +153,7 @@ pub fn parse_amproj_bytes(zip_bytes: &[u8], fps: u32) -> Result<ParsedBeatSheet,
 
         if xml_candidate_index.is_none()
             && !entry.is_dir()
-            && entry.name().to_ascii_lowercase().ends_with(".xml")
+            && entry_name.to_ascii_lowercase().ends_with(".xml")
         {
             xml_candidate_index = Some(i);
         }
@@ -236,9 +239,11 @@ fn extract_marker_timestamp_us(element: &BytesStart<'_>) -> Result<Option<i64>, 
         let key = std::str::from_utf8(attr.key.as_ref()).map_err(|err| CoreError::XmlParse {
             detail: err.to_string(),
         })?;
-        let raw_val = attr.unescape_value().map_err(|err| CoreError::XmlParse {
-            detail: err.to_string(),
-        })?;
+        let raw_val = attr
+            .normalized_value(XmlVersion::default())
+            .map_err(|err| CoreError::XmlParse {
+                detail: err.to_string(),
+            })?;
         let val = raw_val.trim();
 
         match key.to_ascii_lowercase().as_str() {
