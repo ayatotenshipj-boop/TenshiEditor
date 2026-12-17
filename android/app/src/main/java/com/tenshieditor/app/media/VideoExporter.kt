@@ -60,6 +60,7 @@ class SlotCenterCropToCanvasEffect(
     private val slotHeight: Int,
     private val canvasWidth: Int,
     private val canvasHeight: Int,
+    private val cropX: Float = 0f,
     private val cropY: Float = 0f,
 ) : MatrixTransformation {
     private val matrix = Matrix()
@@ -70,13 +71,14 @@ class SlotCenterCropToCanvasEffect(
         val framing = GeometryTransformMapper.computeBoxSlotFraming(
             sourceAspect = inAspect,
             slotAspect = slotAspect,
+            cropX = cropX,
             cropY = cropY,
         )
         matrix.reset()
         matrix.setScale(framing.scaleX, framing.scaleY)
-        // Android Y-down fraction -> OpenGL NDC Y-up span (2.0).
-        if (abs(framing.translateYFraction) > 0.0001f) {
-            matrix.postTranslate(0f, -framing.translateYFraction * 2f)
+        // Normalized screen fraction -> OpenGL NDC span (2.0); invert Y for OpenGL Y-up.
+        if (abs(framing.translateXFraction) > 0.0001f || abs(framing.translateYFraction) > 0.0001f) {
+            matrix.postTranslate(framing.translateXFraction * 2f, -framing.translateYFraction * 2f)
         }
         return Size(canvasWidth, canvasHeight)
     }
@@ -274,6 +276,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         slotHeight = rectA.height.toInt(),
                         canvasWidth = width,
                         canvasHeight = height,
+                        cropX = kind.clipACropX,
                         cropY = kind.clipACropY,
                     )
                     val cropEffectB = SlotCenterCropToCanvasEffect(
@@ -281,6 +284,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         slotHeight = rectB.height.toInt(),
                         canvasWidth = width,
                         canvasHeight = height,
+                        cropX = kind.clipBCropX,
                         cropY = kind.clipBCropY,
                     )
 

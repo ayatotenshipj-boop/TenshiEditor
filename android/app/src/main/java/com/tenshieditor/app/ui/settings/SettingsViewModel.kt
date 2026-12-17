@@ -69,6 +69,7 @@ class SettingsViewModel(
     private val codecDetector: HardwareCodecDetector,
     private val updater: GitHubUpdater,
     private val appVersion: String,
+    private val onCacheCleared: () -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
@@ -139,6 +140,7 @@ class SettingsViewModel(
     private fun clearCache() {
         viewModelScope.launch {
             val usage = withContext(ioDispatcher) { cacheManager.clearCache() }
+            onCacheCleared()
             _state.update { it.copy(cacheUsage = usage) }
             _effects.send(SettingsUiEffect.ShowMessage("Cache limpo com segurança."))
         }

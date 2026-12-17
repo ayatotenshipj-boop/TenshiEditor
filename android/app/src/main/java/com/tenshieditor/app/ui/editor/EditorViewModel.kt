@@ -231,10 +231,17 @@ sealed interface EditorUiEvent {
         val slipFrame: Long,
         val speed: Float,
         val cropY: Float,
+        val cropX: Float = 0f,
     ) : EditorUiEvent
     data class UpdateBoxCropY(
         val boxId: String,
         val side: BoxSide,
+        val cropY: Float,
+    ) : EditorUiEvent
+    data class UpdateBoxCrop(
+        val boxId: String,
+        val side: BoxSide,
+        val cropX: Float,
         val cropY: Float,
     ) : EditorUiEvent
     data class AssignBoxToSlot(val slotId: String, val boxId: String) : EditorUiEvent
@@ -331,6 +338,7 @@ class EditorViewModel(
             is EditorUiEvent.ReplaceBoxClip -> replaceBoxClip(event.boxId, event.side, event.clip)
             is EditorUiEvent.UpdateBoxClipTrimSpeed -> updateBoxClipTrimSpeed(event)
             is EditorUiEvent.UpdateBoxCropY -> updateBoxCropY(event)
+            is EditorUiEvent.UpdateBoxCrop -> updateBoxCrop(event)
             is EditorUiEvent.AssignBoxToSlot -> assignBoxToSlot(event.slotId, event.boxId)
             is EditorUiEvent.AssignWinnerToSlot -> assignWinner(event.slotId, event.side)
             is EditorUiEvent.OverrideWinnerClip -> overrideWinnerClip(event.slotId, event.clip)
@@ -799,9 +807,11 @@ class EditorViewModel(
             clipB = event.clipB,
             clipASlipFrame = 0L,
             clipASpeed = 1.0f,
+            clipACropX = 0.0f,
             clipACropY = 0.0f,
             clipBSlipFrame = 0L,
             clipBSpeed = 1.0f,
+            clipBCropX = 0.0f,
             clipBCropY = 0.0f,
         )
         val updatedBoxes = project.boxes + newBox
@@ -857,9 +867,9 @@ class EditorViewModel(
         val updatedBoxes = project.boxes.map { box ->
             if (box.id == boxId) {
                 val next = if (side == BoxSide.A) {
-                    box.copy(clipA = clip, clipASlipFrame = 0L, clipASpeed = 1.0f, clipACropY = 0.0f)
+                    box.copy(clipA = clip, clipASlipFrame = 0L, clipASpeed = 1.0f, clipACropX = 0.0f, clipACropY = 0.0f)
                 } else {
-                    box.copy(clipB = clip, clipBSlipFrame = 0L, clipBSpeed = 1.0f, clipBCropY = 0.0f)
+                    box.copy(clipB = clip, clipBSlipFrame = 0L, clipBSpeed = 1.0f, clipBCropX = 0.0f, clipBCropY = 0.0f)
                 }
                 updatedBoxRef = next
                 next
@@ -885,6 +895,7 @@ class EditorViewModel(
         val slotFrames = (_state.value.selectedSlot?.let { it.endFrame - it.startFrame } ?: fps.toLong())
             .coerceAtLeast(1L)
         val safeSpeed = clampSpeed(event.speed)
+        val safeCropX = clampCropY(event.cropX)
         val safeCropY = clampCropY(event.cropY)
 
         var updatedBoxRef: ClipBox? = null
@@ -893,9 +904,19 @@ class EditorViewModel(
                 val clipDur = if (event.side == BoxSide.A) box.clipA.durationUs else box.clipB.durationUs
                 val safeSlip = clampSlip(event.slipFrame, clipDur, slotFrames, fps, safeSpeed)
                 val next = if (event.side == BoxSide.A) {
-                    box.copy(clipASlipFrame = safeSlip, clipASpeed = safeSpeed, clipACropY = safeCropY)
+                    box.copy(
+                        clipASlipFrame = safeSlip,
+                        clipASpeed = safeSpeed,
+                        clipACropX = safeCropX,
+                        clipACropY = safeCropY,
+                    )
                 } else {
-                    box.copy(clipBSlipFrame = safeSlip, clipBSpeed = safeSpeed, clipBCropY = safeCropY)
+                    box.copy(
+                        clipBSlipFrame = safeSlip,
+                        clipBSpeed = safeSpeed,
+                        clipBCropX = safeCropX,
+                        clipBCropY = safeCropY,
+                    )
                 }
                 updatedBoxRef = next
                 next
@@ -929,6 +950,24 @@ class EditorViewModel(
             }
         }
         persistAndPublish(project.copy(boxes = updatedBoxes), debounce = true, recordUndo = false) { it }
+    }
+
+    private fun updateBoxCrop(event: EditorUiEvent.UpdateBoxCrop) {
+        val project = _state.value.project ?: return
+        val safeCropX = clampCropY(event.cropX)
+        val safeCropY = clampCropY(event.cropY)
+        val updatedBoxes = project.boxes.map { box ->
+            if (box.id == event.boxId) {
+                if (event.side == BoxSide.A) {
+                    box.copy(clipACropX = safeCropX, clipACropY = safeCropY)
+                } else {
+                    box.copy(clipBCropX = safeCropX, clipBCropY = safeCropY)
+                }
+            } else {
+                box
+            }
+        }
+        persistAndPublish(project.copy(boxes = updatedBoxes), debounce = false, recordUndo = true) { it }
     }
 
     private fun assignBoxToSlot(slotId: String, boxId: String) {
@@ -1028,7 +1067,7 @@ class EditorViewModel(
                 slot
             }
         }
-        persistAndPublish(project.copy(slots = updatedSlots), debounce = true, recordUndo = false) { it }
+        persistAndPublish(project.copy(slots = updatedSlots), debounce = false, recordUndo = true) { it }
     }
 
     private fun updateWinnerSlip(slotId: String, requestedSlipFrame: Long) {

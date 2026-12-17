@@ -14,8 +14,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -88,9 +92,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tenshieditor.app.data.PreviewQuality
 import com.tenshieditor.app.media.ActivePreviewPaneMode
 import com.tenshieditor.app.media.DeviceVideoRepository
 import com.tenshieditor.app.media.PreviewPlayer
+import com.tenshieditor.app.media.PreviewProxyManager
 import com.tenshieditor.app.media.PreviewRenderState
 import com.tenshieditor.app.ui.theme.LocalTenshiMotion
 import com.tenshieditor.app.ui.theme.TenshiAccent
@@ -118,6 +124,8 @@ import kotlin.math.abs
 fun EditorRoute(
     projectId: String,
     viewModel: EditorViewModel,
+    proxyManager: PreviewProxyManager,
+    previewQuality: PreviewQuality,
     onBack: () -> Unit,
     onPickAudioForSync: () -> Unit,
     onPickBeatXmlOrAmproj: () -> Unit,
@@ -142,8 +150,10 @@ fun EditorRoute(
         )
     }
     val renderState by previewPlayer.renderState.collectAsStateWithLifecycle()
+    val proxyMap by proxyManager.proxies.collectAsStateWithLifecycle()
+    val isBuildingProxies by proxyManager.isBuilding.collectAsStateWithLifecycle()
 
-    // Extract & cache lightweight video filmstrip frames for all clips referenced in the project.
+    // Extract & cache lightweight video filmstrip frames + low-res 30fps preview proxies.
     val referencedClips = remember(state.project?.boxes, state.project?.slots) {
         val proj = state.project ?: return@remember emptyList<Pair<String, Long>>()
         val map = LinkedHashMap<String, Long>()
@@ -160,6 +170,16 @@ fun EditorRoute(
         map.entries.map { it.key to it.value }
     }
     var clipThumbnails by remember { mutableStateOf<Map<String, List<ImageBitmap>>>(emptyMap()) }
+
+    LaunchedEffect(referencedClips, previewQuality) {
+        if (referencedClips.isNotEmpty()) {
+            proxyManager.ensureProxies(referencedClips, previewQuality)
+        }
+    }
+
+    LaunchedEffect(proxyMap, previewPlayer) {
+        previewPlayer.updateProxyMap(proxyMap)
+    }
 
     LaunchedEffect(referencedClips) {
         if (referencedClips.isEmpty()) {
@@ -262,6 +282,7 @@ fun EditorRoute(
     EditorScreenContent(
         state = state,
         renderState = renderState,
+        isOptimizingPreview = isBuildingProxies,
         clipThumbnails = clipThumbnails,
         previewPlayer = previewPlayer,
         snackbarHostState = snackbarHostState,
@@ -283,6 +304,7 @@ fun EditorRoute(
 fun EditorScreenContent(
     state: EditorUiState,
     renderState: PreviewRenderState,
+    isOptimizingPreview: Boolean = false,
     clipThumbnails: Map<String, List<ImageBitmap>>,
     previewPlayer: PreviewPlayer?,
     snackbarHostState: SnackbarHostState,
@@ -302,7 +324,7 @@ fun EditorScreenContent(
     val latestCurrentFrame by rememberUpdatedState(state.currentFrame)
     var quickAddMenuOpen by remember { mutableStateOf(false) }
 
-    val handleWinnerCropChanged = remember(previewPlayer, onEvent) {
+    val handleWinnerCropCommit = remember(previewPlayer, onEvent) {
         { slotId: String, crop: CropTransform ->
             previewPlayer?.updateWinnerCropLive(crop)
             onEvent(EditorUiEvent.UpdateWinnerCrop(slotId, crop))
@@ -314,10 +336,10 @@ fun EditorScreenContent(
             onEvent(EditorUiEvent.ResetWinnerCrop(slotId))
         }
     }
-    val handleBoxCropYChanged = remember(previewPlayer, onEvent) {
-        { boxId: String, side: BoxSide, cropY: Float ->
-            previewPlayer?.updateBoxCropYLive(side, cropY)
-            onEvent(EditorUiEvent.UpdateBoxCropY(boxId, side, cropY))
+    val handleBoxCropCommit = remember(previewPlayer, onEvent) {
+        { boxId: String, side: BoxSide, cropX: Float, cropY: Float ->
+            previewPlayer?.updateBoxCropLive(side, cropX, cropY)
+            onEvent(EditorUiEvent.UpdateBoxCrop(boxId, side, cropX, cropY))
         }
     }
 
@@ -573,10 +595,10 @@ fun EditorScreenContent(
                 ) {
                     val isLandscapeCompact = maxWidth > maxHeight && maxHeight < 440.dp
                     val adaptiveTimelineHeight = when {
-                        isLandscapeCompact -> (maxHeight * 0.56f).coerceIn(124.dp, 168.dp)
-                        maxHeight < 480.dp -> if (state.isTapSyncBarOpen) 124.dp else 142.dp
-                        maxHeight < 560.dp -> if (state.isTapSyncBarOpen) 144.dp else 166.dp
-                        else -> 190.dp
+                        isLandscapeCompact -> (maxHeight * 0.60f).coerceIn(146.dp, 196.dp)
+                        maxHeight < 480.dp -> if (state.isTapSyncBarOpen) 148.dp else 168.dp
+                        maxHeight < 560.dp -> if (state.isTapSyncBarOpen) 168.dp else 192.dp
+                        else -> 216.dp
                     }
 
                     if (isLandscapeCompact) {
@@ -590,9 +612,9 @@ fun EditorScreenContent(
                                 renderState = renderState,
                                 previewPlayer = previewPlayer,
                                 showGrid = state.showGrid,
-                                onWinnerCropChanged = handleWinnerCropChanged,
+                                onWinnerCropCommitted = handleWinnerCropCommit,
                                 onResetWinnerCrop = handleResetWinnerCrop,
-                                onBoxCropYChanged = handleBoxCropYChanged,
+                                onBoxCropCommitted = handleBoxCropCommit,
                                 modifier = Modifier
                                     .weight(0.38f)
                                     .fillMaxHeight()
@@ -667,6 +689,7 @@ fun EditorScreenContent(
                                     onZoomChange = { delta -> onEvent(EditorUiEvent.ChangeTimelineZoom(delta)) },
                                     onScrubStateChanged = { scrubbing -> onEvent(EditorUiEvent.SetScrubbing(scrubbing)) },
                                     onAddAudio = onPickAudioForSync,
+                                    isOptimizingPreview = isOptimizingPreview,
                                     timelineHeight = adaptiveTimelineHeight,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -683,9 +706,9 @@ fun EditorScreenContent(
                                 renderState = renderState,
                                 previewPlayer = previewPlayer,
                                 showGrid = state.showGrid,
-                                onWinnerCropChanged = handleWinnerCropChanged,
+                                onWinnerCropCommitted = handleWinnerCropCommit,
                                 onResetWinnerCrop = handleResetWinnerCrop,
-                                onBoxCropYChanged = handleBoxCropYChanged,
+                                onBoxCropCommitted = handleBoxCropCommit,
                                 modifier = Modifier
                                     .weight(1f)
                                     .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -758,6 +781,7 @@ fun EditorScreenContent(
                                 onZoomChange = { delta -> onEvent(EditorUiEvent.ChangeTimelineZoom(delta)) },
                                 onScrubStateChanged = { scrubbing -> onEvent(EditorUiEvent.SetScrubbing(scrubbing)) },
                                 onAddAudio = onPickAudioForSync,
+                                isOptimizingPreview = isOptimizingPreview,
                                 timelineHeight = adaptiveTimelineHeight,
                             )
                         }
@@ -1157,10 +1181,34 @@ private fun LiveTapSyncBar(
     }
 }
 
+private enum class FramingAxisLock {
+    UNDECIDED,
+    X,
+    Y,
+    FREE,
+}
+
+private enum class FramingGuidePane {
+    FULL,
+    TOP,
+    BOTTOM,
+}
+
+private data class FramingGuideState(
+    val pane: FramingGuidePane,
+    val axis: FramingAxisLock,
+    val centeredX: Boolean = false,
+    val centeredY: Boolean = false,
+)
+
 /**
  * Clean 3:4 or 4:5 WIS frame viewport with persistent dual-TextureViews (zero detach/recreate
- * across `BoxSplit <-> Winner A / Winner B` beat cuts) and direct finger-drag framing on BOTH
- * Winner full-frame clips (1-finger pan + 2-finger pinch) and BoxSplit halves (direct vertical drag).
+ * across `BoxSplit <-> Winner A / Winner B` beat cuts) and Alight Motion-style instant direct
+ * framing drag on BOTH Winner full-frame clips (1-finger X->Y axis drag + 2-finger pinch) and
+ * BoxSplit halves (independent Top A / Bottom B 1-finger X->Y axis drag).
+ *
+ * All in-flight drag updates mutate `PreviewPlayer` (`TextureView.setTransform` + `invalidate`)
+ * directly at native refresh rate with zero ViewModel state churn, committing once on release.
  */
 @Composable
 private fun CleanPreviewViewport(
@@ -1169,11 +1217,12 @@ private fun CleanPreviewViewport(
     renderState: PreviewRenderState,
     previewPlayer: PreviewPlayer?,
     showGrid: Boolean,
-    onWinnerCropChanged: (slotId: String, CropTransform) -> Unit,
+    onWinnerCropCommitted: (slotId: String, CropTransform) -> Unit,
     onResetWinnerCrop: (slotId: String) -> Unit,
-    onBoxCropYChanged: (boxId: String, side: BoxSide, cropY: Float) -> Unit,
+    onBoxCropCommitted: (boxId: String, side: BoxSide, cropX: Float, cropY: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val view = LocalView.current
     val ratio = if (project?.aspectRatio == AspectRatio.RATIO4X5) 0.8f else 0.75f
     val slotKind = selectedSlot?.kind
     val activeBox = remember(project?.boxes, slotKind) {
@@ -1187,11 +1236,14 @@ private fun CleanPreviewViewport(
     val latestWinnerCrop by rememberUpdatedState(
         if (slotKind is SlotKind.Winner) slotKind.crop else CropTransform(1f, 0f, 0f)
     )
+    val latestBoxCropXA by rememberUpdatedState(activeBox?.clipACropX ?: 0f)
     val latestBoxCropYA by rememberUpdatedState(activeBox?.clipACropY ?: 0f)
+    val latestBoxCropXB by rememberUpdatedState(activeBox?.clipBCropX ?: 0f)
     val latestBoxCropYB by rememberUpdatedState(activeBox?.clipBCropY ?: 0f)
-    val latestOnWinnerCropChanged by rememberUpdatedState(onWinnerCropChanged)
-    val latestOnBoxCropYChanged by rememberUpdatedState(onBoxCropYChanged)
+    val latestOnWinnerCropCommitted by rememberUpdatedState(onWinnerCropCommitted)
+    val latestOnBoxCropCommitted by rememberUpdatedState(onBoxCropCommitted)
     var cropResetToken by remember(selectedSlot?.id) { mutableIntStateOf(0) }
+    var framingGuide by remember(selectedSlot?.id) { mutableStateOf<FramingGuideState?>(null) }
 
     val effectivePaneMode = when (renderState.paneMode) {
         ActivePreviewPaneMode.NONE -> when (slotKind) {
@@ -1226,25 +1278,132 @@ private fun CleanPreviewViewport(
                     cropResetToken,
                     effectivePaneMode,
                 ) {
-                    var gestureCrop = latestWinnerCrop
-                    var lastEmittedCrop: CropTransform? = null
-                    detectTransformGestures { centroid, pan, zoom, _ ->
-                        if (lastEmittedCrop != null && latestWinnerCrop != lastEmittedCrop) {
-                            gestureCrop = latestWinnerCrop
+                    val lockSlopPx = 5.dp.toPx()
+                    val breakoutPx = 28.dp.toPx()
+                    val centerSnap = 0.015f
+
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        previewPlayer?.setLiveFramingDrag(true)
+                        val startCrop = latestWinnerCrop
+                        var liveCrop = startCrop
+                        var cumDx = 0f
+                        var cumDy = 0f
+                        var yBreakoutOriginDy = 0f
+                        var axis = FramingAxisLock.UNDECIDED
+                        var didPinch = false
+                        var didMove = false
+                        var wasCenteredX = abs(startCrop.tx) < centerSnap
+                        var wasCenteredY = abs(startCrop.ty) < centerSnap
+
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount == 0) break
+
+                                val w = size.width.coerceAtLeast(1).toFloat()
+                                val h = size.height.coerceAtLeast(1).toFloat()
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+
+                                if (pressedCount >= 2 || abs(zoomChange - 1f) > 0.004f) {
+                                    didPinch = true
+                                    didMove = true
+                                    axis = FramingAxisLock.FREE
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    val nextScale = (liveCrop.scale * zoomChange).coerceIn(1.0f, 4.0f)
+                                    val k = nextScale / liveCrop.scale.coerceAtLeast(1.0f)
+                                    val cx = centroid.x / w - 0.5f
+                                    val cy = centroid.y / h - 0.5f
+                                    val (maxPanX, maxPanY) = previewPlayer?.currentWinnerPanBounds(nextScale)
+                                        ?: (0.5f to 0.5f)
+                                    val nextTx = (cx - k * (cx - liveCrop.tx) + panChange.x / w)
+                                        .coerceIn(-maxPanX, maxPanX)
+                                    val nextTy = (cy - k * (cy - liveCrop.ty) + panChange.y / h)
+                                        .coerceIn(-maxPanY, maxPanY)
+                                    liveCrop = CropTransform(nextScale, nextTx, nextTy)
+                                    previewPlayer?.updateWinnerCropLive(liveCrop)
+                                    val g = FramingGuideState(
+                                        pane = FramingGuidePane.FULL,
+                                        axis = FramingAxisLock.FREE,
+                                        centeredX = abs(nextTx) < centerSnap,
+                                        centeredY = abs(nextTy) < centerSnap,
+                                    )
+                                    if (framingGuide != g) framingGuide = g
+                                    event.changes.forEach { it.consume() }
+                                } else if (!didPinch && (abs(panChange.x) > 0.01f || abs(panChange.y) > 0.01f)) {
+                                    didMove = true
+                                    cumDx += panChange.x
+                                    cumDy += panChange.y
+
+                                    if (axis == FramingAxisLock.UNDECIDED &&
+                                        (abs(cumDx) > lockSlopPx || abs(cumDy) > lockSlopPx)
+                                    ) {
+                                        axis = if (abs(cumDy) > abs(cumDx) * 1.45f) {
+                                            FramingAxisLock.Y
+                                        } else {
+                                            FramingAxisLock.X
+                                        }
+                                    } else if (axis == FramingAxisLock.X && abs(cumDy) >= breakoutPx) {
+                                        axis = FramingAxisLock.Y
+                                        yBreakoutOriginDy = cumDy
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    } else if (axis == FramingAxisLock.Y && abs(cumDx) >= breakoutPx) {
+                                        axis = FramingAxisLock.FREE
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    }
+
+                                    val (maxPanX, maxPanY) = previewPlayer?.currentWinnerPanBounds(liveCrop.scale)
+                                        ?: (0.5f to 0.5f)
+                                    var nextTx = liveCrop.tx
+                                    var nextTy = liveCrop.ty
+                                    when (axis) {
+                                        FramingAxisLock.X -> {
+                                            nextTx = (startCrop.tx + cumDx / w).coerceIn(-maxPanX, maxPanX)
+                                        }
+                                        FramingAxisLock.Y -> {
+                                            nextTy = (startCrop.ty + (cumDy - yBreakoutOriginDy) / h)
+                                                .coerceIn(-maxPanY, maxPanY)
+                                        }
+                                        FramingAxisLock.FREE -> {
+                                            nextTx = (liveCrop.tx + panChange.x / w).coerceIn(-maxPanX, maxPanX)
+                                            nextTy = (liveCrop.ty + panChange.y / h).coerceIn(-maxPanY, maxPanY)
+                                        }
+                                        FramingAxisLock.UNDECIDED -> Unit
+                                    }
+
+                                    val isCenteredX = abs(nextTx) < centerSnap
+                                    val isCenteredY = abs(nextTy) < centerSnap
+                                    if (isCenteredX) nextTx = 0f
+                                    if (isCenteredY) nextTy = 0f
+                                    if ((isCenteredX && !wasCenteredX) || (isCenteredY && !wasCenteredY)) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    }
+                                    wasCenteredX = isCenteredX
+                                    wasCenteredY = isCenteredY
+
+                                    if (axis != FramingAxisLock.UNDECIDED) {
+                                        liveCrop = CropTransform(liveCrop.scale, nextTx, nextTy)
+                                        previewPlayer?.updateWinnerCropLive(liveCrop)
+                                        val g = FramingGuideState(
+                                            pane = FramingGuidePane.FULL,
+                                            axis = axis,
+                                            centeredX = isCenteredX,
+                                            centeredY = isCenteredY,
+                                        )
+                                        if (framingGuide != g) framingGuide = g
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        } finally {
+                            previewPlayer?.setLiveFramingDrag(false)
+                            framingGuide = null
+                            if (didMove && liveCrop != startCrop) {
+                                latestOnWinnerCropCommitted(selectedSlot.id, liveCrop)
+                            }
                         }
-                        val w = size.width.coerceAtLeast(1).toFloat()
-                        val h = size.height.coerceAtLeast(1).toFloat()
-                        val nextScale = (gestureCrop.scale * zoom).coerceIn(1.0f, 4.0f)
-                        val k = nextScale / gestureCrop.scale.coerceAtLeast(1.0f)
-                        val cx = centroid.x / w - 0.5f
-                        val cy = centroid.y / h - 0.5f
-                        val (maxPanX, maxPanY) = previewPlayer?.currentWinnerPanBounds(nextScale)
-                            ?: (((nextScale - 1f) * 0.5f) to ((nextScale - 1f) * 0.5f))
-                        val nextTx = (cx - k * (cx - gestureCrop.tx) + pan.x / w).coerceIn(-maxPanX, maxPanX)
-                        val nextTy = (cy - k * (cy - gestureCrop.ty) + pan.y / h).coerceIn(-maxPanY, maxPanY)
-                        gestureCrop = CropTransform(nextScale, nextTx, nextTy)
-                        lastEmittedCrop = gestureCrop
-                        latestOnWinnerCropChanged(selectedSlot.id, gestureCrop)
                     }
                 }
             } else {
@@ -1323,37 +1482,117 @@ private fun CleanPreviewViewport(
                             .alpha(1f)
                     }
 
-                    val boxDragAModifier = if (activeBox != null && slotKind is SlotKind.BoxSplit) {
-                        Modifier.pointerInput(activeBox.id, cropResetToken) {
-                            var curY = latestBoxCropYA
-                            detectVerticalDragGestures(
-                                onDragStart = { curY = latestBoxCropYA },
+                    fun buildBoxDragModifier(side: BoxSide): Modifier {
+                        if (activeBox == null || slotKind !is SlotKind.BoxSplit) return Modifier
+                        val guidePane = if (side == BoxSide.A) FramingGuidePane.TOP else FramingGuidePane.BOTTOM
+                        return Modifier.pointerInput(activeBox.id, side, cropResetToken) {
+                            val lockSlopPx = 5.dp.toPx()
+                            val breakoutPx = 26.dp.toPx()
+                            val centerSnap = 0.015f
+
+                            var startX = 0f
+                            var startY = 0f
+                            var liveX = 0f
+                            var liveY = 0f
+                            var cumDx = 0f
+                            var cumDy = 0f
+                            var yBreakoutOriginDy = 0f
+                            var axis = FramingAxisLock.UNDECIDED
+                            var wasCenteredX = false
+                            var wasCenteredY = false
+
+                            detectDragGestures(
+                                onDragStart = {
+                                    previewPlayer?.setLiveFramingDrag(true)
+                                    startX = if (side == BoxSide.A) latestBoxCropXA else latestBoxCropXB
+                                    startY = if (side == BoxSide.A) latestBoxCropYA else latestBoxCropYB
+                                    liveX = startX
+                                    liveY = startY
+                                    cumDx = 0f
+                                    cumDy = 0f
+                                    yBreakoutOriginDy = 0f
+                                    axis = FramingAxisLock.UNDECIDED
+                                    wasCenteredX = abs(startX) < centerSnap
+                                    wasCenteredY = abs(startY) < centerSnap
+                                },
+                                onDragEnd = {
+                                    previewPlayer?.setLiveFramingDrag(false)
+                                    framingGuide = null
+                                    if (liveX != startX || liveY != startY) {
+                                        latestOnBoxCropCommitted(activeBox.id, side, liveX, liveY)
+                                    }
+                                },
+                                onDragCancel = {
+                                    previewPlayer?.setLiveFramingDrag(false)
+                                    framingGuide = null
+                                    if (liveX != startX || liveY != startY) {
+                                        latestOnBoxCropCommitted(activeBox.id, side, liveX, liveY)
+                                    }
+                                },
                             ) { change, dragAmount ->
                                 change.consume()
-                                val delta = dragAmount / size.height.coerceAtLeast(1).toFloat()
-                                curY = (curY + delta).coerceIn(-0.5f, 0.5f)
-                                latestOnBoxCropYChanged(activeBox.id, BoxSide.A, curY)
+                                cumDx += dragAmount.x
+                                cumDy += dragAmount.y
+
+                                if (axis == FramingAxisLock.UNDECIDED &&
+                                    (abs(cumDx) > lockSlopPx || abs(cumDy) > lockSlopPx)
+                                ) {
+                                    axis = if (abs(cumDy) > abs(cumDx) * 1.45f) {
+                                        FramingAxisLock.Y
+                                    } else {
+                                        FramingAxisLock.X
+                                    }
+                                } else if (axis == FramingAxisLock.X && abs(cumDy) >= breakoutPx) {
+                                    axis = FramingAxisLock.Y
+                                    yBreakoutOriginDy = cumDy
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                } else if (axis == FramingAxisLock.Y && abs(cumDx) >= breakoutPx) {
+                                    axis = FramingAxisLock.FREE
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                }
+
+                                val w = size.width.coerceAtLeast(1).toFloat()
+                                val h = size.height.coerceAtLeast(1).toFloat()
+                                when (axis) {
+                                    FramingAxisLock.X -> {
+                                        liveX = (startX + cumDx / w).coerceIn(-0.5f, 0.5f)
+                                    }
+                                    FramingAxisLock.Y -> {
+                                        liveY = (startY + (cumDy - yBreakoutOriginDy) / h).coerceIn(-0.5f, 0.5f)
+                                    }
+                                    FramingAxisLock.FREE -> {
+                                        liveX = (liveX + dragAmount.x / w).coerceIn(-0.5f, 0.5f)
+                                        liveY = (liveY + dragAmount.y / h).coerceIn(-0.5f, 0.5f)
+                                    }
+                                    FramingAxisLock.UNDECIDED -> Unit
+                                }
+
+                                val isCenteredX = abs(liveX) < centerSnap
+                                val isCenteredY = abs(liveY) < centerSnap
+                                if (isCenteredX) liveX = 0f
+                                if (isCenteredY) liveY = 0f
+                                if ((isCenteredX && !wasCenteredX) || (isCenteredY && !wasCenteredY)) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                                wasCenteredX = isCenteredX
+                                wasCenteredY = isCenteredY
+
+                                if (axis != FramingAxisLock.UNDECIDED) {
+                                    previewPlayer?.updateBoxCropLive(side, liveX, liveY)
+                                    val g = FramingGuideState(
+                                        pane = guidePane,
+                                        axis = axis,
+                                        centeredX = isCenteredX,
+                                        centeredY = isCenteredY,
+                                    )
+                                    if (framingGuide != g) framingGuide = g
+                                }
                             }
                         }
-                    } else {
-                        Modifier
                     }
 
-                    val boxDragBModifier = if (activeBox != null && slotKind is SlotKind.BoxSplit) {
-                        Modifier.pointerInput(activeBox.id, cropResetToken) {
-                            var curY = latestBoxCropYB
-                            detectVerticalDragGestures(
-                                onDragStart = { curY = latestBoxCropYB },
-                            ) { change, dragAmount ->
-                                change.consume()
-                                val delta = dragAmount / size.height.coerceAtLeast(1).toFloat()
-                                curY = (curY + delta).coerceIn(-0.5f, 0.5f)
-                                latestOnBoxCropYChanged(activeBox.id, BoxSide.B, curY)
-                            }
-                        }
-                    } else {
-                        Modifier
-                    }
+                    val boxDragAModifier = buildBoxDragModifier(BoxSide.A)
+                    val boxDragBModifier = buildBoxDragModifier(BoxSide.B)
 
                     PreviewVideoPane(
                         previewPlayer = previewPlayer,
@@ -1369,6 +1608,77 @@ private fun CleanPreviewViewport(
                         placeholderColor = TenshiSurface,
                         modifier = paneBModifier.then(boxDragBModifier),
                     )
+
+                    // Alight Motion-style perpendicular X / Y framing guide lines (shown ONLY while dragging)
+                    framingGuide?.let { guide ->
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(3.5f),
+                        ) {
+                            val topY = when (guide.pane) {
+                                FramingGuidePane.BOTTOM -> size.height / 2f
+                                else -> 0f
+                            }
+                            val bottomY = when (guide.pane) {
+                                FramingGuidePane.TOP -> size.height / 2f
+                                else -> size.height
+                            }
+                            val centerX = size.width / 2f
+                            val centerY = (topY + bottomY) / 2f
+                            val strokeW = 1.5.dp.toPx()
+
+                            if (guide.axis == FramingAxisLock.X || guide.axis == FramingAxisLock.FREE) {
+                                val colorX = if (guide.centeredX) Color.White else TenshiAccent
+                                drawLine(
+                                    color = colorX.copy(alpha = 0.88f),
+                                    start = Offset(0f, centerY),
+                                    end = Offset(size.width, centerY),
+                                    strokeWidth = strokeW,
+                                )
+                            }
+                            if (guide.axis == FramingAxisLock.Y || guide.axis == FramingAxisLock.FREE) {
+                                val colorY = if (guide.centeredY) Color.White else TenshiClipB
+                                drawLine(
+                                    color = colorY.copy(alpha = 0.88f),
+                                    start = Offset(centerX, topY),
+                                    end = Offset(centerX, bottomY),
+                                    strokeWidth = strokeW,
+                                )
+                            }
+                            if (guide.centeredX || guide.centeredY) {
+                                drawCircle(
+                                    color = Color.White,
+                                    radius = 3.5.dp.toPx(),
+                                    center = Offset(centerX, centerY),
+                                )
+                            }
+                        }
+
+                        val axisLabel = when (guide.axis) {
+                            FramingAxisLock.X -> "Eixo X"
+                            FramingAxisLock.Y -> "Eixo Y"
+                            FramingAxisLock.FREE -> "X · Y"
+                            FramingAxisLock.UNDECIDED -> ""
+                        }
+                        if (axisLabel.isNotEmpty()) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .zIndex(4f)
+                                    .padding(8.dp),
+                            ) {
+                                Text(
+                                    text = axisLabel,
+                                    style = TenshiNumericStyle.copy(fontSize = 10.sp),
+                                    color = if (guide.axis == FramingAxisLock.Y) TenshiClipB else TenshiAccent,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
 
                     // Reset framing button ONLY when reframed
                     if (slotKind is SlotKind.Winner) {
@@ -1400,7 +1710,10 @@ private fun CleanPreviewViewport(
                             }
                         }
                     } else if (activeBox != null) {
-                        val isShifted = abs(activeBox.clipACropY) > 0.02f || abs(activeBox.clipBCropY) > 0.02f
+                        val isShifted = abs(activeBox.clipACropX) > 0.015f ||
+                            abs(activeBox.clipACropY) > 0.015f ||
+                            abs(activeBox.clipBCropX) > 0.015f ||
+                            abs(activeBox.clipBCropY) > 0.015f
                         if (isShifted) {
                             Surface(
                                 color = Color.Black.copy(alpha = 0.7f),
@@ -1413,8 +1726,8 @@ private fun CleanPreviewViewport(
                                 TextButton(
                                     onClick = {
                                         cropResetToken++
-                                        onBoxCropYChanged(activeBox.id, BoxSide.A, 0f)
-                                        onBoxCropYChanged(activeBox.id, BoxSide.B, 0f)
+                                        onBoxCropCommitted(activeBox.id, BoxSide.A, 0f, 0f)
+                                        onBoxCropCommitted(activeBox.id, BoxSide.B, 0f, 0f)
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                 ) {

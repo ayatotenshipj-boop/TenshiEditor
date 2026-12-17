@@ -13,17 +13,20 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -106,7 +109,8 @@ fun TimelineCanvas(
     onZoomChange: (Float) -> Unit,
     onScrubStateChanged: (Boolean) -> Unit = {},
     onAddAudio: () -> Unit = {},
-    timelineHeight: Dp = 190.dp,
+    isOptimizingPreview: Boolean = false,
+    timelineHeight: Dp = 216.dp,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -119,12 +123,14 @@ fun TimelineCanvas(
     val pxPerSec = remember(density, safeZoom) { with(density) { (112.dp * safeZoom).toPx() } }
     val pxPerFrame = remember(pxPerSec, safeFps) { pxPerSec / safeFps.toFloat() }
 
-    val heightScale = (timelineHeight / 190.dp).coerceIn(0.62f, 1.0f)
-    val rulerHeightPx = remember(density, heightScale) { with(density) { (32.dp * heightScale).toPx() } }
-    val videoTopPx = remember(density, heightScale) { with(density) { (38.dp * heightScale).toPx() } }
+    val utilityHeaderHeight = 36.dp
+    val canvasAreaHeight = (timelineHeight - utilityHeaderHeight).coerceAtLeast(108.dp)
+    val heightScale = (canvasAreaHeight / 180.dp).coerceIn(0.60f, 1.0f)
+    val rulerHeightPx = remember(density, heightScale) { with(density) { (28.dp * heightScale).toPx() } }
+    val videoTopPx = remember(density, heightScale) { with(density) { (34.dp * heightScale).toPx() } }
     val videoHeightPx = remember(density, heightScale) { with(density) { (84.dp * heightScale).toPx() } }
-    val waveTopPx = remember(density, heightScale) { with(density) { (128.dp * heightScale).toPx() } }
-    val waveHeightPx = remember(density, heightScale) { with(density) { (54.dp * heightScale).toPx() } }
+    val waveTopPx = remember(density, heightScale) { with(density) { (124.dp * heightScale).toPx() } }
+    val waveHeightPx = remember(density, heightScale) { with(density) { (50.dp * heightScale).toPx() } }
     val diamondHitRadiusPx = remember(density) { with(density) { 18.dp.toPx() } }
     val tickHeightPx = remember(density) { with(density) { 6.dp.toPx() } }
     val tickPadXPx = remember(density) { with(density) { 3.dp.toPx() } }
@@ -212,12 +218,128 @@ fun TimelineCanvas(
         textMeasurer.measure("+ Adicionar áudio para marcar batidas", style = audioHintStyle)
     }
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .height(timelineHeight)
-            .background(TenshiTimelineBg)
-            .pointerInput(pxPerFrame) {
+            .background(TenshiTimelineBg),
+    ) {
+        // Dedicated non-overlapping Timeline utility strip: Snap & Zoom sit cleanly ABOVE the ruler & clips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(utilityHeaderHeight)
+                .background(TenshiRulerBg)
+                .border(0.5.dp, TenshiBorder)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            if (isOptimizingPreview) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(TenshiAccent),
+                    )
+                    Text(
+                        text = "Otimizando preview…",
+                        style = TenshiNumericStyle.copy(fontSize = 10.sp),
+                        color = TenshiAccent,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(1.dp))
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (hasAudio) {
+                    Surface(
+                        color = if (snapEnabled) TenshiAccent.copy(alpha = 0.14f) else TenshiSurface,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .height(26.dp)
+                            .border(
+                                width = 1.dp,
+                                color = if (snapEnabled) TenshiAccent.copy(alpha = 0.65f) else TenshiBorder,
+                                shape = RoundedCornerShape(999.dp),
+                            )
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onToggleSnap),
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                            Text(
+                                text = "Snap ◆",
+                                style = TenshiNumericStyle.copy(fontSize = 10.sp),
+                                color = if (snapEnabled) TenshiAccent else TenshiTextSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    color = TenshiSurface,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .height(26.dp)
+                        .border(1.dp, TenshiBorder, RoundedCornerShape(999.dp)),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 30.dp, minHeight = 26.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onZoomChange(-0.25f) },
+                        ) {
+                            Text(
+                                text = "−",
+                                style = TenshiNumericStyle.copy(fontSize = 13.sp),
+                                color = TenshiTextSecondary,
+                            )
+                        }
+                        Text(
+                            text = "Zoom %.1fx".format(safeZoom),
+                            style = TenshiNumericStyle.copy(fontSize = 9.5.sp),
+                            color = TenshiTextSecondary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 30.dp, minHeight = 26.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onZoomChange(0.25f) },
+                        ) {
+                            Text(
+                                text = "+",
+                                style = TenshiNumericStyle.copy(fontSize = 13.sp),
+                                color = TenshiTextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .pointerInput(pxPerFrame) {
                 val velocityTracker = VelocityTracker()
                 var dragRemainderPx = 0f
                 var dragFrame = 0L
@@ -578,88 +700,6 @@ fun TimelineCanvas(
                 strokeWidth = playheadStrokePx,
             )
         }
-
-        // Top-right floating controls: Snap & Zoom
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 2.dp, end = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (hasAudio) {
-                Surface(
-                    color = TenshiSurface.copy(alpha = 0.94f),
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .heightIn(min = 30.dp)
-                        .border(
-                            width = 1.dp,
-                            color = if (snapEnabled) TenshiAccent.copy(alpha = 0.6f) else TenshiBorder,
-                            shape = RoundedCornerShape(999.dp),
-                        )
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable(onClick = onToggleSnap),
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp)) {
-                        Text(
-                            text = "Snap ◆",
-                            style = TenshiNumericStyle.copy(fontSize = 10.sp),
-                            color = if (snapEnabled) TenshiAccent else TenshiTextSecondary,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-
-            Surface(
-                color = TenshiSurface.copy(alpha = 0.94f),
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier
-                    .heightIn(min = 30.dp)
-                    .border(1.dp, TenshiBorder, RoundedCornerShape(999.dp)),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 2.dp),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { onZoomChange(-0.25f) },
-                    ) {
-                        Text(
-                            text = "−",
-                            style = TenshiNumericStyle.copy(fontSize = 13.sp),
-                            color = TenshiTextSecondary,
-                        )
-                    }
-                    Text(
-                        text = "%.1fx".format(safeZoom),
-                        style = TenshiNumericStyle.copy(fontSize = 9.5.sp),
-                        color = TenshiTextSecondary,
-                        maxLines = 1,
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { onZoomChange(0.25f) },
-                    ) {
-                        Text(
-                            text = "+",
-                            style = TenshiNumericStyle.copy(fontSize = 13.sp),
-                            color = TenshiTextSecondary,
-                        )
-                    }
-                }
-            }
         }
     }
 }

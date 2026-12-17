@@ -38,7 +38,7 @@ class FakeCoreBridge(
     private val serializedProjects = mutableMapOf<String, ProjectState>()
     var detectBeatsCalls: Int = 0
 
-    override fun version(): String = "0.4.0-test"
+    override fun version(): String = "0.5.0-test"
 
     override fun snapUsToFrame(timestampUs: Long, fps: Int): Long {
         if (timestampUs <= 0L || fps <= 0) return 0L
@@ -219,11 +219,13 @@ class FakeCoreBridge(
                         clipADurationUs = box.clipA.durationUs,
                         clipASlipUs = box.clipASlipFrame * 1_000_000L / fps,
                         clipASpeed = clampClipSpeed(box.clipASpeed),
+                        clipACropX = clampBoxCropY(box.clipACropX),
                         clipACropY = clampBoxCropY(box.clipACropY),
                         clipBUri = box.clipB.uri,
                         clipBDurationUs = box.clipB.durationUs,
                         clipBSlipUs = box.clipBSlipFrame * 1_000_000L / fps,
                         clipBSpeed = clampClipSpeed(box.clipBSpeed),
+                        clipBCropX = clampBoxCropY(box.clipBCropX),
                         clipBCropY = clampBoxCropY(box.clipBCropY),
                         geometry = computeBoxSplitRects(w, h),
                     )

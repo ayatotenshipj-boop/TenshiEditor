@@ -12,7 +12,10 @@ import com.tenshieditor.app.core.CacheManager
 import com.tenshieditor.app.core.CoreBridge
 import com.tenshieditor.app.core.HardwareCodecDetector
 import com.tenshieditor.app.data.SettingsRepository
+import com.tenshieditor.core.AspectRatio
 import com.tenshieditor.core.ExportPlan
+import com.tenshieditor.core.ExportProfile
+import com.tenshieditor.core.ExportSlotKind
 import com.tenshieditor.core.ProjectState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -115,6 +118,40 @@ interface PublishingExportRunner {
     fun cancel()
 }
 
+enum class ExportResolutionPreset(
+    val label: String,
+    val detail: String,
+    val width3x4: Int,
+    val height3x4: Int,
+    val width4x5: Int,
+    val height4x5: Int,
+) {
+    NATIVE_1080P(
+        label = "Nativa (1080p)",
+        detail = "Máxima qualidade dos clipes originais",
+        width3x4 = 1080,
+        height3x4 = 1440,
+        width4x5 = 1080,
+        height4x5 = 1350,
+    ),
+    LIGHT_720P(
+        label = "Leve (720p)",
+        detail = "Mais rápida e arquivo menor",
+        width3x4 = 720,
+        height3x4 = 960,
+        width4x5 = 720,
+        height4x5 = 900,
+    ),
+    ULTRA_LIGHT_540P(
+        label = "Ultra leve (540p)",
+        detail = "Renderização rápida para testes",
+        width3x4 = 528,
+        height3x4 = 704,
+        width4x5 = 512,
+        height4x5 = 640,
+    ),
+}
+
 @Immutable
 data class ExportUiState(
     val isExporting: Boolean = false,
@@ -132,6 +169,7 @@ class ExportViewModel(
     private val exportRunner: VideoExportRunner? = null,
     private val publishingRunner: PublishingExportRunner? = null,
     private val outputPublisher: ExportOutputPublisher = FileExportOutputPublisher,
+    private val onExportActiveChanged: (Boolean) -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
@@ -140,13 +178,18 @@ class ExportViewModel(
 
     private var activeTempOutput: File? = null
 
-    fun startExport(project: ProjectState, finalOutputFile: File) {
+    fun startExport(
+        project: ProjectState,
+        finalOutputFile: File,
+        resolutionPreset: ExportResolutionPreset = ExportResolutionPreset.NATIVE_1080P,
+        targetFpsOverride: Int? = null,
+    ) {
         if (_state.value.isExporting) return
 
         val caps = codecDetector.detectCapabilities()
         val currentSettings = settingsRepository.settings.value
 
-        val plan = runCatching {
+        val basePlan = runCatching {
             coreBridge.buildExportPlan(project, caps, currentSettings.exportProfile)
         }.getOrElse { err ->
             _state.update {
@@ -159,8 +202,17 @@ class ExportViewModel(
             return
         }
 
+        val plan = applyExportPreset(
+            basePlan = basePlan,
+            aspectRatio = project.aspectRatio,
+            resolutionPreset = resolutionPreset,
+            targetFpsOverride = targetFpsOverride,
+            profile = currentSettings.exportProfile,
+        )
+
         val tempFile = File(cacheManager.exportTempDir, "${project.id}_render.mp4")
         activeTempOutput = tempFile
+        onExportActiveChanged(true)
 
         _state.update {
             ExportUiState(
@@ -184,6 +236,7 @@ class ExportViewModel(
                 },
                 onCompleted = { published ->
                     activeTempOutput = null
+                    onExportActiveChanged(false)
                     _state.update {
                         it.copy(
                             isExporting = false,
@@ -196,6 +249,7 @@ class ExportViewModel(
                 },
                 onFailed = { error ->
                     cleanupTempFile()
+                    onExportActiveChanged(false)
                     _state.update {
                         it.copy(
                             isExporting = false,
@@ -210,7 +264,10 @@ class ExportViewModel(
             return
         }
 
-        val directRunner = exportRunner ?: return
+        val directRunner = exportRunner ?: run {
+            onExportActiveChanged(false)
+            return
+        }
         directRunner.startExport(
             plan = plan,
             outputFile = tempFile,
@@ -226,6 +283,7 @@ class ExportViewModel(
                         }
                     }
                     activeTempOutput = null
+                    onExportActiveChanged(false)
                     publishResult
                         .onSuccess { published ->
                             _state.update {
@@ -254,6 +312,7 @@ class ExportViewModel(
             },
             onFailed = { error ->
                 cleanupTempFile()
+                onExportActiveChanged(false)
                 _state.update {
                     it.copy(
                         isExporting = false,
@@ -271,6 +330,7 @@ class ExportViewModel(
         publishingRunner?.cancel()
         exportRunner?.cancel()
         activeTempOutput = null
+        onExportActiveChanged(false)
         _state.update {
             ExportUiState(
                 isExporting = false,
@@ -290,6 +350,47 @@ class ExportViewModel(
                 errorMessage = null,
             )
         }
+    }
+
+    private fun applyExportPreset(
+        basePlan: ExportPlan,
+        aspectRatio: AspectRatio,
+        resolutionPreset: ExportResolutionPreset,
+        targetFpsOverride: Int?,
+        profile: ExportProfile,
+    ): ExportPlan {
+        val (targetW, targetH) = if (aspectRatio == AspectRatio.RATIO4X5) {
+            resolutionPreset.width4x5 to resolutionPreset.height4x5
+        } else {
+            resolutionPreset.width3x4 to resolutionPreset.height3x4
+        }
+        val effectiveFps = (targetFpsOverride ?: basePlan.fps.toInt()).coerceIn(24, 60)
+        if (targetW == basePlan.width.toInt() &&
+            targetH == basePlan.height.toInt() &&
+            effectiveFps == basePlan.fps.toInt()
+        ) {
+            return basePlan
+        }
+        val targetGeometry = coreBridge.computeBoxSplitRects(targetW, targetH)
+        val gopFrames = when (profile) {
+            ExportProfile.SMOOTH_EDITING -> (effectiveFps / 2).coerceAtLeast(1)
+            ExportProfile.COMPACT -> effectiveFps * 2
+        }
+        val updatedSlots = basePlan.slots.map { slot ->
+            val kind = slot.kind
+            if (kind is ExportSlotKind.BoxSplit) {
+                slot.copy(kind = kind.copy(geometry = targetGeometry))
+            } else {
+                slot
+            }
+        }
+        return basePlan.copy(
+            width = targetW.toUInt(),
+            height = targetH.toUInt(),
+            fps = effectiveFps.toUInt(),
+            keyframeIntervalFrames = gopFrames.toUInt(),
+            slots = updatedSlots,
+        )
     }
 
     private fun cleanupTempFile() {

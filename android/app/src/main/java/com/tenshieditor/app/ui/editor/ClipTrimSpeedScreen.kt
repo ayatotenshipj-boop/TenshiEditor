@@ -9,9 +9,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -87,6 +87,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import com.tenshieditor.app.media.DeviceVideoRepository
@@ -127,6 +129,7 @@ fun ClipTrimSpeedScreen(
     targetTitle: String,
     clipName: String,
     clipUri: String,
+    previewUri: String = clipUri,
     clipDurationUs: Long,
     aspectRatio: AspectRatio,
     fps: Int,
@@ -135,9 +138,10 @@ fun ClipTrimSpeedScreen(
     boxSide: BoxSide,
     initialSlipFrame: Long,
     initialSpeed: Float,
+    initialCropX: Float = 0f,
     initialCropY: Float,
     onBack: () -> Unit,
-    onApply: (slipFrame: Long, speed: Float, cropY: Float) -> Unit,
+    onApply: (slipFrame: Long, speed: Float, cropX: Float, cropY: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -145,9 +149,11 @@ fun ClipTrimSpeedScreen(
     val safeClipDurUs = clipDurationUs.coerceAtLeast(500_000L)
     val clipDurSec = safeClipDurUs / 1_000_000.0
     val slotDurSec = (slotDurationFrames.coerceAtLeast(1L).toDouble() / safeFps.toDouble())
+    val effectivePreviewUri = previewUri.ifBlank { clipUri }
 
     var slipFrame by remember(clipUri, initialSlipFrame) { mutableLongStateOf(initialSlipFrame.coerceAtLeast(0L)) }
     var speed by remember(clipUri, initialSpeed) { mutableFloatStateOf(initialSpeed.coerceIn(0.25f, 4.0f)) }
+    var cropX by remember(clipUri, initialCropX) { mutableFloatStateOf(initialCropX.coerceIn(-0.5f, 0.5f)) }
     var cropY by remember(clipUri, initialCropY) { mutableFloatStateOf(initialCropY.coerceIn(-0.5f, 0.5f)) }
     var isPlaying by remember { mutableStateOf(false) }
 
@@ -169,15 +175,24 @@ fun ClipTrimSpeedScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     BackHandler(onBack = onBack)
 
-    // Local ExoPlayer (muted, single HW decoder) for live preview of moment, speed, and cropY
+    // Lean low-res proxy ExoPlayer (muted, single HW decoder) for fluid moment, speed, and X/Y framing
     val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context.applicationContext).build().apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-            trackSelectionParameters = trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                .build()
-            setSeekParameters(SeekParameters.EXACT)
-        }
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1_200, 4_000, 80, 160)
+            .build()
+        val renderersFactory = DefaultRenderersFactory(context.applicationContext)
+            .setEnableDecoderFallback(true)
+        ExoPlayer.Builder(context.applicationContext, renderersFactory)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
+                repeatMode = Player.REPEAT_MODE_ONE
+                setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                    .build()
+                setSeekParameters(SeekParameters.EXACT)
+            }
     }
     var videoSize by remember { mutableStateOf(VideoSize.UNKNOWN) }
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
@@ -185,7 +200,7 @@ fun ClipTrimSpeedScreen(
     fun applyPreviewMatrix() {
         val tv = textureViewRef ?: return
         if (isBoxMode) {
-            PreviewPlayer.applyBoxSlotVideoTransform(tv, videoSize, cropY)
+            PreviewPlayer.applyBoxSlotVideoTransform(tv, videoSize, cropX, cropY)
         } else {
             PreviewPlayer.applySlotVideoTransform(tv, videoSize, CropTransform(1f, 0f, 0f))
         }
@@ -214,17 +229,19 @@ fun ClipTrimSpeedScreen(
         }
     }
 
-    LaunchedEffect(clipUri) {
-        exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(clipUri)))
+    LaunchedEffect(effectivePreviewUri) {
+        exoPlayer.setMediaItem(
+            MediaItem.fromUri(Uri.parse(effectivePreviewUri)),
+            (inPointSec * 1_000.0).roundToLong().coerceAtLeast(0L),
+        )
         exoPlayer.prepare()
-        exoPlayer.seekTo((inPointSec * 1_000.0).roundToLong())
     }
 
     LaunchedEffect(speed) {
         exoPlayer.setPlaybackSpeed(speed)
     }
 
-    LaunchedEffect(cropY, videoSize, textureViewRef) {
+    LaunchedEffect(cropX, cropY, videoSize, textureViewRef) {
         applyPreviewMatrix()
     }
 
@@ -290,7 +307,7 @@ fun ClipTrimSpeedScreen(
                     Button(
                         onClick = {
                             isPlaying = false
-                            onApply(slipFrame.coerceIn(0L, maxSlipFrame), speed, cropY)
+                            onApply(slipFrame.coerceIn(0L, maxSlipFrame), speed, cropX, cropY)
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = TenshiAccent,
@@ -332,10 +349,39 @@ fun ClipTrimSpeedScreen(
                             .then(
                                 if (isBoxMode) {
                                     Modifier.pointerInput(clipUri) {
-                                        detectVerticalDragGestures { change, dragAmount ->
+                                        var startX = 0f
+                                        var startY = 0f
+                                        var cumDx = 0f
+                                        var cumDy = 0f
+                                        var axis = 0 // 0=none, 1=X, 2=Y
+                                        val breakThresholdPx = 26.dp.toPx()
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                startX = cropX
+                                                startY = cropY
+                                                cumDx = 0f
+                                                cumDy = 0f
+                                                axis = 0
+                                            },
+                                        ) { change, dragAmount ->
                                             change.consume()
-                                            val delta = dragAmount / size.height.coerceAtLeast(1).toFloat()
-                                            cropY = (cropY + delta).coerceIn(-0.5f, 0.5f)
+                                            cumDx += dragAmount.x
+                                            cumDy += dragAmount.y
+                                            if (axis == 0 && (abs(cumDx) > 4f || abs(cumDy) > 4f)) {
+                                                axis = if (abs(cumDy) > abs(cumDx) * 1.45f) 2 else 1
+                                            } else if (axis == 1 && abs(cumDy) > breakThresholdPx) {
+                                                axis = 2
+                                            }
+                                            val w = size.width.coerceAtLeast(1).toFloat()
+                                            val h = (size.height / 2f).coerceAtLeast(1f)
+                                            if (axis == 1) {
+                                                cropX = (startX + cumDx / w).coerceIn(-0.5f, 0.5f)
+                                            } else if (axis == 2) {
+                                                cropY = (startY + cumDy / h).coerceIn(-0.5f, 0.5f)
+                                            }
+                                            textureViewRef?.let { tv ->
+                                                PreviewPlayer.applyBoxSlotVideoTransform(tv, videoSize, cropX, cropY)
+                                            }
                                         }
                                     }
                                 } else {
@@ -539,8 +585,9 @@ fun ClipTrimSpeedScreen(
                                 CompactNudgeChip("+1f") {
                                     slipFrame = (slipFrame + 1L).coerceIn(0L, maxSlipFrame)
                                 }
-                                if (isBoxMode && abs(cropY) > 0.01f) {
-                                    CompactNudgeChip("Centro Y") {
+                                if (isBoxMode && (abs(cropX) > 0.01f || abs(cropY) > 0.01f)) {
+                                    CompactNudgeChip("Centralizar") {
+                                        cropX = 0f
                                         cropY = 0f
                                     }
                                 }

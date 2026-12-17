@@ -53,6 +53,7 @@ private data class TransformCacheKey(
     val videoH: Int,
     val pixelRatioBits: Int,
     val isBoxMode: Boolean,
+    val cropXBits: Int,
     val cropYBits: Int,
     val scaleBits: Int,
     val txBits: Int,
@@ -60,15 +61,16 @@ private data class TransformCacheKey(
 )
 
 /**
- * Low-latency, dual-decoder lifecycle-aware Media3 preview engine (`<= 2` HW video decoders):
+ * Low-latency, proxy-powered dual-decoder Media3 preview engine (`<= 2` HW video decoders):
  *
+ * - Consumes low-resolution 30fps / 0.5s-GOP proxies from [PreviewProxyManager] whenever ready
+ *   (falling back seamlessly to the original URI only while a proxy is finishing), keeping final
+ *   export 100% native via [Media3VideoExporter].
  * - Keeps `videoPlayerA` and `videoPlayerB` warm across `BoxSplit <-> Winner A / Winner B` beat cuts
  *   (zero codec tear-down, zero `prepare()` stalls, zero black-flash frames).
- * - Uses `VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF` to prevent 120Hz/60Hz display mode switch jank on
- *   high-refresh OLED devices (e.g. Galaxy A34 5G).
- * - Uses lean local-file `DefaultLoadControl` buffers (`1.5s..5s`, `100ms` playback start) and
- *   `setMediaItem(item, initialPosMs)` so seeks never double-decode frame 0.
- * - Caches TextureView [Matrix] keys so `setTransform` is never called redundantly at 60Hz.
+ * - Uses `VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF` to prevent 120Hz/60Hz display mode switch jank.
+ * - Calls `textureView.invalidate()` after every `setTransform(matrix)` so paused framing drags
+ *   update visually at 120Hz without delay.
  * - Shares [GeometryTransformMapper.computeBoxSlotFraming] and [GeometryTransformMapper.computeWinnerFraming]
  *   1:1 with [Media3VideoExporter].
  */
@@ -87,6 +89,8 @@ class PreviewPlayer(
     private var layoutListenerA: View.OnLayoutChangeListener? = null
     private var layoutListenerB: View.OnLayoutChangeListener? = null
 
+    private var proxyUris: Map<String, String> = emptyMap()
+
     private var currentVideoUriA: String? = null
     private var currentVideoUriB: String? = null
     private var currentAudioUri: String? = null
@@ -95,12 +99,17 @@ class PreviewPlayer(
     private var videoSizeB: VideoSize = VideoSize.UNKNOWN
 
     private var activeWinnerCrop: CropTransform = CropTransform(1f, 0f, 0f)
+    private var activeBoxCropXA: Float? = null
     private var activeBoxCropYA: Float? = null
+    private var activeBoxCropXB: Float? = null
     private var activeBoxCropYB: Float? = null
     private var activeWinnerOnB: Boolean = false
+    private var isLiveFramingDrag: Boolean = false
 
     private var currentSpeedA: Float = 1f
     private var currentSpeedB: Float = 1f
+    private var currentSeekParamsA: SeekParameters = SeekParameters.CLOSEST_SYNC
+    private var currentSeekParamsB: SeekParameters = SeekParameters.CLOSEST_SYNC
 
     private var lastTransformKeyA: TransformCacheKey? = null
     private var lastTransformKeyB: TransformCacheKey? = null
@@ -119,6 +128,39 @@ class PreviewPlayer(
 
     private val _renderState = MutableStateFlow(PreviewRenderState())
     val renderState: StateFlow<PreviewRenderState> = _renderState.asStateFlow()
+
+    /**
+     * Updates the `originalUri -> lowResProxyFileUri` map. If any currently loaded player can
+     * now switch from a heavy native clip to its finished low-res proxy, re-syncs seamlessly.
+     */
+    fun updateProxyMap(map: Map<String, String>) {
+        if (proxyUris == map) return
+        val oldMap = proxyUris
+        proxyUris = map
+        val proj = lastSyncProject ?: return
+        val slot = lastSyncSlot ?: return
+        // Only trigger hot-swap if one of the active slot's URIs actually gained/changed a proxy.
+        val activeOriginals = when (val k = slot.kind) {
+            is SlotKind.BoxSplit -> proj.boxes.firstOrNull { it.id == k.boxId }
+                ?.let { listOf(it.clipA.uri, it.clipB.uri) }.orEmpty()
+            is SlotKind.Winner -> listOfNotNull(resolveWinnerClip(proj, k)?.uri)
+        }
+        val upgraded = activeOriginals.any { oldMap[it] != map[it] }
+        if (upgraded) {
+            syncToFrame(
+                project = proj,
+                slot = slot,
+                currentFrame = lastSyncFrame,
+                fps = lastSyncFps,
+                isPlaying = lastWasPlaying,
+                isScrubbing = isScrubbingMode,
+            )
+        }
+    }
+
+    fun setLiveFramingDrag(active: Boolean) {
+        isLiveFramingDrag = active
+    }
 
     fun attachTextureViewA(view: TextureView) {
         if (textureViewA === view) return
@@ -195,7 +237,6 @@ class PreviewPlayer(
         val slotChanged = lastSyncedSlotId != slot.id
         val kindChanged = lastSyncedSlotKind != slot.kind
         val playStateChanged = lastWasPlaying != isPlaying
-        val scrubChanged = isScrubbing != isScrubbingMode
         val scrubJustEnded = isScrubbingMode && !isScrubbing
         lastSyncedSlotId = slot.id
         lastSyncedSlotKind = slot.kind
@@ -205,7 +246,6 @@ class PreviewPlayer(
         val slotOffsetFrames = (currentFrame - slot.startFrame).coerceAtLeast(0L)
         val slotOffsetMs = (slotOffsetFrames * 1_000L) / safeFps
         val nowMs = SystemClock.elapsedRealtime()
-        val seekParams = if (isScrubbing) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT
 
         when (val kind = slot.kind) {
             is SlotKind.BoxSplit -> {
@@ -217,8 +257,12 @@ class PreviewPlayer(
                     return
                 }
                 activeWinnerOnB = false
-                activeBoxCropYA = box.clipACropY
-                activeBoxCropYB = box.clipBCropY
+                if (!isLiveFramingDrag) {
+                    activeBoxCropXA = box.clipACropX
+                    activeBoxCropYA = box.clipACropY
+                    activeBoxCropXB = box.clipBCropX
+                    activeBoxCropYB = box.clipBCropY
+                }
 
                 val speedA = box.clipASpeed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
                 val speedB = box.clipBSpeed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
@@ -233,12 +277,16 @@ class PreviewPlayer(
                     box.clipB.durationUs,
                 )
 
+                val playUriA = resolvePlaybackUri(box.clipA.uri)
+                val playUriB = resolvePlaybackUri(box.clipB.uri)
+                val seekParamsA = chooseSeekParameters(isScrubbing, isPlaying, isProxy = playUriA != box.clipA.uri)
+                val seekParamsB = chooseSeekParameters(isScrubbing, isPlaying, isProxy = playUriB != box.clipB.uri)
+
                 val pA = ensureVideoPlayerA()
                 val pB = ensureVideoPlayerB()
-                if (scrubChanged || scrubJustEnded) {
-                    pA.setSeekParameters(seekParams)
-                    pB.setSeekParameters(seekParams)
-                }
+                applySeekParamsA(pA, seekParamsA)
+                applySeekParamsB(pB, seekParamsB)
+
                 if (abs(currentSpeedA - speedA) > 0.005f) {
                     currentSpeedA = speedA
                     pA.setPlaybackSpeed(speedA)
@@ -248,10 +296,10 @@ class PreviewPlayer(
                     pB.setPlaybackSpeed(speedB)
                 }
 
-                val uriAChanged = prepareVideoPlayer(pA, box.clipA.uri, targetAMs, isSlotA = true)
-                val uriBChanged = prepareVideoPlayer(pB, box.clipB.uri, targetBMs, isSlotA = false)
+                val uriAChanged = prepareVideoPlayer(pA, playUriA, targetAMs, isSlotA = true)
+                val uriBChanged = prepareVideoPlayer(pB, playUriB, targetBMs, isSlotA = false)
 
-                val allowScrubSeek = !isScrubbing || (nowMs - lastScrubSeekMs >= 45L)
+                val allowScrubSeek = !isScrubbing || (nowMs - lastScrubSeekMs >= 32L)
                 val forceCutSeek = slotChanged || kindChanged || playStateChanged || scrubJustEnded
 
                 var didSeek = false
@@ -287,17 +335,22 @@ class PreviewPlayer(
                     return
                 }
 
+                val playUri = resolvePlaybackUri(clip.uri)
+                val isProxy = playUri != clip.uri
+                val seekParams = chooseSeekParameters(isScrubbing, isPlaying, isProxy = isProxy)
+
                 // Zero-stutter optimization: if Winner is Side B (non-overridden) and playerB already
-                // holds this exact clip from the preceding BoxSplit, render playerB full-frame without
-                // unloading or re-preparing playerA!
+                // holds this exact clip (or proxy) from the preceding BoxSplit, promote playerB full-frame!
                 val reuseWarmB = kind.overrideClip == null &&
                     kind.side == BoxSide.B &&
                     videoPlayerB != null &&
-                    currentVideoUriB == clip.uri &&
+                    currentVideoUriB == playUri &&
                     videoPlayerB?.playbackState != Player.STATE_IDLE
 
                 activeWinnerOnB = reuseWarmB
-                activeWinnerCrop = kind.crop
+                if (!isLiveFramingDrag) {
+                    activeWinnerCrop = kind.crop
+                }
                 val speed = kind.speed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
                 val slipMs = (kind.slipFrame.coerceAtLeast(0L) * 1_000L) / safeFps
                 val targetMs = loopOrClampMs(
@@ -305,17 +358,17 @@ class PreviewPlayer(
                     clip.durationUs,
                 )
 
-                val allowScrubSeek = !isScrubbing || (nowMs - lastScrubSeekMs >= 45L)
+                val allowScrubSeek = !isScrubbing || (nowMs - lastScrubSeekMs >= 32L)
                 val forceCutSeek = slotChanged || kindChanged || playStateChanged || scrubJustEnded
                 val shouldPlay = isPlaying && !isScrubbing
 
                 if (reuseWarmB) {
+                    activeBoxCropXB = null
                     activeBoxCropYB = null
-                    // Pause playerA warm (do NOT clearMediaItems) so next BoxSplit cut is instant.
                     videoPlayerA?.let { if (it.playWhenReady) it.playWhenReady = false }
 
                     val pB = ensureVideoPlayerB()
-                    if (scrubChanged || scrubJustEnded) pB.setSeekParameters(seekParams)
+                    applySeekParamsB(pB, seekParams)
                     if (abs(currentSpeedB - speed) > 0.005f) {
                         currentSpeedB = speed
                         pB.setPlaybackSpeed(speed)
@@ -332,17 +385,17 @@ class PreviewPlayer(
                     }
                     applyTransformB()
                 } else {
+                    activeBoxCropXA = null
                     activeBoxCropYA = null
-                    // Pause playerB warm (do NOT clearMediaItems) so next BoxSplit cut is instant.
                     videoPlayerB?.let { if (it.playWhenReady) it.playWhenReady = false }
 
                     val pA = ensureVideoPlayerA()
-                    if (scrubChanged || scrubJustEnded) pA.setSeekParameters(seekParams)
+                    applySeekParamsA(pA, seekParams)
                     if (abs(currentSpeedA - speed) > 0.005f) {
                         currentSpeedA = speed
                         pA.setPlaybackSpeed(speed)
                     }
-                    val uriAChanged = prepareVideoPlayer(pA, clip.uri, targetMs, isSlotA = true)
+                    val uriAChanged = prepareVideoPlayer(pA, playUri, targetMs, isSlotA = true)
                     if (!uriAChanged && shouldSeekPlayer(pA, targetMs, isPlaying, isScrubbing, allowScrubSeek, forceCutSeek, nowMs)) {
                         pA.seekTo(targetMs)
                         if (isScrubbing) lastScrubSeekMs = nowMs
@@ -360,7 +413,7 @@ class PreviewPlayer(
     }
 
     /**
-     * Updates Winner crop/pan matrix live at 60Hz during 1-finger pan or 2-finger pinch.
+     * Updates Winner crop/pan matrix live at 60-120Hz during 1-finger pan or 2-finger pinch.
      */
     fun updateWinnerCropLive(crop: CropTransform) {
         activeWinnerCrop = crop
@@ -372,22 +425,26 @@ class PreviewPlayer(
     }
 
     /**
-     * Updates BoxSplit vertical framing (`cropY in [-0.5, 0.5]`) live at 60Hz during direct drag.
+     * Updates BoxSplit X & Y framing (`cropX`, `cropY` in `[-0.5, 0.5]`) live at 60-120Hz during
+     * direct Alight Motion-style drag with instant `TextureView.invalidate()`.
      */
-    fun updateBoxCropYLive(side: BoxSide, cropY: Float) {
-        val safeCropY = cropY.coerceIn(-0.5f, 0.5f)
+    fun updateBoxCropLive(side: BoxSide, cropX: Float, cropY: Float) {
+        val safeX = cropX.coerceIn(-0.5f, 0.5f)
+        val safeY = cropY.coerceIn(-0.5f, 0.5f)
         if (side == BoxSide.A) {
-            activeBoxCropYA = safeCropY
+            activeBoxCropXA = safeX
+            activeBoxCropYA = safeY
             applyTransformA()
         } else {
-            activeBoxCropYB = safeCropY
+            activeBoxCropXB = safeX
+            activeBoxCropYB = safeY
             applyTransformB()
         }
     }
 
     /**
-     * Returns exact zero-black-border `(maxPanX, maxPanY)` bounds for the currently visible Winner
-     * video so 1-finger drag stops smoothly at the frame edge even at `scale == 1.0`.
+     * Returns smooth zero-black-border `(maxPanX, maxPanY)` drag bounds for the active Winner clip,
+     * allowing intuitive X AND Y dragging even at `scale == 1.0` (backed by uniform auto-cover zoom).
      */
     fun currentWinnerPanBounds(scale: Float): Pair<Float, Float> {
         val view = if (activeWinnerOnB) textureViewB else textureViewA
@@ -397,18 +454,21 @@ class PreviewPlayer(
         val videoW = videoSize.width
         val videoH = videoSize.height
         if (viewW <= 0f || viewH <= 0f || videoW <= 0 || videoH <= 0) {
-            val fallback = ((scale.coerceIn(1f, 4f) - 1f) * 0.5f).coerceAtLeast(0f)
+            val fallback = maxOf(0.5f, (scale.coerceIn(1f, 4f) - 1f) * 0.5f)
             return fallback to fallback
         }
         val viewAspect = viewW / viewH
         val pixelRatio = videoSize.pixelWidthHeightRatio.takeIf { it.isFinite() && it > 0f } ?: 1f
         val videoAspect = (videoW.toFloat() * pixelRatio) / videoH.toFloat()
-        val framing = GeometryTransformMapper.computeWinnerFraming(
-            sourceAspect = videoAspect,
-            canvasAspect = viewAspect,
-            crop = CropTransform(scale = scale, tx = 0f, ty = 0f),
-        )
-        return framing.maxPanX to framing.maxPanY
+        val baseSx = if (videoAspect > viewAspect) videoAspect / viewAspect else 1f
+        val baseSy = if (videoAspect < viewAspect) viewAspect / videoAspect else 1f
+
+        val safeScale = scale.coerceIn(1f, 4f)
+        val natMaxX = ((baseSx * safeScale - 1f) * 0.5f).coerceAtLeast(0f)
+        val natMaxY = ((baseSy * safeScale - 1f) * 0.5f).coerceAtLeast(0f)
+        val absMaxX = ((baseSx * 4f - 1f) * 0.5f).coerceAtLeast(0.5f)
+        val absMaxY = ((baseSy * 4f - 1f) * 0.5f).coerceAtLeast(0.5f)
+        return maxOf(natMaxX, 0.5f).coerceAtMost(absMaxX) to maxOf(natMaxY, 0.5f).coerceAtMost(absMaxY)
     }
 
     fun prepareAudio(uriString: String, positionMs: Long = 0L) {
@@ -532,6 +592,34 @@ class PreviewPlayer(
         _renderState.update { it.copy(isSlotBReady = false) }
     }
 
+    private fun resolvePlaybackUri(originalUri: String): String =
+        proxyUris[originalUri] ?: originalUri
+
+    private fun chooseSeekParameters(
+        isScrubbing: Boolean,
+        isPlaying: Boolean,
+        isProxy: Boolean,
+    ): SeekParameters = when {
+        isScrubbing -> SeekParameters.CLOSEST_SYNC
+        isProxy -> SeekParameters.EXACT
+        isPlaying -> SeekParameters.CLOSEST_SYNC
+        else -> SeekParameters.EXACT
+    }
+
+    private fun applySeekParamsA(player: ExoPlayer, params: SeekParameters) {
+        if (currentSeekParamsA != params) {
+            currentSeekParamsA = params
+            player.setSeekParameters(params)
+        }
+    }
+
+    private fun applySeekParamsB(player: ExoPlayer, params: SeekParameters) {
+        if (currentSeekParamsB != params) {
+            currentSeekParamsB = params
+            player.setSeekParameters(params)
+        }
+    }
+
     private fun prepareVideoPlayer(
         player: ExoPlayer,
         uriString: String,
@@ -565,20 +653,20 @@ class PreviewPlayer(
     ): Boolean {
         val driftMs = abs(player.currentPosition - targetMs)
         return when {
-            isScrubbing -> allowScrubSeek && driftMs > 24L
-            !isPlaying -> forceCutSeek && driftMs > 12L || driftMs > 16L
-            forceCutSeek -> driftMs > 32L
-            else -> driftMs > 260L && (nowMs - lastPlaybackResyncMs >= 450L)
+            isScrubbing -> allowScrubSeek && driftMs > 18L
+            !isPlaying -> forceCutSeek && driftMs > 10L || driftMs > 14L
+            forceCutSeek -> driftMs > 28L
+            else -> driftMs > 240L && (nowMs - lastPlaybackResyncMs >= 400L)
         }
     }
 
     private fun buildLeanVideoPlayer(): ExoPlayer {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 1_500,
-                /* maxBufferMs = */ 5_000,
-                /* bufferForPlaybackMs = */ 100,
-                /* bufferForPlaybackAfterRebufferMs = */ 200,
+                /* minBufferMs = */ 1_200,
+                /* maxBufferMs = */ 4_000,
+                /* bufferForPlaybackMs = */ 80,
+                /* bufferForPlaybackAfterRebufferMs = */ 160,
             )
             .build()
         val renderersFactory = DefaultRenderersFactory(context.applicationContext)
@@ -592,13 +680,14 @@ class PreviewPlayer(
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
                     .build()
-                setSeekParameters(SeekParameters.EXACT)
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
             }
     }
 
     private fun ensureVideoPlayerA(): ExoPlayer {
         videoPlayerA?.let { return it }
         return buildLeanVideoPlayer().apply {
+            currentSeekParamsA = SeekParameters.CLOSEST_SYNC
             addListener(
                 object : Player.Listener {
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -609,6 +698,7 @@ class PreviewPlayer(
 
                     override fun onRenderedFirstFrame() {
                         _renderState.update { it.copy(isSlotAReady = true) }
+                        applyTransformA()
                     }
                 }
             )
@@ -620,6 +710,7 @@ class PreviewPlayer(
     private fun ensureVideoPlayerB(): ExoPlayer {
         videoPlayerB?.let { return it }
         return buildLeanVideoPlayer().apply {
+            currentSeekParamsB = SeekParameters.CLOSEST_SYNC
             addListener(
                 object : Player.Listener {
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -630,6 +721,7 @@ class PreviewPlayer(
 
                     override fun onRenderedFirstFrame() {
                         _renderState.update { it.copy(isSlotBReady = true) }
+                        applyTransformB()
                     }
                 }
             )
@@ -658,13 +750,21 @@ class PreviewPlayer(
     private fun applyTransformA() {
         val view = textureViewA ?: return
         val boxCropY = activeBoxCropYA
-        val isBoxMode = boxCropY != null
-        val key = buildTransformKey(view, videoSizeA, isBoxMode, boxCropY ?: 0f, activeWinnerCrop) ?: return
+        val boxCropX = activeBoxCropXA
+        val isBoxMode = boxCropY != null || boxCropX != null
+        val key = buildTransformKey(
+            view = view,
+            videoSize = videoSizeA,
+            isBoxMode = isBoxMode,
+            cropX = boxCropX ?: 0f,
+            cropY = boxCropY ?: 0f,
+            winnerCrop = activeWinnerCrop,
+        ) ?: return
         if (key == lastTransformKeyA) return
         lastTransformKeyA = key
 
         if (isBoxMode) {
-            applyBoxSlotVideoTransform(view, videoSizeA, boxCropY ?: 0f)
+            applyBoxSlotVideoTransform(view, videoSizeA, boxCropX ?: 0f, boxCropY ?: 0f)
         } else {
             applySlotVideoTransform(view, videoSizeA, activeWinnerCrop)
         }
@@ -673,13 +773,21 @@ class PreviewPlayer(
     private fun applyTransformB() {
         val view = textureViewB ?: return
         val boxCropY = activeBoxCropYB
-        val isBoxMode = boxCropY != null
-        val key = buildTransformKey(view, videoSizeB, isBoxMode, boxCropY ?: 0f, activeWinnerCrop) ?: return
+        val boxCropX = activeBoxCropXB
+        val isBoxMode = boxCropY != null || boxCropX != null
+        val key = buildTransformKey(
+            view = view,
+            videoSize = videoSizeB,
+            isBoxMode = isBoxMode,
+            cropX = boxCropX ?: 0f,
+            cropY = boxCropY ?: 0f,
+            winnerCrop = activeWinnerCrop,
+        ) ?: return
         if (key == lastTransformKeyB) return
         lastTransformKeyB = key
 
         if (isBoxMode) {
-            applyBoxSlotVideoTransform(view, videoSizeB, boxCropY ?: 0f)
+            applyBoxSlotVideoTransform(view, videoSizeB, boxCropX ?: 0f, boxCropY ?: 0f)
         } else {
             applySlotVideoTransform(view, videoSizeB, activeWinnerCrop)
         }
@@ -689,6 +797,7 @@ class PreviewPlayer(
         view: TextureView,
         videoSize: VideoSize,
         isBoxMode: Boolean,
+        cropX: Float,
         cropY: Float,
         winnerCrop: CropTransform,
     ): TransformCacheKey? {
@@ -700,6 +809,7 @@ class PreviewPlayer(
             videoH = videoSize.height,
             pixelRatioBits = videoSize.pixelWidthHeightRatio.toBits(),
             isBoxMode = isBoxMode,
+            cropXBits = if (isBoxMode) cropX.toBits() else 0,
             cropYBits = if (isBoxMode) cropY.toBits() else 0,
             scaleBits = if (isBoxMode) 0 else winnerCrop.scale.toBits(),
             txBits = if (isBoxMode) 0 else winnerCrop.tx.toBits(),
@@ -725,6 +835,8 @@ class PreviewPlayer(
          * Counteracts [TextureView]'s default stretch-to-fill and applies exact center-crop
          * plus [CropTransform] via [GeometryTransformMapper.computeWinnerFraming], matching
          * [WinnerCropToCanvasEffect] in [Media3VideoExporter] 1:1.
+         *
+         * Explicitly calls [TextureView.invalidate] so paused preview frames redraw instantly.
          */
         fun applySlotVideoTransform(
             textureView: TextureView,
@@ -752,17 +864,21 @@ class PreviewPlayer(
                 postTranslate(framing.translateXFraction * viewW, framing.translateYFraction * viewH)
             }
             textureView.setTransform(matrix)
+            textureView.invalidate()
         }
 
         /**
-         * Applies exact center-crop + vertical framing (`cropY in [-0.5, 0.5]`) inside a 50%
+         * Applies exact center-crop + X/Y framing (`cropX`, `cropY` in `[-0.5, 0.5]`) inside a 50%
          * Top/Bottom Box slot, sharing [GeometryTransformMapper.computeBoxSlotFraming] 1:1 with
          * [SlotCenterCropToCanvasEffect].
+         *
+         * Explicitly calls [TextureView.invalidate] so paused preview frames redraw instantly.
          */
         fun applyBoxSlotVideoTransform(
             textureView: TextureView,
             videoSize: VideoSize,
-            cropY: Float,
+            cropX: Float = 0f,
+            cropY: Float = 0f,
         ) {
             val viewW = textureView.width.toFloat()
             val viewH = textureView.height.toFloat()
@@ -777,14 +893,19 @@ class PreviewPlayer(
             val framing = GeometryTransformMapper.computeBoxSlotFraming(
                 sourceAspect = videoAspect,
                 slotAspect = viewAspect,
+                cropX = cropX,
                 cropY = cropY,
             )
 
             val matrix = Matrix().apply {
                 setScale(framing.scaleX, framing.scaleY, viewW / 2f, viewH / 2f)
-                postTranslate(0f, framing.translateYFraction * viewH)
+                postTranslate(
+                    framing.translateXFraction * viewW,
+                    framing.translateYFraction * viewH,
+                )
             }
             textureView.setTransform(matrix)
+            textureView.invalidate()
         }
     }
 }

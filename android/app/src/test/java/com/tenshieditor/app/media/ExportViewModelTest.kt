@@ -67,7 +67,7 @@ class ExportViewModelTest {
             audioUri = null,
             audioIsAacCompatible = false,
             updatedAtEpochMs = 0L,
-            boxes = listOf(ClipBox("b1", "Caixa 1", clip, clip, 0L, 1.0f, 0.0f, 0L, 1.0f, 0.0f)),
+            boxes = listOf(ClipBox("b1", "Caixa 1", clip, clip, 0L, 1.0f, 0.0f, 0.0f, 0L, 1.0f, 0.0f, 0.0f)),
             slots = listOf(TimelineSlot("s0", 0L, 60L, SlotKind.BoxSplit("b1"))),
             importedClips = listOf(clip),
             beatMarkerFrames = emptyList(),
@@ -173,5 +173,66 @@ class ExportViewModelTest {
         assertTrue("final file must exist outside cache", destination.exists())
         assertEquals(destination.absolutePath, vm.state.value.completedFilePath)
         assertFalse("temp file in cache must be removed after move", requireNotNull(renderedTemp).exists())
+    }
+
+    @Test
+    fun lighter_export_preset_scales_plan_dimensions_and_fps_while_preserving_original_clip_uris() = runTest(testDispatcher) {
+        val cacheManager = CacheManager(tempFolder.newFolder("export_cache_light"))
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val detector = object : HardwareCodecDetector {
+            override fun detectCapabilities() = DeviceCapabilities(true, true, false)
+            override fun diagnosticSummary() = "test"
+        }
+
+        var capturedPlan: ExportPlan? = null
+        var proxyPauseEvents = mutableListOf<Boolean>()
+        val runner = object : VideoExportRunner {
+            override fun startExport(
+                plan: ExportPlan,
+                outputFile: File,
+                hardwareCompatMode: Boolean,
+                onProgress: (Float) -> Unit,
+                onCompleted: (File) -> Unit,
+                onFailed: (String) -> Unit,
+            ) {
+                capturedPlan = plan
+                outputFile.writeBytes(byteArrayOf(1, 2))
+                onCompleted(outputFile)
+            }
+
+            override fun cancel() {}
+        }
+
+        val vm = ExportViewModel(
+            coreBridge = FakeCoreBridge(),
+            codecDetector = detector,
+            settingsRepository = settingsRepo,
+            cacheManager = cacheManager,
+            exportRunner = runner,
+            onExportActiveChanged = { proxyPauseEvents += it },
+            ioDispatcher = testDispatcher,
+        )
+        val destination = File(tempFolder.newFolder("movies_light"), "light.mp4")
+        vm.startExport(
+            project = sampleProject(),
+            finalOutputFile = destination,
+            resolutionPreset = ExportResolutionPreset.LIGHT_720P,
+            targetFpsOverride = 30,
+        )
+        advanceUntilIdle()
+
+        val plan = requireNotNull(capturedPlan)
+        assertEquals(720u, plan.width)
+        assertEquals(960u, plan.height)
+        assertEquals(30u, plan.fps)
+        val split = plan.slots.first().kind as com.tenshieditor.core.ExportSlotKind.BoxSplit
+        assertEquals("content://video/1", split.clipAUri)
+        assertEquals(720u, split.geometry.rectA.width)
+        assertEquals(480u, split.geometry.rectA.height)
+        assertEquals(listOf(true, false), proxyPauseEvents)
     }
 }

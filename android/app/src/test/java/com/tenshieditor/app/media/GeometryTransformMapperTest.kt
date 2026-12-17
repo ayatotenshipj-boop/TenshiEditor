@@ -35,47 +35,63 @@ class GeometryTransformMapperTest {
     }
 
     @Test
-    fun box_slot_vertical_framing_never_exposes_black_borders_for_portrait_or_landscape_clips() {
-        // Portrait 9:16 inside 3:2 top box -> scaleY > 1, pan stays within (scaleY - 1) / 2
-        val portrait = GeometryTransformMapper.computeBoxSlotFraming(
+    fun box_slot_xy_framing_never_exposes_black_borders_for_portrait_or_landscape_clips() {
+        // Portrait 9:16 inside 3:2 top box -> natural Y headroom (no extra zoom needed), X auto-covers cleanly
+        val portraitY = GeometryTransformMapper.computeBoxSlotFraming(
             sourceAspect = 9f / 16f,
             slotAspect = 1080f / 720f,
+            cropX = 0f,
             cropY = 0.5f,
         )
-        assertTrue(portrait.scaleY > 2.5f)
-        assertTrue(abs(portrait.translateYFraction) <= (portrait.scaleY - 1f) * 0.5f + 1e-4f)
+        assertTrue(portraitY.scaleY > 2.5f)
+        assertTrue(abs(portraitY.translateYFraction) <= (portraitY.scaleY - 1f) * 0.5f + 1e-4f)
+        assertEquals(0.5f, portraitY.translateYFraction, 1e-4f)
 
-        // Landscape 16:9 inside 3:2 top box -> auto zoom guarantees |ty| <= (scaleY - 1) / 2
-        val landscape = GeometryTransformMapper.computeBoxSlotFraming(
+        // Landscape 16:9 inside 3:2 top box -> natural X headroom + auto-cover when panning X and Y
+        val landscapeXY = GeometryTransformMapper.computeBoxSlotFraming(
             sourceAspect = 16f / 9f,
             slotAspect = 1080f / 720f,
-            cropY = -0.5f,
+            cropX = 0.25f,
+            cropY = -0.35f,
         )
-        assertTrue(landscape.scaleY > 1.3f)
-        assertTrue(abs(landscape.translateYFraction) <= (landscape.scaleY - 1f) * 0.5f + 1e-4f)
+        assertEquals(0.25f, landscapeXY.translateXFraction, 1e-4f)
+        assertEquals(-0.35f, landscapeXY.translateYFraction, 1e-4f)
+        assertTrue(abs(landscapeXY.translateXFraction) <= (landscapeXY.scaleX - 1f) * 0.5f + 1e-4f)
+        assertTrue(abs(landscapeXY.translateYFraction) <= (landscapeXY.scaleY - 1f) * 0.5f + 1e-4f)
     }
 
     @Test
-    fun winner_framing_allows_one_finger_pan_along_cropped_axis_at_1x_without_black_borders() {
-        // 16:9 clip inside 3:4 canvas at 1.0x scale has horizontal crop headroom for 1-finger panning
-        val wide = GeometryTransformMapper.computeWinnerFraming(
+    fun winner_framing_allows_fluid_x_and_y_pan_at_1x_without_black_borders() {
+        // 16:9 clip inside 3:4 canvas at 1.0x: horizontal pan stays 1.0x inside headroom,
+        // and vertical Y breakout auto-covers uniformly with zero black bars.
+        val wideHorizontalOnly = GeometryTransformMapper.computeWinnerFraming(
             sourceAspect = 16f / 9f,
             canvasAspect = 3f / 4f,
-            crop = com.tenshieditor.core.CropTransform(scale = 1.0f, tx = 0.5f, ty = 0.5f),
+            crop = com.tenshieditor.core.CropTransform(scale = 1.0f, tx = 0.5f, ty = 0.0f),
         )
-        assertTrue("16:9 in 3:4 must allow horizontal pan at 1x", wide.maxPanX > 0.6f)
-        assertEquals(0.5f, wide.translateXFraction, 1e-4f)
-        assertEquals("16:9 in 3:4 at 1x has no vertical headroom", 0.0f, wide.translateYFraction, 1e-4f)
-        assertTrue(abs(wide.translateXFraction) <= (wide.scaleX - 1f) * 0.5f + 1e-4f)
+        assertTrue("16:9 in 3:4 must allow horizontal pan at 1x", wideHorizontalOnly.maxPanX > 0.6f)
+        assertEquals(0.5f, wideHorizontalOnly.translateXFraction, 1e-4f)
+        assertEquals(1.0f, wideHorizontalOnly.scaleY, 1e-4f)
 
-        // 9:16 clip inside 3:4 canvas at 1.0x scale has vertical crop headroom
+        val wideXY = GeometryTransformMapper.computeWinnerFraming(
+            sourceAspect = 16f / 9f,
+            canvasAspect = 3f / 4f,
+            crop = com.tenshieditor.core.CropTransform(scale = 1.0f, tx = 0.3f, ty = -0.25f),
+        )
+        assertEquals(0.3f, wideXY.translateXFraction, 1e-4f)
+        assertEquals(-0.25f, wideXY.translateYFraction, 1e-4f)
+        assertTrue(abs(wideXY.translateXFraction) <= (wideXY.scaleX - 1f) * 0.5f + 1e-4f)
+        assertTrue(abs(wideXY.translateYFraction) <= (wideXY.scaleY - 1f) * 0.5f + 1e-4f)
+
+        // 9:16 clip inside 3:4 canvas at 1.0x scale: vertical and horizontal pan both stay borderless
         val tall = GeometryTransformMapper.computeWinnerFraming(
             sourceAspect = 9f / 16f,
             canvasAspect = 3f / 4f,
-            crop = com.tenshieditor.core.CropTransform(scale = 1.0f, tx = 0.5f, ty = -0.15f),
+            crop = com.tenshieditor.core.CropTransform(scale = 1.0f, tx = 0.2f, ty = -0.15f),
         )
-        assertEquals(0.0f, tall.translateXFraction, 1e-4f)
+        assertEquals(0.2f, tall.translateXFraction, 1e-4f)
         assertEquals(-0.15f, tall.translateYFraction, 1e-4f)
+        assertTrue(abs(tall.translateXFraction) <= (tall.scaleX - 1f) * 0.5f + 1e-4f)
         assertTrue(abs(tall.translateYFraction) <= (tall.scaleY - 1f) * 0.5f + 1e-4f)
     }
 }

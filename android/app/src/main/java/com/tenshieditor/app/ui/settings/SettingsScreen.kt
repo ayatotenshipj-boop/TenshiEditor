@@ -164,7 +164,7 @@ fun SettingsScreenContent(
                 }
             }
 
-            Text("Qualidade do Preview", style = MaterialTheme.typography.bodyMedium)
+            Text("Qualidade do Preview (Proxy 30fps)", style = MaterialTheme.typography.bodyMedium)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -173,17 +173,17 @@ fun SettingsScreenContent(
                 FilterChip(
                     selected = state.settings.previewQuality == PreviewQuality.LIGHT_540P,
                     onClick = { onEvent(SettingsUiEvent.SetPreviewQuality(PreviewQuality.LIGHT_540P)) },
-                    label = { Text("Leve 540p") },
+                    label = { Text("Ultra leve 360p") },
                 )
                 FilterChip(
                     selected = state.settings.previewQuality == PreviewQuality.AUTO,
                     onClick = { onEvent(SettingsUiEvent.SetPreviewQuality(PreviewQuality.AUTO)) },
-                    label = { Text("Auto") },
+                    label = { Text("Fluido 480p") },
                 )
                 FilterChip(
                     selected = state.settings.previewQuality == PreviewQuality.SHARP,
                     onClick = { onEvent(SettingsUiEvent.SetPreviewQuality(PreviewQuality.SHARP)) },
-                    label = { Text("Nítida") },
+                    label = { Text("Nítido 720p") },
                 )
             }
 

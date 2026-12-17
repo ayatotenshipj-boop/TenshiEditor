@@ -16,13 +16,14 @@ data class NormalizedFrameTransform(
 )
 
 /**
- * Unified center-crop + vertical framing parameters shared 1:1 between [PreviewPlayer]
+ * Unified center-crop + X/Y framing parameters shared 1:1 between [PreviewPlayer]
  * (`TextureView` Android Y-down) and [SlotCenterCropToCanvasEffect] (OpenGL NDC Y-up).
  * Guarantees zero black-void borders for both portrait and landscape source clips.
  */
 data class SlotFramingParams(
     val scaleX: Float,
     val scaleY: Float,
+    val translateXFraction: Float,
     val translateYFraction: Float,
 )
 
@@ -68,46 +69,53 @@ object GeometryTransformMapper {
     }
 
     /**
-     * Computes exact center-crop scale and vertical framing translation (`cropY in [-0.5, 0.5]`)
-     * for a 50% Top/Bottom Box slot. Positive `cropY` moves the video content downward (revealing
-     * the upper part of the frame) without ever exposing black bars.
+     * Computes exact center-crop scale and X/Y framing translation (`cropX`, `cropY` in `[-0.5, 0.5]`)
+     * for a 50% Top/Bottom Box slot. Preserves natural center-crop headroom with zero extra zoom,
+     * and applies exact uniform coverage zoom only when panning past natural edges (zero black bars).
      */
     fun computeBoxSlotFraming(
         sourceAspect: Float,
         slotAspect: Float,
-        cropY: Float,
+        cropX: Float = 0f,
+        cropY: Float = 0f,
     ): SlotFramingParams {
         val safeSrc = sourceAspect.takeIf { it.isFinite() && it > 0.01f } ?: 1f
         val safeSlot = slotAspect.takeIf { it.isFinite() && it > 0.01f } ?: 1f
         val baseSx = if (safeSrc > safeSlot) safeSrc / safeSlot else 1f
         val baseSy = if (safeSrc < safeSlot) safeSlot / safeSrc else 1f
 
+        val safeCropX = if (cropX.isFinite()) cropX.coerceIn(-0.5f, 0.5f) else 0f
         val safeCropY = if (cropY.isFinite()) cropY.coerceIn(-0.5f, 0.5f) else 0f
-        if (abs(safeCropY) < 0.001f) {
-            return SlotFramingParams(scaleX = baseSx, scaleY = baseSy, translateYFraction = 0f)
-        }
-
-        return if (baseSy > 1.02f) {
-            // Portrait/tall clip inside wider 50% box: use existing vertical crop headroom.
-            val maxPan = (baseSy - 1f) * 0.5f
-            val ty = (safeCropY * 2f * maxPan).coerceIn(-maxPan, maxPan)
-            SlotFramingParams(scaleX = baseSx, scaleY = baseSy, translateYFraction = ty)
-        } else {
-            // Landscape clip: apply gentle automatic zoom matching exact pan offset (zero black void).
-            val extraZoom = 1f + abs(safeCropY) * 0.8f
-            val ty = safeCropY * 0.4f
-            SlotFramingParams(
-                scaleX = baseSx * extraZoom,
-                scaleY = baseSy * extraZoom,
-                translateYFraction = ty,
+        if (abs(safeCropX) < 0.0005f && abs(safeCropY) < 0.0005f) {
+            return SlotFramingParams(
+                scaleX = baseSx,
+                scaleY = baseSy,
+                translateXFraction = 0f,
+                translateYFraction = 0f,
             )
         }
+
+        val needZoomX = (1f + 2f * abs(safeCropX)) / baseSx
+        val needZoomY = (1f + 2f * abs(safeCropY)) / baseSy
+        val extraZoom = maxOf(1f, needZoomX, needZoomY)
+        val totalSx = baseSx * extraZoom
+        val totalSy = baseSy * extraZoom
+        val maxPanX = ((totalSx - 1f) * 0.5f).coerceAtLeast(0f)
+        val maxPanY = ((totalSy - 1f) * 0.5f).coerceAtLeast(0f)
+
+        return SlotFramingParams(
+            scaleX = totalSx,
+            scaleY = totalSy,
+            translateXFraction = safeCropX.coerceIn(-maxPanX, maxPanX),
+            translateYFraction = safeCropY.coerceIn(-maxPanY, maxPanY),
+        )
     }
 
     /**
      * Computes exact center-crop + zoom/pan framing for a full-frame Winner slot.
-     * Supports 1-finger panning along any aspect-cropped axis even at `scale == 1.0`, while
-     * mathematically guaranteeing zero black borders on both preview and Media3 export.
+     * Supports fluid 1-finger panning along BOTH X and Y axes even at `scale == 1.0`,
+     * applying uniform auto-cover zoom only when exceeding natural crop headroom so
+     * both preview and Media3 export stay 100% free of black borders.
      */
     fun computeWinnerFraming(
         sourceAspect: Float,
@@ -120,14 +128,21 @@ object GeometryTransformMapper {
         val baseSy = if (safeSrc < safeCanvas) safeCanvas / safeSrc else 1f
 
         val safeScale = if (crop.scale.isFinite()) crop.scale.coerceIn(1.0f, 4.0f) else 1.0f
-        val totalSx = baseSx * safeScale
-        val totalSy = baseSy * safeScale
+        val rawTx = if (crop.tx.isFinite()) crop.tx else 0f
+        val rawTy = if (crop.ty.isFinite()) crop.ty else 0f
+
+        val coverScaleX = (1.0f + 2.0f * abs(rawTx)) / baseSx
+        val coverScaleY = (1.0f + 2.0f * abs(rawTy)) / baseSy
+        val effectiveScale = maxOf(safeScale, coverScaleX, coverScaleY).coerceIn(1.0f, 4.0f)
+
+        val totalSx = baseSx * effectiveScale
+        val totalSy = baseSy * effectiveScale
 
         val maxPanX = ((totalSx - 1.0f) * 0.5f).coerceAtLeast(0f)
         val maxPanY = ((totalSy - 1.0f) * 0.5f).coerceAtLeast(0f)
 
-        val safeTx = if (crop.tx.isFinite()) crop.tx.coerceIn(-maxPanX, maxPanX) else 0f
-        val safeTy = if (crop.ty.isFinite()) crop.ty.coerceIn(-maxPanY, maxPanY) else 0f
+        val safeTx = rawTx.coerceIn(-maxPanX, maxPanX)
+        val safeTy = rawTy.coerceIn(-maxPanY, maxPanY)
 
         return WinnerFramingParams(
             scaleX = totalSx,

@@ -261,4 +261,40 @@ class EditorViewModelTest {
         assertTrue(slots[2].kind is SlotKind.Winner)
         assertEquals(BoxSide.B, (slots[2].kind as SlotKind.Winner).side)
     }
+
+    @Test
+    fun box_xy_framing_updates_both_axes_clamped_and_supports_undo() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_box_xy"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Box XY", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        advanceUntilIdle()
+
+        val boxId = vm.state.value.project!!.boxes.first().id
+        vm.onEvent(EditorUiEvent.UpdateBoxCrop(boxId, BoxSide.A, cropX = 0.35f, cropY = -0.25f))
+        vm.onEvent(EditorUiEvent.UpdateBoxCrop(boxId, BoxSide.B, cropX = -0.9f, cropY = 0.8f))
+        advanceUntilIdle()
+
+        val updated = vm.state.value.project!!.boxes.first()
+        assertEquals(0.35f, updated.clipACropX, 1e-5f)
+        assertEquals(-0.25f, updated.clipACropY, 1e-5f)
+        assertEquals(-0.5f, updated.clipBCropX, 1e-5f)
+        assertEquals(0.5f, updated.clipBCropY, 1e-5f)
+
+        vm.onEvent(EditorUiEvent.Undo)
+        advanceUntilIdle()
+        val undone = vm.state.value.project!!.boxes.first()
+        assertEquals(0.35f, undone.clipACropX, 1e-5f)
+        assertEquals(0.0f, undone.clipBCropX, 1e-5f)
+        assertEquals(0.0f, undone.clipBCropY, 1e-5f)
+    }
 }

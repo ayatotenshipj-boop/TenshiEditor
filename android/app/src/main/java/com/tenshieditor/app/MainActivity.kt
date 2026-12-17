@@ -17,20 +17,31 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,10 +64,12 @@ import com.tenshieditor.app.core.detectDeviceTier
 import com.tenshieditor.app.data.FileProjectRepository
 import com.tenshieditor.app.data.SharedPrefsSettingsRepository
 import com.tenshieditor.app.media.AudioPcmDecoder
+import com.tenshieditor.app.media.ExportResolutionPreset
 import com.tenshieditor.app.media.ExportService
 import com.tenshieditor.app.media.ExportUiState
 import com.tenshieditor.app.media.ExportViewModel
 import com.tenshieditor.app.media.MediaStoreExportOutputPublisher
+import com.tenshieditor.app.media.PreviewProxyManager
 import com.tenshieditor.app.media.PublishedExport
 import com.tenshieditor.app.media.PublishingExportRunner
 import com.tenshieditor.app.ui.editor.ClipTrimSpeedScreen
@@ -69,13 +82,19 @@ import com.tenshieditor.app.ui.projects.ProjectsViewModel
 import com.tenshieditor.app.ui.settings.SettingsRoute
 import com.tenshieditor.app.ui.settings.SettingsViewModel
 import com.tenshieditor.app.ui.theme.TenshiAccent
+import com.tenshieditor.app.ui.theme.TenshiBorder
 import com.tenshieditor.app.ui.theme.TenshiMonoStyle
+import com.tenshieditor.app.ui.theme.TenshiOnAccent
+import com.tenshieditor.app.ui.theme.TenshiSurfaceElevated
+import com.tenshieditor.app.ui.theme.TenshiTextPrimary
+import com.tenshieditor.app.ui.theme.TenshiTextSecondary
 import com.tenshieditor.app.ui.theme.TenshiTheme
 import com.tenshieditor.app.update.GitHubUpdater
 import com.tenshieditor.core.AspectRatio
 import com.tenshieditor.core.BoxSide
 import com.tenshieditor.core.ClipRef
 import com.tenshieditor.core.ExportPlan
+import com.tenshieditor.core.Fps
 import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.SlotKind
 import kotlinx.coroutines.Dispatchers
@@ -115,6 +134,7 @@ private data class ActiveTrimTarget(
     val slotDurationFrames: Long,
     val initialSlipFrame: Long,
     val initialSpeed: Float,
+    val initialCropX: Float,
     val initialCropY: Float,
 )
 
@@ -126,6 +146,13 @@ class MainActivity : ComponentActivity() {
         FileProjectRepository(File(filesDir, "projects"), coreBridge)
     }
     private val settingsRepository by lazy { SharedPrefsSettingsRepository(applicationContext) }
+    private val previewProxyManager by lazy {
+        PreviewProxyManager(
+            context = applicationContext,
+            cacheManager = cacheManager,
+            cacheLimitBytesProvider = { settingsRepository.settings.value.cacheLimit.bytes },
+        )
+    }
     private val codecDetector by lazy { AndroidHardwareCodecDetector() }
     private val deviceTier by lazy { detectDeviceTier(applicationContext) }
     private val updater by lazy {
@@ -153,6 +180,7 @@ class MainActivity : ComponentActivity() {
                     codecDetector = codecDetector,
                     updater = updater,
                     appVersion = BuildConfig.VERSION_NAME,
+                    onCacheCleared = { previewProxyManager.invalidateCacheIndex() },
                 ) as T
 
                 EditorViewModel::class.java -> EditorViewModel(
@@ -199,6 +227,13 @@ class MainActivity : ComponentActivity() {
                         settingsRepository = settingsRepository,
                         cacheManager = cacheManager,
                         publishingRunner = serviceRunner,
+                        onExportActiveChanged = { active ->
+                            if (active) {
+                                previewProxyManager.pauseForExport()
+                            } else {
+                                previewProxyManager.resumeAfterExport()
+                            }
+                        },
                     ) as T
                 }
 
@@ -235,6 +270,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        previewProxyManager.release()
+        super.onDestroy()
+    }
+
     @Composable
     private fun TenshiAppHost() {
         var routeKind by rememberSaveable { mutableStateOf(ROUTE_PROJECTS) }
@@ -246,9 +286,13 @@ class MainActivity : ComponentActivity() {
         var pendingBoxClipAUri by rememberSaveable { mutableStateOf<String?>(null) }
         var pendingBoxClipAName by rememberSaveable { mutableStateOf<String?>(null) }
         var pendingExportProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+        var pendingExportPresetName by rememberSaveable { mutableStateOf(ExportResolutionPreset.NATIVE_1080P.name) }
+        var pendingExportFpsOverride by rememberSaveable { mutableStateOf<Int?>(null) }
+        var exportDialogProject by remember { mutableStateOf<ProjectState?>(null) }
         var activeTrimTarget by remember { mutableStateOf<ActiveTrimTarget?>(null) }
 
         val exportState by exportViewModel.state.collectAsStateWithLifecycle()
+        val appSettings by settingsRepository.settings.collectAsStateWithLifecycle()
 
         BackHandler(enabled = routeKind != ROUTE_PROJECTS) {
             routeKind = when (routeKind) {
@@ -278,6 +322,7 @@ class MainActivity : ComponentActivity() {
                 slotDurationFrames = slotFrames,
                 initialSlipFrame = if (side == BoxSide.A) box.clipASlipFrame else box.clipBSlipFrame,
                 initialSpeed = if (side == BoxSide.A) box.clipASpeed else box.clipBSpeed,
+                initialCropX = if (side == BoxSide.A) box.clipACropX else box.clipBCropX,
                 initialCropY = if (side == BoxSide.A) box.clipACropY else box.clipBCropY,
             )
             editorViewModel.onEvent(EditorUiEvent.DismissSheet)
@@ -310,6 +355,7 @@ class MainActivity : ComponentActivity() {
                         slotDurationFrames = (slot.endFrame - slot.startFrame).coerceAtLeast(1L),
                         initialSlipFrame = kind.slipFrame,
                         initialSpeed = kind.speed,
+                        initialCropX = 0f,
                         initialCropY = 0f,
                     )
                     editorViewModel.onEvent(EditorUiEvent.DismissSheet)
@@ -393,13 +439,17 @@ class MainActivity : ComponentActivity() {
             ActivityResultContracts.RequestPermission()
         ) {
             val pendingId = pendingExportProjectId
+            val preset = runCatching {
+                ExportResolutionPreset.valueOf(pendingExportPresetName)
+            }.getOrDefault(ExportResolutionPreset.NATIVE_1080P)
+            val fpsOverride = pendingExportFpsOverride
             pendingExportProjectId = null
             if (pendingId != null) {
                 lifecycleScope.launch {
                     val project = editorViewModel.state.value.project?.takeIf { it.id == pendingId }
                         ?: projectRepository.getProject(pendingId)
                     if (project != null) {
-                        launchExport(project)
+                        launchExport(project, preset, fpsOverride)
                     }
                 }
             }
@@ -508,6 +558,8 @@ class MainActivity : ComponentActivity() {
                     EditorRoute(
                         projectId = pid,
                         viewModel = editorViewModel,
+                        proxyManager = previewProxyManager,
+                        previewQuality = appSettings.previewQuality,
                         onBack = { routeKind = ROUTE_PROJECTS },
                         onPickAudioForSync = { pickAudioLauncher.launch(arrayOf("audio/*")) },
                         onPickBeatXmlOrAmproj = {
@@ -543,17 +595,7 @@ class MainActivity : ComponentActivity() {
                             routeKind = ROUTE_MEDIA_PICKER
                         },
                         onStartExport = { project ->
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(
-                                    this@MainActivity,
-                                    Manifest.permission.POST_NOTIFICATIONS,
-                                ) != PackageManager.PERMISSION_GRANTED
-                            ) {
-                                pendingExportProjectId = project.id
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                launchExport(project)
-                            }
+                            exportDialogProject = project
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -593,6 +635,7 @@ class MainActivity : ComponentActivity() {
                         targetTitle = target.targetTitle,
                         clipName = target.clipName,
                         clipUri = target.clipUri,
+                        previewUri = previewProxyManager.resolveUri(target.clipUri),
                         clipDurationUs = target.clipDurationUs,
                         aspectRatio = target.aspectRatio,
                         fps = target.fps,
@@ -601,12 +644,13 @@ class MainActivity : ComponentActivity() {
                         boxSide = target.side,
                         initialSlipFrame = target.initialSlipFrame,
                         initialSpeed = target.initialSpeed,
+                        initialCropX = target.initialCropX,
                         initialCropY = target.initialCropY,
                         onBack = {
                             activeTrimTarget = null
                             routeKind = ROUTE_EDITOR
                         },
-                        onApply = { slipFrame, speed, cropY ->
+                        onApply = { slipFrame, speed, cropX, cropY ->
                             if (target.isBoxMode) {
                                 editorViewModel.onEvent(
                                     EditorUiEvent.UpdateBoxClipTrimSpeed(
@@ -614,6 +658,7 @@ class MainActivity : ComponentActivity() {
                                         side = target.side,
                                         slipFrame = slipFrame,
                                         speed = speed,
+                                        cropX = cropX,
                                         cropY = cropY,
                                     )
                                 )
@@ -633,6 +678,29 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+
+        exportDialogProject?.let { proj ->
+            ExportOptionsDialog(
+                project = proj,
+                onDismiss = { exportDialogProject = null },
+                onConfirmExport = { preset, fpsOverride ->
+                    exportDialogProject = null
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        pendingExportProjectId = proj.id
+                        pendingExportPresetName = preset.name
+                        pendingExportFpsOverride = fpsOverride
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        launchExport(proj, preset, fpsOverride)
+                    }
+                },
+            )
         }
 
         ExportStatusDialog(
@@ -661,12 +729,21 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun launchExport(project: ProjectState) {
+    private fun launchExport(
+        project: ProjectState,
+        resolutionPreset: ExportResolutionPreset = ExportResolutionPreset.NATIVE_1080P,
+        targetFpsOverride: Int? = null,
+    ) {
         val moviesDir = getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: filesDir
         val safeName = project.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "TenshiBase" }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val outFile = File(moviesDir, "${safeName}_${stamp}.mp4")
-        exportViewModel.startExport(project, outFile)
+        exportViewModel.startExport(
+            project = project,
+            finalOutputFile = outFile,
+            resolutionPreset = resolutionPreset,
+            targetFpsOverride = targetFpsOverride,
+        )
     }
 
     private fun takeReadPermission(uri: Uri) {
@@ -790,6 +867,118 @@ class MainActivity : ComponentActivity() {
                 }
             }.getOrDefault(10_000_000L)
         }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExportOptionsDialog(
+    project: ProjectState,
+    onDismiss: () -> Unit,
+    onConfirmExport: (ExportResolutionPreset, Int) -> Unit,
+) {
+    var selectedPreset by remember(project.id) { mutableStateOf(ExportResolutionPreset.NATIVE_1080P) }
+    var selectedFps by remember(project.id) {
+        mutableStateOf(if (project.fps == Fps.FPS30) 30 else 60)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Exportar vídeo") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "A exportação usa sempre os clipes originais em qualidade real.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TenshiTextSecondary,
+                )
+
+                ExportResolutionPreset.entries.forEach { preset ->
+                    val selected = selectedPreset == preset
+                    val dims = if (project.aspectRatio == AspectRatio.RATIO4X5) {
+                        "${preset.width4x5}×${preset.height4x5}"
+                    } else {
+                        "${preset.width3x4}×${preset.height3x4}"
+                    }
+                    Surface(
+                        color = if (selected) TenshiAccent.copy(alpha = 0.14f) else TenshiSurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) TenshiAccent else TenshiBorder,
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { selectedPreset = preset },
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) TenshiAccent else TenshiTextPrimary,
+                                )
+                                Text(
+                                    text = dims,
+                                    style = TenshiMonoStyle,
+                                    color = TenshiTextSecondary,
+                                )
+                            }
+                            Text(
+                                text = preset.detail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TenshiTextSecondary,
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Taxa de quadros",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TenshiTextSecondary,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = selectedFps == 60,
+                        onClick = { selectedFps = 60 },
+                        label = { Text("60 FPS") },
+                    )
+                    FilterChip(
+                        selected = selectedFps == 30,
+                        onClick = { selectedFps = 30 },
+                        label = { Text("30 FPS (leve)") },
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirmExport(selectedPreset, selectedFps) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = TenshiAccent,
+                    contentColor = TenshiOnAccent,
+                ),
+            ) {
+                Text("Exportar")
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

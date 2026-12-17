@@ -91,10 +91,14 @@ pub struct ClipBox {
     pub clip_a_slip_frame: i64,
     #[serde(default = "default_speed")]
     pub clip_a_speed: f32,
+    #[serde(default)]
+    pub clip_a_crop_x: f32,
     pub clip_a_crop_y: f32,
     pub clip_b_slip_frame: i64,
     #[serde(default = "default_speed")]
     pub clip_b_speed: f32,
+    #[serde(default)]
+    pub clip_b_crop_x: f32,
     pub clip_b_crop_y: f32,
 }
 
@@ -107,9 +111,11 @@ impl Default for ClipBox {
             clip_b: ClipRef::default(),
             clip_a_slip_frame: 0,
             clip_a_speed: default_speed(),
+            clip_a_crop_x: 0.0,
             clip_a_crop_y: 0.0,
             clip_b_slip_frame: 0,
             clip_b_speed: default_speed(),
+            clip_b_crop_x: 0.0,
             clip_b_crop_y: 0.0,
         }
     }
@@ -254,11 +260,13 @@ pub enum ExportSlotKind {
         clip_a_duration_us: i64,
         clip_a_slip_us: i64,
         clip_a_speed: f32,
+        clip_a_crop_x: f32,
         clip_a_crop_y: f32,
         clip_b_uri: String,
         clip_b_duration_us: i64,
         clip_b_slip_us: i64,
         clip_b_speed: f32,
+        clip_b_crop_x: f32,
         clip_b_crop_y: f32,
         geometry: BoxSplitGeometry,
     },
@@ -653,11 +661,13 @@ pub fn build_export_plan(
                     clip_a_duration_us: clip_box.clip_a.duration_us,
                     clip_a_slip_us: frame_to_us(safe_slip_a, fps),
                     clip_a_speed: speed_a,
+                    clip_a_crop_x: clamp_box_crop_y(clip_box.clip_a_crop_x),
                     clip_a_crop_y: clamp_box_crop_y(clip_box.clip_a_crop_y),
                     clip_b_uri: clip_box.clip_b.uri.clone(),
                     clip_b_duration_us: clip_box.clip_b.duration_us,
                     clip_b_slip_us: frame_to_us(safe_slip_b, fps),
                     clip_b_speed: speed_b,
+                    clip_b_crop_x: clamp_box_crop_y(clip_box.clip_b_crop_x),
                     clip_b_crop_y: clamp_box_crop_y(clip_box.clip_b_crop_y),
                     geometry,
                 }
@@ -749,9 +759,11 @@ mod tests {
             clip_b,
             clip_a_slip_frame: 12,
             clip_a_speed: 1.5,
+            clip_a_crop_x: 0.15,
             clip_a_crop_y: -0.1,
             clip_b_slip_frame: 0,
             clip_b_speed: 1.0,
+            clip_b_crop_x: -0.25,
             clip_b_crop_y: 0.2,
         };
         ProjectState {
@@ -964,6 +976,8 @@ mod tests {
         assert_eq!(parsed.boxes.len(), 1);
         assert!((parsed.boxes[0].clip_a_speed - 1.0).abs() < 1e-6);
         assert!((parsed.boxes[0].clip_b_speed - 1.0).abs() < 1e-6);
+        assert!((parsed.boxes[0].clip_a_crop_x).abs() < 1e-6);
+        assert!((parsed.boxes[0].clip_b_crop_x).abs() < 1e-6);
         assert!(matches!(
             parsed.slots[0].kind,
             SlotKind::Winner { speed, .. } if (speed - 1.0).abs() < 1e-6
