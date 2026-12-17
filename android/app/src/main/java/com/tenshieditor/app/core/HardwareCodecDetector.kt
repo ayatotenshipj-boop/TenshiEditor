@@ -8,17 +8,46 @@ import com.tenshieditor.core.DeviceCapabilities
 interface HardwareCodecDetector {
     fun detectCapabilities(): DeviceCapabilities
     fun diagnosticSummary(): String
+    fun supportsSizeAndRate(mimeType: String, width: Int, height: Int, fps: Double): Boolean = true
 }
 
 class AndroidHardwareCodecDetector : HardwareCodecDetector {
 
+    @Volatile
+    private var cachedCapabilities: DeviceCapabilities? = null
+
     override fun detectCapabilities(): DeviceCapabilities {
+        cachedCapabilities?.let { return it }
         val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-        return DeviceCapabilities(
+        val caps = DeviceCapabilities(
             hasHwH264 = hasHardwareEncoder(codecs, "video/avc"),
             hasHwHevc = hasHardwareEncoder(codecs, "video/hevc"),
             hasHwAv1 = hasHardwareEncoder(codecs, "video/av01"),
         )
+        cachedCapabilities = caps
+        return caps
+    }
+
+    override fun supportsSizeAndRate(
+        mimeType: String,
+        width: Int,
+        height: Int,
+        fps: Double,
+    ): Boolean {
+        val codecs = runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+        }.getOrNull() ?: return true
+        return codecs.any { info ->
+            if (!info.isEncoder) return@any false
+            val matchedType = info.supportedTypes.firstOrNull { it.equals(mimeType, ignoreCase = true) }
+                ?: return@any false
+            if (!isHardwareAcceleratedCompat(info)) return@any false
+            runCatching {
+                info.getCapabilitiesForType(matchedType)
+                    .videoCapabilities
+                    ?.areSizeAndRateSupported(width, height, fps) == true
+            }.getOrDefault(false)
+        }
     }
 
     override fun diagnosticSummary(): String {

@@ -233,23 +233,18 @@ sealed interface EditorUiEvent {
         val cropY: Float,
         val cropX: Float = 0f,
     ) : EditorUiEvent
-    data class UpdateBoxCropY(
-        val boxId: String,
-        val side: BoxSide,
-        val cropY: Float,
-    ) : EditorUiEvent
     data class UpdateBoxCrop(
         val boxId: String,
         val side: BoxSide,
         val cropX: Float,
         val cropY: Float,
     ) : EditorUiEvent
+    data class ResetBoxCrop(val boxId: String) : EditorUiEvent
     data class AssignBoxToSlot(val slotId: String, val boxId: String) : EditorUiEvent
     data class AssignWinnerToSlot(val slotId: String, val side: BoxSide) : EditorUiEvent
     data class OverrideWinnerClip(val slotId: String, val clip: ClipRef) : EditorUiEvent
     data class UpdateWinnerCrop(val slotId: String, val crop: CropTransform) : EditorUiEvent
     data class ResetWinnerCrop(val slotId: String) : EditorUiEvent
-    data class UpdateWinnerSlip(val slotId: String, val requestedSlipFrame: Long) : EditorUiEvent
     data class UpdateWinnerTrimSpeed(
         val slotId: String,
         val slipFrame: Long,
@@ -281,7 +276,21 @@ class EditorViewModel(
     val effects: Flow<EditorUiEffect> = _effects.receiveAsFlow()
 
     private val undoStack = ArrayDeque<ProjectState>()
-    private var debouncedSaveJob: Job? = null
+    private var loadProjectJob: Job? = null
+    private var audioAnalysisJob: Job? = null
+    private var beatImportJob: Job? = null
+    private var saveJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            settingsRepository.settings.collect { appSettings ->
+                _state.update { s ->
+                    if (s.hapticsEnabled == appSettings.hapticFeedbackEnabled) s
+                    else s.copy(hapticsEnabled = appSettings.hapticFeedbackEnabled)
+                }
+            }
+        }
+    }
 
     fun computeSplitGeometry(): BoxSplitGeometry {
         val current = _state.value
@@ -337,14 +346,13 @@ class EditorViewModel(
             is EditorUiEvent.CreateBox -> createBox(event)
             is EditorUiEvent.ReplaceBoxClip -> replaceBoxClip(event.boxId, event.side, event.clip)
             is EditorUiEvent.UpdateBoxClipTrimSpeed -> updateBoxClipTrimSpeed(event)
-            is EditorUiEvent.UpdateBoxCropY -> updateBoxCropY(event)
             is EditorUiEvent.UpdateBoxCrop -> updateBoxCrop(event)
+            is EditorUiEvent.ResetBoxCrop -> resetBoxCrop(event.boxId)
             is EditorUiEvent.AssignBoxToSlot -> assignBoxToSlot(event.slotId, event.boxId)
             is EditorUiEvent.AssignWinnerToSlot -> assignWinner(event.slotId, event.side)
             is EditorUiEvent.OverrideWinnerClip -> overrideWinnerClip(event.slotId, event.clip)
             is EditorUiEvent.UpdateWinnerCrop -> updateWinnerCrop(event.slotId, event.crop)
             is EditorUiEvent.ResetWinnerCrop -> updateWinnerCrop(event.slotId, CropTransform(1f, 0f, 0f))
-            is EditorUiEvent.UpdateWinnerSlip -> updateWinnerSlip(event.slotId, event.requestedSlipFrame)
             is EditorUiEvent.UpdateWinnerTrimSpeed -> updateWinnerTrimSpeed(event)
             EditorUiEvent.RequestExport -> requestExport()
         }
@@ -397,16 +405,19 @@ class EditorViewModel(
         if (current.project?.id == projectId && !current.isLoading && current.errorMessage == null) {
             return
         }
-        debouncedSaveJob?.cancel()
+        loadProjectJob?.cancel()
+        audioAnalysisJob?.cancel()
+        beatImportJob?.cancel()
+        saveJob?.cancel()
         undoStack.clear()
-        viewModelScope.launch {
+        loadProjectJob = viewModelScope.launch {
             _state.update {
                 EditorUiState(
                     isLoading = true,
                     hapticsEnabled = settingsRepository.settings.value.hapticFeedbackEnabled,
                 )
             }
-            val loaded = projectRepository.getProject(projectId)
+            val loaded = runCatching { projectRepository.getProject(projectId) }.getOrNull()
             if (loaded == null) {
                 _state.update { it.copy(isLoading = false, errorMessage = "Projeto não encontrado.") }
                 return@launch
@@ -577,9 +588,10 @@ class EditorViewModel(
     }
 
     private fun analyzeAudioFloats(event: EditorUiEvent.AnalyzeAudioPcm) {
-        val currentProject = _state.value.project ?: return
+        val targetProjectId = _state.value.project?.id ?: return
         val fps = _state.value.fpsInt
-        viewModelScope.launch {
+        audioAnalysisJob?.cancel()
+        audioAnalysisJob = viewModelScope.launch {
             runCatching {
                 withContext(defaultDispatcher) {
                     val beats = coreBridge.detectBeatsPcm(event.monoSamples, event.sampleRate)
@@ -588,15 +600,17 @@ class EditorViewModel(
                     Triple(beats, peaks, totalFrames)
                 }
             }.onSuccess { (beats, peaks, totalFrames) ->
+                val latestProject = _state.value.project
+                if (latestProject == null || latestProject.id != targetProjectId) return@onSuccess
                 applyAudioAnalysis(
-                    currentProject = currentProject,
+                    currentProject = latestProject,
                     audioUri = event.audioUri,
                     displayName = event.displayName,
                     isAacCompatible = event.isAacCompatible,
                     beats = beats,
                     peaks = peaks,
                     totalFrames = totalFrames,
-                    fps = fps,
+                    fps = _state.value.fpsInt,
                 )
             }.onFailure { err ->
                 emitEffect(EditorUiEffect.ShowMessage("Erro na análise de áudio: ${err.message}"))
@@ -605,9 +619,10 @@ class EditorViewModel(
     }
 
     private fun analyzeAudioBytes(event: EditorUiEvent.AnalyzeAudioPcmBytes) {
-        val currentProject = _state.value.project ?: return
+        val targetProjectId = _state.value.project?.id ?: return
         val fps = _state.value.fpsInt
-        viewModelScope.launch {
+        audioAnalysisJob?.cancel()
+        audioAnalysisJob = viewModelScope.launch {
             runCatching {
                 withContext(defaultDispatcher) {
                     val beats = coreBridge.detectBeatsPcmI16Bytes(event.pcmI16Le, event.sampleRate)
@@ -616,15 +631,17 @@ class EditorViewModel(
                     Triple(beats, peaks, totalFrames)
                 }
             }.onSuccess { (beats, peaks, totalFrames) ->
+                val latestProject = _state.value.project
+                if (latestProject == null || latestProject.id != targetProjectId) return@onSuccess
                 applyAudioAnalysis(
-                    currentProject = currentProject,
+                    currentProject = latestProject,
                     audioUri = event.audioUri,
                     displayName = event.displayName,
                     isAacCompatible = event.isAacCompatible,
                     beats = beats,
                     peaks = peaks,
                     totalFrames = totalFrames,
-                    fps = fps,
+                    fps = _state.value.fpsInt,
                 )
             }.onFailure { err ->
                 emitEffect(EditorUiEffect.ShowMessage("Erro na análise de áudio: ${err.message}"))
@@ -715,9 +732,10 @@ class EditorViewModel(
 
     private fun importBeatFile(fileName: String, bytes: ByteArray) {
         if (!requireAudioPresent()) return
-        val project = _state.value.project ?: return
+        val targetProjectId = _state.value.project?.id ?: return
         val fps = _state.value.fpsInt
-        viewModelScope.launch {
+        beatImportJob?.cancel()
+        beatImportJob = viewModelScope.launch {
             runCatching {
                 withContext(defaultDispatcher) {
                     val isZipMagic = bytes.size >= 4 &&
@@ -730,10 +748,12 @@ class EditorViewModel(
                     }
                 }
             }.onSuccess { sheet ->
+                val latestProject = _state.value.project
+                if (latestProject == null || latestProject.id != targetProjectId) return@onSuccess
                 val maxFrame = (sheet.snappedFrames.maxOrNull() ?: 0L) + fps.toLong()
                 val totalFrames = maxOf(_state.value.totalFrames, maxFrame)
                 val updatedProject = rebuildProjectSlots(
-                    project = project.copy(beatMarkerFrames = sheet.snappedFrames),
+                    project = latestProject.copy(beatMarkerFrames = sheet.snappedFrames),
                     beatFrames = sheet.snappedFrames,
                     totalFrames = totalFrames,
                 )
@@ -935,23 +955,6 @@ class EditorViewModel(
         emitEffect(EditorUiEffect.ShowMessage("Momento e velocidade (%.2fx) aplicados.".format(safeSpeed)))
     }
 
-    private fun updateBoxCropY(event: EditorUiEvent.UpdateBoxCropY) {
-        val project = _state.value.project ?: return
-        val safeCropY = clampCropY(event.cropY)
-        val updatedBoxes = project.boxes.map { box ->
-            if (box.id == event.boxId) {
-                if (event.side == BoxSide.A) {
-                    box.copy(clipACropY = safeCropY)
-                } else {
-                    box.copy(clipBCropY = safeCropY)
-                }
-            } else {
-                box
-            }
-        }
-        persistAndPublish(project.copy(boxes = updatedBoxes), debounce = true, recordUndo = false) { it }
-    }
-
     private fun updateBoxCrop(event: EditorUiEvent.UpdateBoxCrop) {
         val project = _state.value.project ?: return
         val safeCropX = clampCropY(event.cropX)
@@ -963,6 +966,23 @@ class EditorViewModel(
                 } else {
                     box.copy(clipBCropX = safeCropX, clipBCropY = safeCropY)
                 }
+            } else {
+                box
+            }
+        }
+        persistAndPublish(project.copy(boxes = updatedBoxes), debounce = false, recordUndo = true) { it }
+    }
+
+    private fun resetBoxCrop(boxId: String) {
+        val project = _state.value.project ?: return
+        val updatedBoxes = project.boxes.map { box ->
+            if (box.id == boxId) {
+                box.copy(
+                    clipACropX = 0f,
+                    clipACropY = 0f,
+                    clipBCropX = 0f,
+                    clipBCropY = 0f,
+                )
             } else {
                 box
             }
@@ -1068,26 +1088,6 @@ class EditorViewModel(
             }
         }
         persistAndPublish(project.copy(slots = updatedSlots), debounce = false, recordUndo = true) { it }
-    }
-
-    private fun updateWinnerSlip(slotId: String, requestedSlipFrame: Long) {
-        val project = _state.value.project ?: return
-        val fps = _state.value.fpsInt
-        val updatedSlots = project.slots.map { slot ->
-            if (slot.id == slotId && slot.kind is SlotKind.Winner) {
-                val winner = slot.kind as SlotKind.Winner
-                val clip = resolveEffectiveClip(project, winner)
-                val safeSlip = if (clip != null) {
-                    clampSlip(requestedSlipFrame, clip.durationUs, slot.endFrame - slot.startFrame, fps, winner.speed)
-                } else {
-                    0L
-                }
-                slot.copy(kind = winner.copy(slipFrame = safeSlip))
-            } else {
-                slot
-            }
-        }
-        persistAndPublish(project.copy(slots = updatedSlots), debounce = true) { it }
     }
 
     private fun updateWinnerTrimSpeed(event: EditorUiEvent.UpdateWinnerTrimSpeed) {
@@ -1275,16 +1275,12 @@ class EditorViewModel(
                 )
             )
         }
-        debouncedSaveJob?.cancel()
-        if (debounce) {
-            debouncedSaveJob = viewModelScope.launch {
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            if (debounce) {
                 delay(300L)
-                runCatching { projectRepository.saveProject(updatedProject) }
             }
-        } else {
-            viewModelScope.launch {
-                runCatching { projectRepository.saveProject(updatedProject) }
-            }
+            runCatching { projectRepository.saveProject(updatedProject) }
         }
     }
 

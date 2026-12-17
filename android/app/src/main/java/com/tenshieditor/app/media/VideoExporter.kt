@@ -163,11 +163,22 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                 val iFrameIntervalSec = (plan.keyframeIntervalFrames.toFloat() / plan.fps.toFloat())
                     .coerceAtLeast(0.25f)
 
+                val targetBitrateBps = computeTargetBitrateBps(
+                    width = plan.width.toInt(),
+                    height = plan.height.toInt(),
+                    fps = plan.fps.toInt(),
+                    isSmoothEditing = plan.keyframeIntervalFrames <= plan.fps,
+                    compatMode = hardwareCompatMode,
+                )
+
                 val encoderFactory = DefaultEncoderFactory.Builder(context.applicationContext)
-                    .setEnableFallback(hardwareCompatMode)
+                    // Always allow encoder fallback so non-mod-16 ratios like 4:5 (1080x1350)
+                    // never fail hard on strict hardware encoders.
+                    .setEnableFallback(true)
                     .setRequestedVideoEncoderSettings(
                         VideoEncoderSettings.Builder()
                             .setiFrameIntervalSeconds(iFrameIntervalSec)
+                            .setBitrate(targetBitrateBps)
                             .build()
                     )
                     .build()
@@ -371,13 +382,8 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
         removeAudio: Boolean,
         effects: List<Effect>,
     ): List<EditedMediaItem> {
-        val safeTargetUs = targetDurationUs.coerceAtLeast(16_667L)
         val safeSpeed = speed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1.0f
         val hasSpeedChange = abs(safeSpeed - 1.0f) > 0.005f
-        val requiredSourceUs = (safeTargetUs.toDouble() * safeSpeed.toDouble())
-            .roundToLong()
-            .coerceAtLeast(16_667L)
-        val safeClipDurUs = clipDurationUs.takeIf { it > 0L } ?: (startUs + requiredSourceUs)
         val effectiveEffects = if (hasSpeedChange) {
             effects + SpeedChangeEffect(safeSpeed)
         } else {
@@ -385,42 +391,27 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
         }
         val muteClipAudio = removeAudio || hasSpeedChange
 
-        val items = mutableListOf<EditedMediaItem>()
-        var remainingOutputUs = safeTargetUs
-        var cursorStartUs = startUs.coerceIn(0L, (safeClipDurUs - 1L).coerceAtLeast(0L))
-
-        while (remainingOutputUs > 0L) {
-            if (items.isNotEmpty() && remainingOutputUs < 16_667L) break
-            val minSourceSpanUs = (16_667.0 * safeSpeed.toDouble()).roundToLong().coerceAtLeast(4_000L)
-            if ((safeClipDurUs - cursorStartUs) < minSourceSpanUs && safeClipDurUs >= minSourceSpanUs) {
-                cursorStartUs = 0L
-            }
-            val neededSourceUs = (remainingOutputUs.toDouble() * safeSpeed.toDouble())
-                .roundToLong()
-                .coerceAtLeast(minSourceSpanUs)
-            val availableSourceUs = (safeClipDurUs - cursorStartUs).coerceAtLeast(minSourceSpanUs)
-            val segmentSourceUs = minOf(neededSourceUs, availableSourceUs)
-            val segmentOutputUs = (segmentSourceUs.toDouble() / safeSpeed.toDouble())
-                .roundToLong()
-                .coerceAtLeast(1L)
-
+        val segments = computeExactClipSegments(
+            startUs = startUs,
+            targetDurationUs = targetDurationUs,
+            clipDurationUs = clipDurationUs,
+            speed = safeSpeed,
+        )
+        return segments.map { seg ->
             val mediaItem = MediaItem.Builder()
                 .setUri(Uri.parse(uri))
                 .setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionUs(cursorStartUs)
-                        .setEndPositionUs(cursorStartUs + segmentSourceUs)
+                        .setStartPositionUs(seg.startUs)
+                        .setEndPositionUs(seg.endUs)
                         .build()
                 )
                 .build()
-            items += EditedMediaItem.Builder(mediaItem)
+            EditedMediaItem.Builder(mediaItem)
                 .setRemoveAudio(muteClipAudio)
                 .setEffects(Effects(emptyList(), effectiveEffects))
                 .build()
-            remainingOutputUs = (remainingOutputUs - segmentOutputUs).coerceAtLeast(0L)
-            cursorStartUs = 0L
         }
-        return items
     }
 
     private fun buildSplitCompositorSettings(
@@ -479,6 +470,119 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
         activeOutputFile = null
         if (file != null && file.exists()) {
             file.delete()
+        }
+    }
+
+    internal data class ClipSegment(
+        val startUs: Long,
+        val endUs: Long,
+        val outputDurationUs: Long,
+    )
+
+    companion object {
+        private const val MAX_LOOP_SEGMENTS = 2_000
+
+        /**
+         * Pure microsecond segment planner guaranteeing:
+         * 1. `segments.sumOf { it.outputDurationUs } == targetDurationUs.coerceAtLeast(16_667L)`
+         *    (eliminating cumulative `<16.6ms` per-slot drift on looped/sped-up edits).
+         * 2. Strict `0 <= startUs < endUs <= safeClipDurUs` for every emitted segment.
+         */
+        internal fun computeExactClipSegments(
+            startUs: Long,
+            targetDurationUs: Long,
+            clipDurationUs: Long,
+            speed: Float,
+        ): List<ClipSegment> {
+            val safeTargetUs = targetDurationUs.coerceAtLeast(16_667L)
+            val safeSpeed = speed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1.0f
+            val requiredTotalSourceUs = (safeTargetUs.toDouble() * safeSpeed.toDouble())
+                .roundToLong()
+                .coerceAtLeast(1_000L)
+            val safeClipDurUs = clipDurationUs.takeIf { it > 0L } ?: (startUs.coerceAtLeast(0L) + requiredTotalSourceUs)
+
+            val segments = mutableListOf<ClipSegment>()
+            var remainingOutputUs = safeTargetUs
+            var cursorStartUs = startUs.coerceIn(0L, (safeClipDurUs - 1L).coerceAtLeast(0L))
+            var iterations = 0
+
+            while (remainingOutputUs > 0L && iterations < MAX_LOOP_SEGMENTS) {
+                iterations++
+                val neededSourceUs = (remainingOutputUs.toDouble() * safeSpeed.toDouble())
+                    .roundToLong()
+                    .coerceAtLeast(1L)
+
+                // If only a tiny remainder (< 1 frame @ 60fps) is left, absorb it into the previous
+                // segment when headroom exists so we never drop frames or emit 1ms micro-clips.
+                if (segments.isNotEmpty() && remainingOutputUs < 16_667L) {
+                    val last = segments.last()
+                    if (last.endUs + neededSourceUs <= safeClipDurUs) {
+                        segments[segments.lastIndex] = last.copy(
+                            endUs = last.endUs + neededSourceUs,
+                            outputDurationUs = last.outputDurationUs + remainingOutputUs,
+                        )
+                        remainingOutputUs = 0L
+                        break
+                    }
+                }
+
+                if (cursorStartUs >= safeClipDurUs) {
+                    cursorStartUs = 0L
+                }
+                val availableSourceUs = (safeClipDurUs - cursorStartUs).coerceAtLeast(1L)
+                // Avoid emitting a sub-frame stub right before wrapping if the full clip has room.
+                if (availableSourceUs < 8_000L && neededSourceUs > availableSourceUs && safeClipDurUs >= 16_667L) {
+                    cursorStartUs = 0L
+                    continue
+                }
+
+                val segmentSourceUs = minOf(neededSourceUs, availableSourceUs).coerceAtLeast(1L)
+                val endUs = (cursorStartUs + segmentSourceUs).coerceAtMost(safeClipDurUs)
+                val actualSourceUs = (endUs - cursorStartUs).coerceAtLeast(1L)
+
+                val segmentOutputUs = if (actualSourceUs >= neededSourceUs) {
+                    remainingOutputUs
+                } else {
+                    (actualSourceUs.toDouble() / safeSpeed.toDouble())
+                        .roundToLong()
+                        .coerceIn(1L, remainingOutputUs)
+                }
+
+                segments += ClipSegment(
+                    startUs = cursorStartUs,
+                    endUs = endUs,
+                    outputDurationUs = segmentOutputUs,
+                )
+                remainingOutputUs = (remainingOutputUs - segmentOutputUs).coerceAtLeast(0L)
+                cursorStartUs = 0L
+            }
+
+            if (segments.isEmpty()) {
+                val endUs = minOf(requiredTotalSourceUs, safeClipDurUs).coerceAtLeast(1L)
+                segments += ClipSegment(startUs = 0L, endUs = endUs, outputDurationUs = safeTargetUs)
+            }
+            return segments
+        }
+
+        internal fun computeTargetBitrateBps(
+            width: Int,
+            height: Int,
+            fps: Int,
+            isSmoothEditing: Boolean,
+            compatMode: Boolean,
+        ): Int {
+            val pixelsPerSec = width.coerceAtLeast(256).toLong() *
+                height.coerceAtLeast(256).toLong() *
+                fps.coerceIn(24, 60).toLong()
+            val bitsPerPixel = when {
+                compatMode -> 0.14
+                isSmoothEditing -> 0.22
+                else -> 0.16
+            }
+            return (pixelsPerSec * bitsPerPixel)
+                .roundToLong()
+                .coerceIn(2_500_000L, 24_000_000L)
+                .toInt()
         }
     }
 }

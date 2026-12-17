@@ -181,6 +181,8 @@ fn default_schema_version() -> u32 {
     3
 }
 
+pub const MAX_SUPPORTED_SCHEMA_VERSION: u32 = 5;
+
 fn default_beat_sensitivity() -> f32 {
     0.45
 }
@@ -523,6 +525,23 @@ pub fn validate_timeline(project: &ProjectState) -> Result<(), CoreError> {
                         detail: format!("box '{}' contains out-of-range speed", clip_box.id),
                     });
                 }
+                if !clip_box.clip_a_crop_x.is_finite()
+                    || clip_box.clip_a_crop_x < -0.5
+                    || clip_box.clip_a_crop_x > 0.5
+                    || !clip_box.clip_a_crop_y.is_finite()
+                    || clip_box.clip_a_crop_y < -0.5
+                    || clip_box.clip_a_crop_y > 0.5
+                    || !clip_box.clip_b_crop_x.is_finite()
+                    || clip_box.clip_b_crop_x < -0.5
+                    || clip_box.clip_b_crop_x > 0.5
+                    || !clip_box.clip_b_crop_y.is_finite()
+                    || clip_box.clip_b_crop_y < -0.5
+                    || clip_box.clip_b_crop_y > 0.5
+                {
+                    return Err(CoreError::TimelineInvariant {
+                        detail: format!("box '{}' contains invalid crop offset", clip_box.id),
+                    });
+                }
             }
             SlotKind::Winner {
                 inherited_from_box_id,
@@ -728,7 +747,16 @@ pub fn deserialize_project_json(json: &str) -> Result<ProjectState, CoreError> {
             detail: "project JSON exceeds maximum allowed size".to_string(),
         });
     }
-    Ok(serde_json::from_str(json)?)
+    let project: ProjectState = serde_json::from_str(json)?;
+    if project.schema_version == 0 || project.schema_version > MAX_SUPPORTED_SCHEMA_VERSION {
+        return Err(CoreError::InvalidInput {
+            detail: format!(
+                "unsupported project schema_version: {}",
+                project.schema_version
+            ),
+        });
+    }
+    Ok(project)
 }
 
 #[cfg(test)]
@@ -1049,5 +1077,21 @@ mod tests {
             }
             _ => panic!("expected Winner slot"),
         }
+    }
+
+    #[test]
+    fn validate_timeline_rejects_nan_box_crops_and_unsupported_schema_version() {
+        let mut proj = sample_project();
+        proj.boxes[0].clip_a_crop_x = f32::NAN;
+        assert!(matches!(
+            validate_timeline(&proj),
+            Err(CoreError::TimelineInvariant { .. })
+        ));
+
+        let future_json = r#"{"schema_version":999,"id":"p-future"}"#;
+        assert!(matches!(
+            deserialize_project_json(future_json),
+            Err(CoreError::InvalidInput { .. })
+        ));
     }
 }

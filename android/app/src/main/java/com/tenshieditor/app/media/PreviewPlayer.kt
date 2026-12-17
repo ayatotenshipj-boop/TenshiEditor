@@ -10,8 +10,10 @@ import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
@@ -78,6 +80,7 @@ private data class TransformCacheKey(
 class PreviewPlayer(
     private val context: Context,
     private val onLifecyclePaused: () -> Unit = {},
+    private val onProxyFailed: (String) -> Unit = {},
 ) : DefaultLifecycleObserver {
 
     private var videoPlayerA: ExoPlayer? = null
@@ -90,9 +93,15 @@ class PreviewPlayer(
     private var layoutListenerB: View.OnLayoutChangeListener? = null
 
     private var proxyUris: Map<String, String> = emptyMap()
+    private val brokenProxyUris = HashSet<String>()
+    private var pendingProxyUpgrade: Boolean = false
 
     private var currentVideoUriA: String? = null
+    private var originalVideoUriA: String? = null
+    private var renderedVideoUriA: String? = null
     private var currentVideoUriB: String? = null
+    private var originalVideoUriB: String? = null
+    private var renderedVideoUriB: String? = null
     private var currentAudioUri: String? = null
 
     private var videoSizeA: VideoSize = VideoSize.UNKNOWN
@@ -115,7 +124,8 @@ class PreviewPlayer(
     private var lastTransformKeyB: TransformCacheKey? = null
 
     private var lastScrubSeekMs: Long = 0L
-    private var lastPlaybackResyncMs: Long = 0L
+    private var lastPlaybackResyncMsA: Long = 0L
+    private var lastPlaybackResyncMsB: Long = 0L
     private var isScrubbingMode: Boolean = false
     private var lastSyncedSlotId: String? = null
     private var lastSyncedSlotKind: SlotKind? = null
@@ -147,14 +157,20 @@ class PreviewPlayer(
         }
         val upgraded = activeOriginals.any { oldMap[it] != map[it] }
         if (upgraded) {
-            syncToFrame(
-                project = proj,
-                slot = slot,
-                currentFrame = lastSyncFrame,
-                fps = lastSyncFps,
-                isPlaying = lastWasPlaying,
-                isScrubbing = isScrubbingMode,
-            )
+            if (lastWasPlaying) {
+                // Defer proxy hot-swap until playback pauses or cuts to avoid mid-playback stutter.
+                pendingProxyUpgrade = true
+            } else {
+                pendingProxyUpgrade = false
+                syncToFrame(
+                    project = proj,
+                    slot = slot,
+                    currentFrame = lastSyncFrame,
+                    fps = lastSyncFps,
+                    isPlaying = false,
+                    isScrubbing = isScrubbingMode,
+                )
+            }
         }
     }
 
@@ -238,6 +254,9 @@ class PreviewPlayer(
         val kindChanged = lastSyncedSlotKind != slot.kind
         val playStateChanged = lastWasPlaying != isPlaying
         val scrubJustEnded = isScrubbingMode && !isScrubbing
+        if (pendingProxyUpgrade && (!isPlaying || slotChanged)) {
+            pendingProxyUpgrade = false
+        }
         lastSyncedSlotId = slot.id
         lastSyncedSlotKind = slot.kind
         lastWasPlaying = isPlaying
@@ -296,24 +315,37 @@ class PreviewPlayer(
                     pB.setPlaybackSpeed(speedB)
                 }
 
-                val uriAChanged = prepareVideoPlayer(pA, playUriA, targetAMs, isSlotA = true)
-                val uriBChanged = prepareVideoPlayer(pB, playUriB, targetBMs, isSlotA = false)
+                val uriAChanged = prepareVideoPlayer(
+                    player = pA,
+                    uriString = playUriA,
+                    originalUri = box.clipA.uri,
+                    initialPositionMs = targetAMs,
+                    isSlotA = true,
+                )
+                val uriBChanged = prepareVideoPlayer(
+                    player = pB,
+                    uriString = playUriB,
+                    originalUri = box.clipB.uri,
+                    initialPositionMs = targetBMs,
+                    isSlotA = false,
+                )
 
                 val allowScrubSeek = !isScrubbing || (nowMs - lastScrubSeekMs >= 32L)
                 val forceCutSeek = slotChanged || kindChanged || playStateChanged || scrubJustEnded
 
-                var didSeek = false
-                if (!uriAChanged && shouldSeekPlayer(pA, targetAMs, isPlaying, isScrubbing, allowScrubSeek, forceCutSeek, nowMs)) {
+                var didScrubSeek = false
+                if (!uriAChanged && shouldSeekPlayer(pA, targetAMs, isPlaying, isScrubbing, allowScrubSeek, forceCutSeek, nowMs, lastPlaybackResyncMsA)) {
                     pA.seekTo(targetAMs)
-                    didSeek = true
+                    didScrubSeek = true
+                    if (isPlaying && !forceCutSeek) lastPlaybackResyncMsA = nowMs
                 }
-                if (!uriBChanged && shouldSeekPlayer(pB, targetBMs, isPlaying, isScrubbing, allowScrubSeek, forceCutSeek, nowMs)) {
+                if (!uriBChanged && shouldSeekPlayer(pB, targetBMs, isPlaying, isScrubbing, allowScrubSeek, forceCutSeek, nowMs, lastPlaybackResyncMsB)) {
                     pB.seekTo(targetBMs)
-                    didSeek = true
+                    didScrubSeek = true
+                    if (isPlaying && !forceCutSeek) lastPlaybackResyncMsB = nowMs
                 }
-                if (didSeek) {
-                    if (isScrubbing) lastScrubSeekMs = nowMs
-                    if (isPlaying && !forceCutSeek) lastPlaybackResyncMs = nowMs
+                if (didScrubSeek && isScrubbing) {
+                    lastScrubSeekMs = nowMs
                 }
 
                 val shouldPlay = isPlaying && !isScrubbing
@@ -373,10 +405,10 @@ class PreviewPlayer(
                         currentSpeedB = speed
                         pB.setPlaybackSpeed(speed)
                     }
-                    if (shouldSeekPlayer(pB, targetMs, isPlaying, isScrubbing, allowScrubSeek, forceCutSeek, nowMs)) {
+                    if (shouldSeekPlayer(pB, targetMs, isPlaying, isScrubbing, allowScrubSeek, forceCutSeek, nowMs, lastPlaybackResyncMsB)) {
                         pB.seekTo(targetMs)
                         if (isScrubbing) lastScrubSeekMs = nowMs
-                        if (isPlaying && !forceCutSeek) lastPlaybackResyncMs = nowMs
+                        if (isPlaying && !forceCutSeek) lastPlaybackResyncMsB = nowMs
                     }
                     if (pB.playWhenReady != shouldPlay) pB.playWhenReady = shouldPlay
 
@@ -395,11 +427,17 @@ class PreviewPlayer(
                         currentSpeedA = speed
                         pA.setPlaybackSpeed(speed)
                     }
-                    val uriAChanged = prepareVideoPlayer(pA, playUri, targetMs, isSlotA = true)
-                    if (!uriAChanged && shouldSeekPlayer(pA, targetMs, isPlaying, isScrubbing, allowScrubSeek, forceCutSeek, nowMs)) {
+                    val uriAChanged = prepareVideoPlayer(
+                        player = pA,
+                        uriString = playUri,
+                        originalUri = clip.uri,
+                        initialPositionMs = targetMs,
+                        isSlotA = true,
+                    )
+                    if (!uriAChanged && shouldSeekPlayer(pA, targetMs, isPlaying, isScrubbing, allowScrubSeek, forceCutSeek, nowMs, lastPlaybackResyncMsA)) {
                         pA.seekTo(targetMs)
                         if (isScrubbing) lastScrubSeekMs = nowMs
-                        if (isPlaying && !forceCutSeek) lastPlaybackResyncMs = nowMs
+                        if (isPlaying && !forceCutSeek) lastPlaybackResyncMsA = nowMs
                     }
                     if (pA.playWhenReady != shouldPlay) pA.playWhenReady = shouldPlay
 
@@ -515,6 +553,11 @@ class PreviewPlayer(
                 isPlaying = false,
                 isScrubbing = false,
             )
+            val audioUri = proj.audioUri
+            if (!audioUri.isNullOrBlank()) {
+                val posMs = (lastSyncFrame * 1_000L) / lastSyncFps.coerceAtLeast(1)
+                prepareAudio(audioUri, posMs)
+            }
         }
     }
 
@@ -546,6 +589,8 @@ class PreviewPlayer(
         }
         videoPlayerA = null
         currentVideoUriA = null
+        originalVideoUriA = null
+        renderedVideoUriA = null
         videoSizeA = VideoSize.UNKNOWN
         currentSpeedA = 1f
         lastTransformKeyA = null
@@ -556,6 +601,8 @@ class PreviewPlayer(
         }
         videoPlayerB = null
         currentVideoUriB = null
+        originalVideoUriB = null
+        renderedVideoUriB = null
         videoSizeB = VideoSize.UNKNOWN
         currentSpeedB = 1f
         lastTransformKeyB = null
@@ -576,6 +623,8 @@ class PreviewPlayer(
             it.clearMediaItems()
         }
         currentVideoUriA = null
+        originalVideoUriA = null
+        renderedVideoUriA = null
         videoSizeA = VideoSize.UNKNOWN
         lastTransformKeyA = null
         _renderState.update { it.copy(isSlotAReady = false) }
@@ -587,13 +636,17 @@ class PreviewPlayer(
             it.clearMediaItems()
         }
         currentVideoUriB = null
+        originalVideoUriB = null
+        renderedVideoUriB = null
         videoSizeB = VideoSize.UNKNOWN
         lastTransformKeyB = null
         _renderState.update { it.copy(isSlotBReady = false) }
     }
 
-    private fun resolvePlaybackUri(originalUri: String): String =
-        proxyUris[originalUri] ?: originalUri
+    private fun resolvePlaybackUri(originalUri: String): String {
+        val candidate = proxyUris[originalUri] ?: return originalUri
+        return if (brokenProxyUris.contains(candidate)) originalUri else candidate
+    }
 
     private fun chooseSeekParameters(
         isScrubbing: Boolean,
@@ -623,18 +676,31 @@ class PreviewPlayer(
     private fun prepareVideoPlayer(
         player: ExoPlayer,
         uriString: String,
+        originalUri: String,
         initialPositionMs: Long,
         isSlotA: Boolean,
     ): Boolean {
         val currentUri = if (isSlotA) currentVideoUriA else currentVideoUriB
+        val prevOriginal = if (isSlotA) originalVideoUriA else originalVideoUriB
         if (currentUri == uriString && player.playbackState != Player.STATE_IDLE) {
             return false
         }
+        val switchingClip = prevOriginal != null && prevOriginal != originalUri
         if (isSlotA) {
             currentVideoUriA = uriString
+            originalVideoUriA = originalUri
+            if (switchingClip) {
+                renderedVideoUriA = null
+                _renderState.update { it.copy(isSlotAReady = false) }
+            }
             lastTransformKeyA = null
         } else {
             currentVideoUriB = uriString
+            originalVideoUriB = originalUri
+            if (switchingClip) {
+                renderedVideoUriB = null
+                _renderState.update { it.copy(isSlotBReady = false) }
+            }
             lastTransformKeyB = null
         }
         player.setMediaItem(MediaItem.fromUri(Uri.parse(uriString)), initialPositionMs.coerceAtLeast(0L))
@@ -650,13 +716,14 @@ class PreviewPlayer(
         allowScrubSeek: Boolean,
         forceCutSeek: Boolean,
         nowMs: Long,
+        lastResyncMs: Long,
     ): Boolean {
         val driftMs = abs(player.currentPosition - targetMs)
         return when {
             isScrubbing -> allowScrubSeek && driftMs > 18L
             !isPlaying -> forceCutSeek && driftMs > 10L || driftMs > 14L
             forceCutSeek -> driftMs > 28L
-            else -> driftMs > 240L && (nowMs - lastPlaybackResyncMs >= 400L)
+            else -> driftMs > 240L && (nowMs - lastResyncMs >= 400L)
         }
     }
 
@@ -697,8 +764,24 @@ class PreviewPlayer(
                     }
 
                     override fun onRenderedFirstFrame() {
-                        _renderState.update { it.copy(isSlotAReady = true) }
+                        renderedVideoUriA = currentVideoUriA
+                        if (renderedVideoUriA != null) {
+                            _renderState.update { it.copy(isSlotAReady = true) }
+                        }
                         applyTransformA()
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        val failedUri = currentVideoUriA
+                        val fallbackOriginal = originalVideoUriA
+                        if (failedUri != null && fallbackOriginal != null && failedUri != fallbackOriginal) {
+                            brokenProxyUris.add(failedUri)
+                            onProxyFailed(failedUri)
+                            val resumePos = currentPosition.coerceAtLeast(0L)
+                            currentVideoUriA = fallbackOriginal
+                            setMediaItem(MediaItem.fromUri(Uri.parse(fallbackOriginal)), resumePos)
+                            prepare()
+                        }
                     }
                 }
             )
@@ -720,8 +803,24 @@ class PreviewPlayer(
                     }
 
                     override fun onRenderedFirstFrame() {
-                        _renderState.update { it.copy(isSlotBReady = true) }
+                        renderedVideoUriB = currentVideoUriB
+                        if (renderedVideoUriB != null) {
+                            _renderState.update { it.copy(isSlotBReady = true) }
+                        }
                         applyTransformB()
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        val failedUri = currentVideoUriB
+                        val fallbackOriginal = originalVideoUriB
+                        if (failedUri != null && fallbackOriginal != null && failedUri != fallbackOriginal) {
+                            brokenProxyUris.add(failedUri)
+                            onProxyFailed(failedUri)
+                            val resumePos = currentPosition.coerceAtLeast(0L)
+                            currentVideoUriB = fallbackOriginal
+                            setMediaItem(MediaItem.fromUri(Uri.parse(fallbackOriginal)), resumePos)
+                            prepare()
+                        }
                     }
                 }
             )
@@ -735,14 +834,28 @@ class PreviewPlayer(
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(1_500, 6_000, 100, 200)
             .build()
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
         return ExoPlayer.Builder(context.applicationContext)
             .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
                 repeatMode = Player.REPEAT_MODE_OFF
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
                     .build()
+                addListener(
+                    object : Player.Listener {
+                        override fun onPlayerError(error: PlaybackException) {
+                            playWhenReady = false
+                            onLifecyclePaused()
+                        }
+                    }
+                )
                 audioPlayer = this
             }
     }

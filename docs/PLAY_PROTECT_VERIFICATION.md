@@ -11,8 +11,8 @@
    - A checagem de atualização continua validando via HTTPS + Rust se há nova versão no GitHub Releases, mas abre a página oficial da Release no navegador com segurança, sem permissão de auto-instalação.
 2. **Assinatura moderna obrigatória (APK Signature Scheme v2 + v3 + v4):**
    - `signingConfigs.release` assina com v2, v3 e v4 usando sempre a mesma chave fixa (`tenshi-release.jks`), construindo reputação contínua para o par *(applicationId + certificado)*.
-3. **Permissões mínimas & `targetSdk = 35` / `compileSdk = 36`:**
-   - Zero SDKs de anúncios, zero trackers, zero carregamento dinâmico de código, `android:usesCleartextTraffic="false"` e `android:allowBackup="false"`.
+3. **Permissões mínimas, zero `FileProvider` ocioso & `targetSdk = 35` / `compileSdk = 36`:**
+   - Zero SDKs de anúncios, zero trackers, zero carregamento dinâmico de código, zero `FileProvider` ou código de auto-instalação de APK, `android:usesCleartextTraffic="false"` e `android:allowBackup="false"`.
 
 ---
 
@@ -35,7 +35,7 @@ Se preferir continuar distribuindo o APK diretamente pelo GitHub Releases sem li
 2. Registre o pacote `com.tenshieditor.app` e vincule a impressão digital **SHA-256 pública** do seu keystore `tenshi-release.jks`.
 3. Para visualizar apenas a impressão digital pública (sem expor nenhuma senha no terminal):
    ```powershell
-   keytool -list -keystore C:\Users\Andrey\Documents\TenshiKeys\tenshi-release.jks -alias tenshi
+   keytool -list -keystore <caminho-do-seu-keystore>\tenshi-release.jks -alias tenshi
    ```
    Copie o campo `SHA256: XX:XX:...` e cole no console do Google.
 

@@ -87,32 +87,49 @@ interface CoreBridge {
 class UniFfiCoreBridge : CoreBridge {
     override fun version(): String = coreVersion()
 
-    override fun snapUsToFrame(timestampUs: Long, fps: Int): Long =
-        ffiSnapUsToFrame(timestampUs, fps.toUInt())
+    override fun snapUsToFrame(timestampUs: Long, fps: Int): Long {
+        require(fps > 0) { "fps must be positive: $fps" }
+        return ffiSnapUsToFrame(timestampUs, fps.toUInt())
+    }
 
-    override fun parseBeatXml(xmlBytes: ByteArray, fps: Int): ParsedBeatSheet =
-        ffiParseBeatXml(xmlBytes, fps.toUInt())
+    override fun parseBeatXml(xmlBytes: ByteArray, fps: Int): ParsedBeatSheet {
+        require(fps > 0) { "fps must be positive: $fps" }
+        return ffiParseBeatXml(xmlBytes, fps.toUInt())
+    }
 
-    override fun parseAmprojBytes(zipBytes: ByteArray, fps: Int): ParsedBeatSheet =
-        ffiParseAmprojBytes(zipBytes, fps.toUInt())
+    override fun parseAmprojBytes(zipBytes: ByteArray, fps: Int): ParsedBeatSheet {
+        require(fps > 0) { "fps must be positive: $fps" }
+        return ffiParseAmprojBytes(zipBytes, fps.toUInt())
+    }
 
-    override fun detectBeatsPcm(monoSamples: List<Float>, sampleRate: Int): BeatAnalysisResult =
-        ffiDetectBeatsPcm(monoSamples, sampleRate.toUInt())
+    override fun detectBeatsPcm(monoSamples: List<Float>, sampleRate: Int): BeatAnalysisResult {
+        require(sampleRate > 0) { "sampleRate must be positive: $sampleRate" }
+        return ffiDetectBeatsPcm(monoSamples, sampleRate.toUInt())
+    }
 
-    override fun detectBeatsPcmI16Bytes(pcmI16Le: ByteArray, sampleRate: Int): BeatAnalysisResult =
-        ffiDetectBeatsPcmI16Bytes(pcmI16Le, sampleRate.toUInt())
+    override fun detectBeatsPcmI16Bytes(pcmI16Le: ByteArray, sampleRate: Int): BeatAnalysisResult {
+        require(sampleRate > 0) { "sampleRate must be positive: $sampleRate" }
+        return ffiDetectBeatsPcmI16Bytes(pcmI16Le, sampleRate.toUInt())
+    }
 
     override fun filterOnsetsBySensitivity(
         onsets: List<BeatOnset>,
         sensitivity: Float,
         fps: Int,
-    ): List<Long> = ffiFilterOnsetsBySensitivity(onsets, sensitivity, fps.toUInt())
+    ): List<Long> {
+        require(fps > 0) { "fps must be positive: $fps" }
+        return ffiFilterOnsetsBySensitivity(onsets, sensitivity, fps.toUInt())
+    }
 
-    override fun computeWaveformPeaks(monoSamples: List<Float>, bucketCount: Int): List<Float> =
-        ffiComputeWaveformPeaks(monoSamples, bucketCount.toUInt())
+    override fun computeWaveformPeaks(monoSamples: List<Float>, bucketCount: Int): List<Float> {
+        require(bucketCount >= 0) { "bucketCount must be non-negative: $bucketCount" }
+        return ffiComputeWaveformPeaks(monoSamples, bucketCount.coerceAtMost(4_096).toUInt())
+    }
 
-    override fun computeWaveformPeaksI16Bytes(pcmI16Le: ByteArray, bucketCount: Int): List<Float> =
-        ffiComputeWaveformPeaksI16Bytes(pcmI16Le, bucketCount.toUInt())
+    override fun computeWaveformPeaksI16Bytes(pcmI16Le: ByteArray, bucketCount: Int): List<Float> {
+        require(bucketCount >= 0) { "bucketCount must be non-negative: $bucketCount" }
+        return ffiComputeWaveformPeaksI16Bytes(pcmI16Le, bucketCount.coerceAtMost(4_096).toUInt())
+    }
 
     override fun inspectMp4File(path: String): Mp4Metadata =
         ffiInspectMp4File(path)
@@ -120,7 +137,10 @@ class UniFfiCoreBridge : CoreBridge {
     override fun computeBoxSplitRects(
         canvasW: Int,
         canvasH: Int,
-    ): BoxSplitGeometry = ffiComputeBoxSplitRects(canvasW.toUInt(), canvasH.toUInt())
+    ): BoxSplitGeometry {
+        require(canvasW > 0 && canvasH > 0) { "canvas dimensions must be positive: ${canvasW}x$canvasH" }
+        return ffiComputeBoxSplitRects(canvasW.toUInt(), canvasH.toUInt())
+    }
 
     override fun clampClipSpeed(speed: Float): Float = ffiClampClipSpeed(speed)
 
@@ -137,7 +157,10 @@ class UniFfiCoreBridge : CoreBridge {
         clipDurationUs: Long,
         slotFrames: Long,
         fps: Int,
-    ): Long = ffiClampSlipFrame(requestedSlip, clipDurationUs, slotFrames, fps.toUInt())
+    ): Long {
+        require(fps > 0) { "fps must be positive: $fps" }
+        return ffiClampSlipFrame(requestedSlip, clipDurationUs, slotFrames, fps.toUInt())
+    }
 
     override fun clampSlipFrameWithSpeed(
         requestedSlip: Long,
@@ -145,7 +168,10 @@ class UniFfiCoreBridge : CoreBridge {
         slotFrames: Long,
         fps: Int,
         speed: Float,
-    ): Long = ffiClampSlipFrameWithSpeed(requestedSlip, clipDurationUs, slotFrames, fps.toUInt(), speed)
+    ): Long {
+        require(fps > 0) { "fps must be positive: $fps" }
+        return ffiClampSlipFrameWithSpeed(requestedSlip, clipDurationUs, slotFrames, fps.toUInt(), speed)
+    }
 
     override fun buildContiguousSlotsFromBeats(
         beatFrames: List<Long>,

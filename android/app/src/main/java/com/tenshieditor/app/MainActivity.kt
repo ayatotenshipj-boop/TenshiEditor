@@ -56,13 +56,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import com.tenshieditor.app.core.AndroidHardwareCodecDetector
 import com.tenshieditor.app.core.CacheManager
 import com.tenshieditor.app.core.CoreBridge
-import com.tenshieditor.app.core.UniFfiCoreBridge
-import com.tenshieditor.app.core.detectDeviceTier
-import com.tenshieditor.app.data.FileProjectRepository
-import com.tenshieditor.app.data.SharedPrefsSettingsRepository
 import com.tenshieditor.app.media.AudioPcmDecoder
 import com.tenshieditor.app.media.ExportResolutionPreset
 import com.tenshieditor.app.media.ExportService
@@ -140,29 +135,17 @@ private data class ActiveTrimTarget(
 
 class MainActivity : ComponentActivity() {
 
-    private val coreBridge: CoreBridge by lazy { UniFfiCoreBridge() }
-    private val cacheManager by lazy { CacheManager(cacheDir) }
-    private val projectRepository by lazy {
-        FileProjectRepository(File(filesDir, "projects"), coreBridge)
-    }
-    private val settingsRepository by lazy { SharedPrefsSettingsRepository(applicationContext) }
-    private val previewProxyManager by lazy {
-        PreviewProxyManager(
-            context = applicationContext,
-            cacheManager = cacheManager,
-            cacheLimitBytesProvider = { settingsRepository.settings.value.cacheLimit.bytes },
-        )
-    }
-    private val codecDetector by lazy { AndroidHardwareCodecDetector() }
-    private val deviceTier by lazy { detectDeviceTier(applicationContext) }
-    private val updater by lazy {
-        GitHubUpdater(
-            coreBridge = coreBridge,
-            repoSlug = BuildConfig.GITHUB_REPO,
-            currentVersion = BuildConfig.VERSION_NAME,
-            updatesDir = cacheManager.updatesDir,
-        )
-    }
+    private val appContainer: AppContainer
+        get() = (application as TenshiApp).container
+
+    private val coreBridge: CoreBridge get() = appContainer.coreBridge
+    private val cacheManager: CacheManager get() = appContainer.cacheManager
+    private val projectRepository get() = appContainer.projectRepository
+    private val settingsRepository get() = appContainer.settingsRepository
+    private val previewProxyManager: PreviewProxyManager get() = appContainer.previewProxyManager
+    private val codecDetector get() = appContainer.codecDetector
+    private val deviceTier get() = appContainer.deviceTier
+    private val updater: GitHubUpdater get() = appContainer.updater
 
     private val viewModelFactory by lazy {
         object : ViewModelProvider.Factory {
@@ -268,11 +251,6 @@ class MainActivity : ComponentActivity() {
                 TenshiAppHost()
             }
         }
-    }
-
-    override fun onDestroy() {
-        previewProxyManager.release()
-        super.onDestroy()
     }
 
     @Composable

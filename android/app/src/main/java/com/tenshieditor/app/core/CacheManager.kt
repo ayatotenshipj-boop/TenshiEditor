@@ -39,14 +39,22 @@ class CacheManager(private val cacheRoot: File) {
         return usageBreakdown()
     }
 
-    fun enforceLimit(limitBytes: Long): CacheUsageBreakdown {
+    fun cleanupOrphanedExportTemps() {
+        clearDirectoryContents(exportTempDir)
+    }
+
+    fun enforceLimit(
+        limitBytes: Long,
+        protectedPaths: Set<String> = emptySet(),
+    ): CacheUsageBreakdown {
         if (limitBytes <= 0L) return usageBreakdown()
         val breakdown = usageBreakdown()
         if (breakdown.totalBytes <= limitBytes) return breakdown
 
-        // Evict oldest files across disposable caches until under limit.
+        // Evict oldest unprotected files across disposable caches until under limit.
         val allFiles = listOf(exportTempDir, proxiesDir, waveformsDir)
             .flatMap { dir -> dir.walkTopDown().filter { it.isFile }.toList() }
+            .filterNot { file -> protectedPaths.contains(file.absolutePath) }
             .sortedBy { it.lastModified() }
 
         var remaining = breakdown.totalBytes

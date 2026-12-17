@@ -297,4 +297,45 @@ class EditorViewModelTest {
         assertEquals(0.0f, undone.clipBCropX, 1e-5f)
         assertEquals(0.0f, undone.clipBCropY, 1e-5f)
     }
+
+    @Test
+    fun reset_box_crop_is_atomic_single_undo_step_and_haptics_updates_reactively() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_reset"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings(hapticFeedbackEnabled = true))
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Reset", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.hapticsEnabled)
+
+        settingsRepo.update { it.copy(hapticFeedbackEnabled = false) }
+        advanceUntilIdle()
+        assertFalse(vm.state.value.hapticsEnabled)
+
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        advanceUntilIdle()
+        val boxId = vm.state.value.project!!.boxes.first().id
+        vm.onEvent(EditorUiEvent.UpdateBoxCrop(boxId, BoxSide.A, 0.25f, -0.25f))
+        vm.onEvent(EditorUiEvent.UpdateBoxCrop(boxId, BoxSide.B, -0.3f, 0.2f))
+        advanceUntilIdle()
+
+        vm.onEvent(EditorUiEvent.ResetBoxCrop(boxId))
+        advanceUntilIdle()
+        val reset = vm.state.value.project!!.boxes.first()
+        assertEquals(0f, reset.clipACropX, 1e-5f)
+        assertEquals(0f, reset.clipBCropX, 1e-5f)
+
+        // One single Undo must restore BOTH sides A and B atomically.
+        vm.onEvent(EditorUiEvent.Undo)
+        advanceUntilIdle()
+        val restored = vm.state.value.project!!.boxes.first()
+        assertEquals(0.25f, restored.clipACropX, 1e-5f)
+        assertEquals(-0.3f, restored.clipBCropX, 1e-5f)
+    }
 }

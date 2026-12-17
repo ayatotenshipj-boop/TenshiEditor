@@ -1,27 +1,21 @@
 package com.tenshieditor.app.update
 
-import android.content.Context
-import android.content.Intent
-import androidx.core.content.FileProvider
 import com.tenshieditor.app.core.CoreBridge
 import com.tenshieditor.core.UpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
 interface HttpTransport {
     fun getText(url: String): String
-    fun downloadToFile(url: String, destination: File)
 }
 
 class SecureHttpsTransport : HttpTransport {
     companion object {
         private const val MAX_TEXT_BYTES = 2L * 1024L * 1024L
-        private const val MAX_APK_BYTES = 128L * 1024L * 1024L
         private const val MAX_REDIRECTS = 5
     }
 
@@ -33,7 +27,7 @@ class SecureHttpsTransport : HttpTransport {
                 throw IOException("HTTP $code ao consultar atualização")
             }
             conn.inputStream.use { input ->
-                val out = java.io.ByteArrayOutputStream()
+                val out = ByteArrayOutputStream()
                 val buffer = ByteArray(16 * 1024)
                 var total = 0L
                 while (true) {
@@ -46,34 +40,6 @@ class SecureHttpsTransport : HttpTransport {
                     out.write(buffer, 0, read)
                 }
                 out.toString(Charsets.UTF_8.name())
-            }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    override fun downloadToFile(url: String, destination: File) {
-        val conn = openValidatedConnection(url)
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IOException("HTTP $code ao baixar APK")
-            }
-            destination.parentFile?.mkdirs()
-            conn.inputStream.use { input ->
-                FileOutputStream(destination).use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        total += read
-                        if (total > MAX_APK_BYTES) {
-                            throw SecurityException("APK excedeu limite máximo permitido (128 MB)")
-                        }
-                        output.write(buffer, 0, read)
-                    }
-                }
             }
         } finally {
             conn.disconnect()
@@ -124,15 +90,14 @@ class SecureHttpsTransport : HttpTransport {
 }
 
 /**
- * Checks GitHub Releases API, downloads the APK and its `.sha256` checksum over HTTPS,
- * and delegates constant-time SHA-256 verification to Rust (`CoreBridge`).
- * Immediately deletes temporary APK files on hash mismatch or any I/O failure.
+ * Checks GitHub Releases API over HTTPS (with strict host allowlist) and delegates release JSON
+ * parsing to Rust (`CoreBridge`). Updates are opened in the user's browser on GitHub Releases —
+ * no in-app APK downloading or `FileProvider`/`REQUEST_INSTALL_PACKAGES` surface exists.
  */
 class GitHubUpdater(
     private val coreBridge: CoreBridge,
     private val repoSlug: String,
     private val currentVersion: String,
-    private val updatesDir: File,
     private val transport: HttpTransport = SecureHttpsTransport(),
 ) {
     suspend fun checkForUpdate(): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
@@ -147,48 +112,8 @@ class GitHubUpdater(
         }
     }
 
-    suspend fun downloadAndVerifyApk(info: UpdateInfo): Result<File> = withContext(Dispatchers.IO) {
-        updatesDir.mkdirs()
-        val safeVersion = info.version.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val tempApk = File(updatesDir, "TenshiEditor-$safeVersion.apk")
-
-        try {
-            val shaText = transport.getText(info.sha256Url)
-            val expectedHex = coreBridge.parseSha256ChecksumFile(shaText)
-
-            transport.downloadToFile(info.apkUrl, tempApk)
-
-            val valid = coreBridge.verifyFileSha256(tempApk.absolutePath, expectedHex)
-            if (!valid) {
-                tempApk.delete()
-                return@withContext Result.failure(
-                    SecurityException("Falha na verificação SHA-256. APK temporário removido.")
-                )
-            }
-            Result.success(tempApk)
-        } catch (err: Throwable) {
-            if (tempApk.exists()) {
-                tempApk.delete()
-            }
-            Result.failure(err)
-        }
-    }
-
     fun buildReleasePageUrl(info: UpdateInfo): String {
         val cleanTag = info.version.removePrefix("v").replace(Regex("[^a-zA-Z0-9._-]"), "")
         return "https://github.com/$repoSlug/releases/tag/v$cleanTag"
-    }
-
-    fun buildInstallIntent(context: Context, verifiedApk: File): Intent {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            verifiedApk,
-        )
-        return Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
     }
 }

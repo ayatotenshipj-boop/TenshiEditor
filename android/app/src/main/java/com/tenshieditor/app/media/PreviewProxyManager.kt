@@ -70,16 +70,16 @@ private class ProxyScaleEffect(
         val scaleLong = maxLongSide.toFloat() / longSide.toFloat()
         val scale = min(1f, min(scaleShort, scaleLong))
 
-        val outW = align16((inW * scale).roundToInt())
-        val outH = align16((inH * scale).roundToInt())
+        val outW = alignEven((inW * scale).roundToInt())
+        val outH = alignEven((inH * scale).roundToInt())
         return Size(outW, outH)
     }
 
     override fun getMatrix(presentationTimeUs: Long): Matrix = identity
 
-    private fun align16(value: Int): Int {
+    private fun alignEven(value: Int): Int {
         val clamped = value.coerceAtLeast(64)
-        return ((clamped + 8) / 16).coerceAtLeast(4) * 16
+        return ((clamped + 1) / 2) * 2
     }
 }
 
@@ -101,12 +101,13 @@ class PreviewProxyManager(
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val pendingQueue = ArrayDeque<ProxyTask>()
     private val enqueuedKeys = HashSet<String>()
-    private val failedKeys = HashSet<String>()
+    private val failedAttempts = HashMap<String, Int>()
     private val readyByOriginalUri = LinkedHashMap<String, String>()
 
     private var activeTask: ProxyTask? = null
     private var activeTransformer: Transformer? = null
     private var pausedForExport: Boolean = false
+    private var pausedForPlayback: Boolean = false
     private var lastQuality: PreviewQuality? = null
 
     private val _proxies = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -127,7 +128,7 @@ class PreviewProxyManager(
             if (lastQuality != null && lastQuality != quality) {
                 cancelActiveAndClearQueueOnMain()
                 readyByOriginalUri.clear()
-                failedKeys.clear()
+                failedAttempts.clear()
                 _proxies.value = emptyMap()
             }
             lastQuality = quality
@@ -145,7 +146,7 @@ class PreviewProxyManager(
                     }
                     continue
                 }
-                if (failedKeys.contains(key) || enqueuedKeys.contains(key)) continue
+                if ((failedAttempts[key] ?: 0) >= MAX_PROXY_RETRIES || enqueuedKeys.contains(key)) continue
                 if (activeTask?.cacheKey == key) continue
 
                 enqueuedKeys.add(key)
@@ -170,19 +171,7 @@ class PreviewProxyManager(
     fun pauseForExport() {
         mainHandler.post {
             pausedForExport = true
-            val current = activeTask
-            if (current != null) {
-                val transformer = activeTransformer
-                activeTransformer = null
-                activeTask = null
-                runCatching { transformer?.cancel() }
-                if (current.tempFile.exists()) current.tempFile.delete()
-                if (!enqueuedKeys.contains(current.cacheKey)) {
-                    enqueuedKeys.add(current.cacheKey)
-                    pendingQueue.addFirst(current)
-                }
-            }
-            _isBuilding.value = false
+            pauseActiveTaskOnMain()
         }
     }
 
@@ -193,11 +182,46 @@ class PreviewProxyManager(
         }
     }
 
+    fun pauseForPlayback() {
+        mainHandler.post {
+            if (pausedForPlayback) return@post
+            pausedForPlayback = true
+            pauseActiveTaskOnMain()
+        }
+    }
+
+    fun resumeAfterPlayback() {
+        mainHandler.post {
+            if (!pausedForPlayback) return@post
+            pausedForPlayback = false
+            pumpNextOnMain()
+        }
+    }
+
+    /**
+     * Called when [PreviewPlayer] encounters a playback error on a proxy URI (e.g. deleted or
+     * corrupted file) so the broken mapping is evicted immediately and playback falls back cleanly.
+     */
+    fun reportProxyBroken(proxyFileUri: String) {
+        mainHandler.post {
+            val matchingKeys = readyByOriginalUri.entries
+                .filter { it.value == proxyFileUri }
+                .map { it.key }
+            if (matchingKeys.isNotEmpty()) {
+                matchingKeys.forEach { readyByOriginalUri.remove(it) }
+                _proxies.value = LinkedHashMap(readyByOriginalUri)
+            }
+            runCatching {
+                Uri.parse(proxyFileUri).path?.let { File(it).takeIf(File::exists)?.delete() }
+            }
+        }
+    }
+
     fun invalidateCacheIndex() {
         mainHandler.post {
             cancelActiveAndClearQueueOnMain()
             readyByOriginalUri.clear()
-            failedKeys.clear()
+            failedAttempts.clear()
             _proxies.value = emptyMap()
         }
     }
@@ -207,6 +231,22 @@ class PreviewProxyManager(
             cancelActiveAndClearQueueOnMain()
             ioExecutor.shutdown()
         }
+    }
+
+    private fun pauseActiveTaskOnMain() {
+        val current = activeTask
+        if (current != null) {
+            val transformer = activeTransformer
+            activeTransformer = null
+            activeTask = null
+            runCatching { transformer?.cancel() }
+            if (current.tempFile.exists()) current.tempFile.delete()
+            if (!enqueuedKeys.contains(current.cacheKey)) {
+                enqueuedKeys.add(current.cacheKey)
+                pendingQueue.addFirst(current)
+            }
+        }
+        _isBuilding.value = false
     }
 
     private fun cancelActiveAndClearQueueOnMain() {
@@ -224,7 +264,7 @@ class PreviewProxyManager(
     }
 
     private fun pumpNextOnMain() {
-        if (pausedForExport || activeTask != null) {
+        if (pausedForExport || pausedForPlayback || activeTask != null) {
             _isBuilding.value = activeTask != null
             return
         }
@@ -296,16 +336,21 @@ class PreviewProxyManager(
                                     }.isSuccess
                                 })
                             if (ok) {
+                                failedAttempts.remove(next.cacheKey)
                                 readyByOriginalUri[next.originalUri] = Uri.fromFile(next.targetFile).toString()
                                 _proxies.value = LinkedHashMap(readyByOriginalUri)
+                                val protectedPaths = buildProtectedPathsSnapshotOnMain()
                                 ioExecutor.execute {
                                     runCatching {
-                                        cacheManager.enforceLimit(cacheLimitBytesProvider())
+                                        cacheManager.enforceLimit(
+                                            limitBytes = cacheLimitBytesProvider(),
+                                            protectedPaths = protectedPaths,
+                                        )
                                     }
                                 }
                             } else {
                                 if (next.tempFile.exists()) next.tempFile.delete()
-                                failedKeys.add(next.cacheKey)
+                                recordFailureOnMain(next.cacheKey)
                             }
                             pumpNextOnMain()
                         }
@@ -319,7 +364,7 @@ class PreviewProxyManager(
                             activeTransformer = null
                             activeTask = null
                             if (next.tempFile.exists()) next.tempFile.delete()
-                            failedKeys.add(next.cacheKey)
+                            recordFailureOnMain(next.cacheKey)
                             pumpNextOnMain()
                         }
                     }
@@ -332,9 +377,29 @@ class PreviewProxyManager(
             activeTransformer = null
             activeTask = null
             if (next.tempFile.exists()) next.tempFile.delete()
-            failedKeys.add(next.cacheKey)
+            recordFailureOnMain(next.cacheKey)
             pumpNextOnMain()
         }
+    }
+
+    private fun recordFailureOnMain(cacheKey: String) {
+        failedAttempts[cacheKey] = (failedAttempts[cacheKey] ?: 0) + 1
+    }
+
+    private fun buildProtectedPathsSnapshotOnMain(): Set<String> {
+        val paths = HashSet<String>(readyByOriginalUri.size + 2)
+        for (uriStr in readyByOriginalUri.values) {
+            runCatching { Uri.parse(uriStr).path }.getOrNull()?.let { paths.add(it) }
+        }
+        activeTask?.let {
+            paths.add(it.targetFile.absolutePath)
+            paths.add(it.tempFile.absolutePath)
+        }
+        return paths
+    }
+
+    companion object {
+        private const val MAX_PROXY_RETRIES = 2
     }
 
     private fun profileFor(quality: PreviewQuality): ProxyProfile = when (quality) {

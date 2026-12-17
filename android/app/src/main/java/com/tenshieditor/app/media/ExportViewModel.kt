@@ -19,6 +19,8 @@ import com.tenshieditor.core.ExportSlotKind
 import com.tenshieditor.core.ProjectState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -80,15 +82,22 @@ class MediaStoreExportOutputPublisher(
         try {
             resolver.openOutputStream(uri)?.use { out ->
                 renderedTempFile.inputStream().use { input ->
-                    input.copyTo(out, bufferSize = 64 * 1024)
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                    }
+                    out.flush()
                 }
             } ?: error("Não foi possível abrir o destino MediaStore para gravação")
 
+            currentCoroutineContext().ensureActive()
             val doneValues = ContentValues().apply {
                 put(MediaStore.Video.Media.IS_PENDING, 0)
             }
             resolver.update(uri, doneValues, null, null)
-            renderedTempFile.delete()
             return PublishedExport(
                 displayPath = "Movies/TenshiEditor/$fileName",
                 contentUri = uri.toString(),
@@ -96,6 +105,8 @@ class MediaStoreExportOutputPublisher(
         } catch (err: Throwable) {
             runCatching { resolver.delete(uri, null, null) }
             throw err
+        } finally {
+            runCatching { if (renderedTempFile.exists()) renderedTempFile.delete() }
         }
     }
 }
@@ -210,7 +221,8 @@ class ExportViewModel(
             profile = currentSettings.exportProfile,
         )
 
-        val tempFile = File(cacheManager.exportTempDir, "${project.id}_render.mp4")
+        val safeProjectId = project.id.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "project" }
+        val tempFile = File(cacheManager.exportTempDir, "${safeProjectId}_render.mp4")
         activeTempOutput = tempFile
         onExportActiveChanged(true)
 
@@ -329,7 +341,7 @@ class ExportViewModel(
     fun cancelExport() {
         publishingRunner?.cancel()
         exportRunner?.cancel()
-        activeTempOutput = null
+        cleanupTempFile()
         onExportActiveChanged(false)
         _state.update {
             ExportUiState(

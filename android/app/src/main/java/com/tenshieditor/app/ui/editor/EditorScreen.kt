@@ -143,10 +143,11 @@ fun EditorRoute(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val previewPlayer = remember(context) {
+    val previewPlayer = remember(context, proxyManager) {
         PreviewPlayer(
             context = context,
             onLifecyclePaused = { viewModel.onEvent(EditorUiEvent.PausePlayback) },
+            onProxyFailed = { brokenUri -> proxyManager.reportProxyBroken(brokenUri) },
         )
     }
     val renderState by previewPlayer.renderState.collectAsStateWithLifecycle()
@@ -195,6 +196,20 @@ fun EditorRoute(
                     clipThumbnails = LinkedHashMap(updated)
                 }
             }
+        }
+    }
+
+    LaunchedEffect(state.isPlaying, proxyManager) {
+        if (state.isPlaying) {
+            proxyManager.pauseForPlayback()
+        } else {
+            proxyManager.resumeAfterPlayback()
+        }
+    }
+
+    DisposableEffect(proxyManager) {
+        onDispose {
+            proxyManager.resumeAfterPlayback()
         }
     }
 
@@ -340,6 +355,13 @@ fun EditorScreenContent(
         { boxId: String, side: BoxSide, cropX: Float, cropY: Float ->
             previewPlayer?.updateBoxCropLive(side, cropX, cropY)
             onEvent(EditorUiEvent.UpdateBoxCrop(boxId, side, cropX, cropY))
+        }
+    }
+    val handleResetBoxCrop = remember(previewPlayer, onEvent) {
+        { boxId: String ->
+            previewPlayer?.updateBoxCropLive(BoxSide.A, 0f, 0f)
+            previewPlayer?.updateBoxCropLive(BoxSide.B, 0f, 0f)
+            onEvent(EditorUiEvent.ResetBoxCrop(boxId))
         }
     }
 
@@ -615,6 +637,7 @@ fun EditorScreenContent(
                                 onWinnerCropCommitted = handleWinnerCropCommit,
                                 onResetWinnerCrop = handleResetWinnerCrop,
                                 onBoxCropCommitted = handleBoxCropCommit,
+                                onResetBoxCrop = handleResetBoxCrop,
                                 modifier = Modifier
                                     .weight(0.38f)
                                     .fillMaxHeight()
@@ -709,6 +732,7 @@ fun EditorScreenContent(
                                 onWinnerCropCommitted = handleWinnerCropCommit,
                                 onResetWinnerCrop = handleResetWinnerCrop,
                                 onBoxCropCommitted = handleBoxCropCommit,
+                                onResetBoxCrop = handleResetBoxCrop,
                                 modifier = Modifier
                                     .weight(1f)
                                     .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -1220,6 +1244,7 @@ private fun CleanPreviewViewport(
     onWinnerCropCommitted: (slotId: String, CropTransform) -> Unit,
     onResetWinnerCrop: (slotId: String) -> Unit,
     onBoxCropCommitted: (boxId: String, side: BoxSide, cropX: Float, cropY: Float) -> Unit,
+    onResetBoxCrop: (boxId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
@@ -1726,8 +1751,7 @@ private fun CleanPreviewViewport(
                                 TextButton(
                                     onClick = {
                                         cropResetToken++
-                                        onBoxCropCommitted(activeBox.id, BoxSide.A, 0f, 0f)
-                                        onBoxCropCommitted(activeBox.id, BoxSide.B, 0f, 0f)
+                                        onResetBoxCrop(activeBox.id)
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                 ) {

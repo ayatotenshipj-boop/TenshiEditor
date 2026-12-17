@@ -8,6 +8,8 @@ use crate::error::CoreError;
 
 pub const MAX_XML_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_XML_DEPTH: usize = 64;
+pub const MAX_BEAT_MARKERS: usize = 50_000;
+pub const MAX_TIMESTAMP_US: i64 = 12 * 3_600 * 1_000_000;
 pub const MAX_AMPROJ_UNCOMPRESSED_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_AMPROJ_ENTRIES: usize = 64;
 pub const MAX_COMPRESSION_RATIO: u64 = 100;
@@ -67,7 +69,14 @@ pub fn parse_beat_xml(xml_bytes: &[u8], fps: u32) -> Result<ParsedBeatSheet, Cor
                     });
                 }
                 if let Some(us) = extract_marker_timestamp_us(e)? {
-                    if us >= 0 {
+                    if (0..=MAX_TIMESTAMP_US).contains(&us) {
+                        if raw_timestamps_us.len() >= MAX_BEAT_MARKERS {
+                            return Err(CoreError::SecurityLimitExceeded {
+                                detail: format!(
+                                    "beat marker count exceeded limit of {MAX_BEAT_MARKERS}"
+                                ),
+                            });
+                        }
                         raw_timestamps_us.push(us);
                     }
                 }
@@ -79,7 +88,14 @@ pub fn parse_beat_xml(xml_bytes: &[u8], fps: u32) -> Result<ParsedBeatSheet, Cor
                     });
                 }
                 if let Some(us) = extract_marker_timestamp_us(e)? {
-                    if us >= 0 {
+                    if (0..=MAX_TIMESTAMP_US).contains(&us) {
+                        if raw_timestamps_us.len() >= MAX_BEAT_MARKERS {
+                            return Err(CoreError::SecurityLimitExceeded {
+                                detail: format!(
+                                    "beat marker count exceeded limit of {MAX_BEAT_MARKERS}"
+                                ),
+                            });
+                        }
                         raw_timestamps_us.push(us);
                     }
                 }
@@ -128,7 +144,7 @@ pub fn parse_amproj_bytes(zip_bytes: &[u8], fps: u32) -> Result<ParsedBeatSheet,
     }
 
     let mut total_declared_uncompressed: u64 = 0;
-    let mut xml_candidate_index: Option<usize> = None;
+    let mut xml_candidates: Vec<(usize, String, u64)> = Vec::new();
 
     for i in 0..archive.len() {
         let entry = archive.by_index(i).map_err(|err| CoreError::ZipError {
@@ -151,15 +167,13 @@ pub fn parse_amproj_bytes(zip_bytes: &[u8], fps: u32) -> Result<ParsedBeatSheet,
         }
         check_compression_ratio(compressed, uncompressed)?;
 
-        if xml_candidate_index.is_none()
-            && !entry.is_dir()
-            && entry_name.to_ascii_lowercase().ends_with(".xml")
-        {
-            xml_candidate_index = Some(i);
+        let lower = entry_name.to_ascii_lowercase();
+        if !entry.is_dir() && lower.ends_with(".xml") {
+            xml_candidates.push((i, lower, uncompressed));
         }
     }
 
-    let idx = xml_candidate_index.ok_or_else(|| CoreError::ZipError {
+    let idx = select_amproj_xml_candidate(&xml_candidates).ok_or_else(|| CoreError::ZipError {
         detail: "amproj archive does not contain an XML project file".to_string(),
     })?;
 
@@ -185,6 +199,26 @@ pub fn parse_amproj_bytes(zip_bytes: &[u8], fps: u32) -> Result<ParsedBeatSheet,
     check_compression_ratio(compressed, xml_bytes.len() as u64)?;
 
     parse_beat_xml(&xml_bytes, fps)
+}
+
+fn select_amproj_xml_candidate(candidates: &[(usize, String, u64)]) -> Option<usize> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let score = |name: &str| -> u8 {
+        let base = name.rsplit('/').next().unwrap_or(name);
+        if base == "project.xml" || base == "scene.xml" {
+            3
+        } else if base == "manifest.xml" || base == "metadata.xml" {
+            0
+        } else {
+            2
+        }
+    };
+    candidates
+        .iter()
+        .max_by_key(|(_, name, size)| (score(name), *size))
+        .map(|(idx, _, _)| *idx)
 }
 
 fn validate_zip_entry_path(name: &str) -> Result<(), CoreError> {
@@ -253,8 +287,17 @@ fn extract_marker_timestamp_us(element: &BytesStart<'_>) -> Result<Option<i64>, 
                 }
             }
             "t" | "time_ms" => {
-                // Alight Motion bookmarks store milliseconds in `t` (or seconds if suffixed with `s`).
-                if let Some(stripped) = val.strip_suffix('s') {
+                // Alight Motion bookmarks store milliseconds in `t` (with optional `ms`, `us`, or `s` suffix).
+                let lower = val.to_ascii_lowercase();
+                if let Some(stripped) = lower.strip_suffix("ms") {
+                    if let Some(us) = parse_decimal_scaled(stripped, 1_000) {
+                        return Ok(Some(us));
+                    }
+                } else if let Some(stripped) = lower.strip_suffix("us") {
+                    if let Some(us) = parse_decimal_scaled(stripped, 1) {
+                        return Ok(Some(us));
+                    }
+                } else if let Some(stripped) = lower.strip_suffix('s') {
                     if let Some(us) = parse_decimal_scaled(stripped, 1_000_000) {
                         return Ok(Some(us));
                     }
@@ -402,6 +445,40 @@ mod tests {
         let payload = vec![b' '; 2 * 1024 * 1024];
         let zip_bytes = make_zip_bytes(&[("bomb.xml", &payload, CompressionMethod::Deflated)]);
         let err = parse_amproj_bytes(&zip_bytes, 60).unwrap_err();
+        assert!(matches!(err, CoreError::SecurityLimitExceeded { .. }));
+    }
+
+    #[test]
+    fn parses_ms_and_s_suffixes_accurately() {
+        let xml = br#"<scene>
+            <bookmark t="500ms" />
+            <bookmark t="1.5s" />
+            <bookmark t="2000MS" />
+        </scene>"#;
+        let sheet = parse_beat_xml(xml, 60).expect("valid ms/s xml");
+        assert_eq!(sheet.snapped_frames, vec![30, 90, 120]);
+    }
+
+    #[test]
+    fn amproj_prefers_project_xml_over_manifest_xml() {
+        let manifest = br#"<manifest version="1"/>"#;
+        let project = br#"<scene><bookmark t="500"/><bookmark t="1000"/></scene>"#;
+        let zip_bytes = make_zip_bytes(&[
+            ("manifest.xml", manifest, CompressionMethod::Stored),
+            ("project.xml", project, CompressionMethod::Deflated),
+        ]);
+        let sheet = parse_amproj_bytes(&zip_bytes, 60).expect("should select project.xml");
+        assert_eq!(sheet.snapped_frames, vec![30, 60]);
+    }
+
+    #[test]
+    fn rejects_xml_exceeding_max_beat_markers() {
+        let mut xml = String::from("<scene>");
+        for i in 0..=50_005 {
+            xml.push_str(&format!("<bookmark t=\"{i}\"/>"));
+        }
+        xml.push_str("</scene>");
+        let err = parse_beat_xml(xml.as_bytes(), 60).unwrap_err();
         assert!(matches!(err, CoreError::SecurityLimitExceeded { .. }));
     }
 }

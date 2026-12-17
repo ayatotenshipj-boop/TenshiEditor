@@ -54,4 +54,26 @@ class CacheManagerTest {
         assertTrue(after.totalBytes <= 500L)
         assertEquals(300L, after.waveformsAndThumbnailsBytes)
     }
+
+    @Test
+    fun enforceLimit_never_evicts_protected_active_proxy_paths() {
+        val cacheRoot = tempFolder.newFolder("cache_protected")
+        val manager = CacheManager(cacheRoot)
+        val activeProxy = File(manager.proxiesDir, "active.mp4").apply {
+            writeBytes(ByteArray(600))
+            setLastModified(1_000L)
+        }
+        val oldWaveform = File(manager.waveformsDir, "old.bin").apply {
+            writeBytes(ByteArray(400))
+            setLastModified(2_000L)
+        }
+
+        val after = manager.enforceLimit(
+            limitBytes = 650L,
+            protectedPaths = setOf(activeProxy.absolutePath),
+        )
+        assertTrue("active proxy must stay protected from eviction", activeProxy.exists())
+        assertTrue("unprotected old file should be evicted first", !oldWaveform.exists())
+        assertEquals(600L, after.previewProxiesBytes)
+    }
 }

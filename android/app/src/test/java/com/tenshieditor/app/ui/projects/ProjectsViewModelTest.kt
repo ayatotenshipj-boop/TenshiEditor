@@ -61,7 +61,7 @@ class ProjectsViewModelTest {
             override fun detectCapabilities() = DeviceCapabilities(true, true, hasHwAv1)
             override fun diagnosticSummary() = "test"
         }
-        return ProjectsViewModel(repo, settingsRepo, detector)
+        return ProjectsViewModel(repo, settingsRepo, detector, ioDispatcher = testDispatcher)
     }
 
     @Test

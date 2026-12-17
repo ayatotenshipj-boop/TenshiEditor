@@ -13,6 +13,8 @@ import com.tenshieditor.core.Fps
 import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.SlotKind
 import com.tenshieditor.core.VideoCodec
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Immutable
 data class ProjectCardUi(
@@ -79,11 +82,11 @@ class ProjectsViewModel(
     private val projectRepository: ProjectRepository,
     private val settingsRepository: SettingsRepository,
     private val codecDetector: HardwareCodecDetector,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
         ProjectsUiState(
-            deviceCapabilities = codecDetector.detectCapabilities(),
             defaultCodec = settingsRepository.settings.value.defaultCodec,
         )
     )
@@ -91,6 +94,17 @@ class ProjectsViewModel(
 
     private val _effects = Channel<ProjectsUiEffect>(Channel.BUFFERED)
     val effects: Flow<ProjectsUiEffect> = _effects.receiveAsFlow()
+
+    init {
+        viewModelScope.launch {
+            val caps = runCatching {
+                withContext(ioDispatcher) { codecDetector.detectCapabilities() }
+            }.getOrNull()
+            if (caps != null) {
+                _state.update { it.copy(deviceCapabilities = caps) }
+            }
+        }
+    }
 
     fun onEvent(event: ProjectsUiEvent) {
         when (event) {
@@ -139,44 +153,71 @@ class ProjectsViewModel(
             event.codec
         }
         viewModelScope.launch {
-            val created = projectRepository.createProject(
-                name = event.name,
-                aspectRatio = event.aspectRatio,
-                fps = event.fps,
-                codec = safeCodec,
-            )
-            val updatedList = projectRepository.listProjects().map(::toCardUi)
-            _state.update {
-                it.copy(
-                    projects = updatedList,
-                    isCreateSheetOpen = false,
+            runCatching {
+                val created = projectRepository.createProject(
+                    name = event.name,
+                    aspectRatio = event.aspectRatio,
+                    fps = event.fps,
+                    codec = safeCodec,
                 )
+                val updatedList = projectRepository.listProjects().map(::toCardUi)
+                created to updatedList
+            }.onSuccess { (created, updatedList) ->
+                _state.update {
+                    it.copy(
+                        projects = updatedList,
+                        isCreateSheetOpen = false,
+                        errorMessage = null,
+                    )
+                }
+                _effects.send(ProjectsUiEffect.NavigateToEditor(created.id))
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        isCreateSheetOpen = false,
+                        errorMessage = "Não foi possível criar projeto: ${err.message}",
+                    )
+                }
             }
-            _effects.send(ProjectsUiEffect.NavigateToEditor(created.id))
         }
     }
 
     private fun renameProject(id: String, newName: String) {
         viewModelScope.launch {
-            projectRepository.renameProject(id, newName)
-            val updated = projectRepository.listProjects().map(::toCardUi)
-            _state.update { it.copy(projects = updated, renamingProjectId = null) }
+            runCatching {
+                projectRepository.renameProject(id, newName)
+                projectRepository.listProjects().map(::toCardUi)
+            }.onSuccess { updated ->
+                _state.update { it.copy(projects = updated, renamingProjectId = null, errorMessage = null) }
+            }.onFailure { err ->
+                _state.update { it.copy(renamingProjectId = null, errorMessage = "Erro ao renomear: ${err.message}") }
+            }
         }
     }
 
     private fun duplicateProject(id: String) {
         viewModelScope.launch {
-            projectRepository.duplicateProject(id)
-            val updated = projectRepository.listProjects().map(::toCardUi)
-            _state.update { it.copy(projects = updated) }
+            runCatching {
+                projectRepository.duplicateProject(id)
+                projectRepository.listProjects().map(::toCardUi)
+            }.onSuccess { updated ->
+                _state.update { it.copy(projects = updated, errorMessage = null) }
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = "Erro ao duplicar: ${err.message}") }
+            }
         }
     }
 
     private fun deleteProject(id: String) {
         viewModelScope.launch {
-            projectRepository.deleteProject(id)
-            val updated = projectRepository.listProjects().map(::toCardUi)
-            _state.update { it.copy(projects = updated) }
+            runCatching {
+                projectRepository.deleteProject(id)
+                projectRepository.listProjects().map(::toCardUi)
+            }.onSuccess { updated ->
+                _state.update { it.copy(projects = updated, errorMessage = null) }
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = "Erro ao excluir: ${err.message}") }
+            }
         }
     }
 

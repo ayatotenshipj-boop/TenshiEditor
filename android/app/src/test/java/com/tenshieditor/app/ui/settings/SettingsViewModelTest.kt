@@ -64,10 +64,8 @@ class SettingsViewModelTest {
             coreBridge = FakeCoreBridge(),
             repoSlug = "andrey/TenshiEditor",
             currentVersion = "0.1.0",
-            updatesDir = cacheManager.updatesDir,
             transport = object : HttpTransport {
                 override fun getText(url: String) = "{}"
-                override fun downloadToFile(url: String, destination: File) {}
             },
         )
 

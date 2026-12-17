@@ -42,23 +42,11 @@ class FileProjectRepository(
     }
 
     override suspend fun listProjects(): List<ProjectState> = withContext(ioDispatcher) {
-        writeMutex.withLock {
-            val files = projectsDir.listFiles { file ->
-                file.isFile && file.extension.equals("json", ignoreCase = true)
-            } ?: return@withLock emptyList()
-
-            files.mapNotNull { file ->
-                runCatching { coreBridge.deserializeProjectJson(file.readText()) }.getOrNull()
-            }.sortedByDescending { it.updatedAtEpochMs }
-        }
+        writeMutex.withLock { listProjectsLocked() }
     }
 
     override suspend fun getProject(id: String): ProjectState? = withContext(ioDispatcher) {
-        writeMutex.withLock {
-            val file = projectFile(id)
-            if (!file.exists()) return@withLock null
-            runCatching { coreBridge.deserializeProjectJson(file.readText()) }.getOrNull()
-        }
+        writeMutex.withLock { getProjectLocked(id) }
     }
 
     override suspend fun createProject(
@@ -67,62 +55,88 @@ class FileProjectRepository(
         fps: Fps,
         codec: VideoCodec,
     ): ProjectState = withContext(ioDispatcher) {
-        val existingCount = listProjects().size
-        val resolvedName = name.trim().ifEmpty { "Projeto ${existingCount + 1}" }
-        val project = ProjectState(
-            schemaVersion = 3u,
-            id = UUID.randomUUID().toString(),
-            name = resolvedName,
-            aspectRatio = aspectRatio,
-            fps = fps,
-            codec = codec,
-            audioUri = null,
-            audioIsAacCompatible = false,
-            updatedAtEpochMs = clockMs(),
-            boxes = emptyList(),
-            slots = emptyList(),
-            importedClips = emptyList(),
-            beatMarkerFrames = emptyList(),
-            waveformPeaks = emptyList(),
-            detectedBpm = 0f,
-            beatSensitivity = 0.45f,
-        )
-        writeProjectAtomic(project)
-        project
+        writeMutex.withLock {
+            val existingCount = listProjectsLocked().size
+            val resolvedName = name.trim().ifEmpty { "Projeto ${existingCount + 1}" }
+            val project = ProjectState(
+                schemaVersion = 3u,
+                id = UUID.randomUUID().toString(),
+                name = resolvedName,
+                aspectRatio = aspectRatio,
+                fps = fps,
+                codec = codec,
+                audioUri = null,
+                audioIsAacCompatible = false,
+                updatedAtEpochMs = clockMs(),
+                boxes = emptyList(),
+                slots = emptyList(),
+                importedClips = emptyList(),
+                beatMarkerFrames = emptyList(),
+                waveformPeaks = emptyList(),
+                detectedBpm = 0f,
+                beatSensitivity = 0.45f,
+            )
+            writeProjectAtomicLocked(project)
+            project
+        }
     }
 
     override suspend fun saveProject(project: ProjectState): ProjectState = withContext(ioDispatcher) {
-        val updated = project.copy(updatedAtEpochMs = clockMs())
-        writeProjectAtomic(updated)
-        updated
+        writeMutex.withLock {
+            val updated = project.copy(updatedAtEpochMs = clockMs())
+            writeProjectAtomicLocked(updated)
+            updated
+        }
     }
 
     override suspend fun renameProject(id: String, newName: String): ProjectState? = withContext(ioDispatcher) {
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) return@withContext null
-        val current = getProject(id) ?: return@withContext null
-        val renamed = current.copy(name = trimmed, updatedAtEpochMs = clockMs())
-        writeProjectAtomic(renamed)
-        renamed
+        writeMutex.withLock {
+            val current = getProjectLocked(id) ?: return@withLock null
+            val renamed = current.copy(name = trimmed, updatedAtEpochMs = clockMs())
+            writeProjectAtomicLocked(renamed)
+            renamed
+        }
     }
 
     override suspend fun duplicateProject(id: String): ProjectState? = withContext(ioDispatcher) {
-        val current = getProject(id) ?: return@withContext null
-        val duplicated = current.copy(
-            id = UUID.randomUUID().toString(),
-            name = "${current.name} (cópia)",
-            updatedAtEpochMs = clockMs(),
-        )
-        writeProjectAtomic(duplicated)
-        duplicated
+        writeMutex.withLock {
+            val current = getProjectLocked(id) ?: return@withLock null
+            val duplicated = current.copy(
+                id = UUID.randomUUID().toString(),
+                name = "${current.name} (cópia)",
+                updatedAtEpochMs = clockMs(),
+            )
+            writeProjectAtomicLocked(duplicated)
+            duplicated
+        }
     }
 
     override suspend fun deleteProject(id: String) = withContext(ioDispatcher) {
-        val file = projectFile(id)
-        if (file.exists()) {
-            file.delete()
+        writeMutex.withLock {
+            val file = projectFile(id)
+            if (file.exists()) {
+                file.delete()
+            }
         }
         Unit
+    }
+
+    private fun listProjectsLocked(): List<ProjectState> {
+        val files = projectsDir.listFiles { file ->
+            file.isFile && file.extension.equals("json", ignoreCase = true)
+        } ?: return emptyList()
+
+        return files.mapNotNull { file ->
+            runCatching { coreBridge.deserializeProjectJson(file.readText()) }.getOrNull()
+        }.sortedByDescending { it.updatedAtEpochMs }
+    }
+
+    private fun getProjectLocked(id: String): ProjectState? {
+        val file = projectFile(id)
+        if (!file.exists()) return null
+        return runCatching { coreBridge.deserializeProjectJson(file.readText()) }.getOrNull()
     }
 
     private fun projectFile(id: String): File {
@@ -130,7 +144,7 @@ class FileProjectRepository(
         return File(projectsDir, "$safeId.json")
     }
 
-    private suspend fun writeProjectAtomic(project: ProjectState) = writeMutex.withLock {
+    private fun writeProjectAtomicLocked(project: ProjectState) {
         val json = coreBridge.serializeProjectJson(project)
         val target = projectFile(project.id)
         val temp = File(projectsDir, "${target.name}.${UUID.randomUUID()}.tmp")

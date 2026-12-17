@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 @Immutable
 data class SettingsUiState(
@@ -37,7 +36,7 @@ data class SettingsUiState(
     val isCheckingUpdate: Boolean = false,
     val availableUpdate: UpdateInfo? = null,
     val updateStatusMessage: String? = null,
-    val appVersion: String = "0.3.0",
+    val appVersion: String = "0.5.0",
 )
 
 sealed interface SettingsUiEvent {
@@ -52,14 +51,12 @@ sealed interface SettingsUiEvent {
     data object ClearCache : SettingsUiEvent
     data object CheckUpdate : SettingsUiEvent
     data object OpenReleasePage : SettingsUiEvent
-    data object DownloadAndInstallUpdate : SettingsUiEvent
     data object CopyDiagnostics : SettingsUiEvent
 }
 
 sealed interface SettingsUiEffect {
     data class CopyTextToClipboard(val label: String, val content: String) : SettingsUiEffect
     data class OpenExternalUrl(val url: String) : SettingsUiEffect
-    data class LaunchApkInstaller(val apkFile: File) : SettingsUiEffect
     data class ShowMessage(val message: String) : SettingsUiEffect
 }
 
@@ -76,7 +73,6 @@ class SettingsViewModel(
     private val _state = MutableStateFlow(
         SettingsUiState(
             settings = settingsRepository.settings.value,
-            capabilities = codecDetector.detectCapabilities(),
             appVersion = appVersion,
         )
     )
@@ -84,6 +80,17 @@ class SettingsViewModel(
 
     private val _effects = Channel<SettingsUiEffect>(Channel.BUFFERED)
     val effects: Flow<SettingsUiEffect> = _effects.receiveAsFlow()
+
+    init {
+        viewModelScope.launch {
+            val caps = runCatching {
+                withContext(ioDispatcher) { codecDetector.detectCapabilities() }
+            }.getOrNull()
+            if (caps != null) {
+                _state.update { it.copy(capabilities = caps) }
+            }
+        }
+    }
 
     fun onEvent(event: SettingsUiEvent) {
         when (event) {
@@ -120,7 +127,6 @@ class SettingsViewModel(
             SettingsUiEvent.ClearCache -> clearCache()
             SettingsUiEvent.CheckUpdate -> checkUpdate()
             SettingsUiEvent.OpenReleasePage -> openReleasePage()
-            SettingsUiEvent.DownloadAndInstallUpdate -> openReleasePage()
             SettingsUiEvent.CopyDiagnostics -> copyDiagnostics()
         }
     }
@@ -188,43 +194,14 @@ class SettingsViewModel(
         }
     }
 
-    @Suppress("unused")
-    private fun downloadAndInstall() {
-        val info = _state.value.availableUpdate ?: return
-        viewModelScope.launch {
-            _state.update {
-                it.copy(
-                    isCheckingUpdate = true,
-                    updateStatusMessage = "Baixando e validando SHA-256...",
-                )
-            }
-            updater.downloadAndVerifyApk(info)
-                .onSuccess { apkFile ->
-                    _state.update {
-                        it.copy(
-                            isCheckingUpdate = false,
-                            updateStatusMessage = "SHA-256 verificado. Abrindo instalador...",
-                        )
-                    }
-                    _effects.send(SettingsUiEffect.LaunchApkInstaller(apkFile))
-                }
-                .onFailure { err ->
-                    _state.update {
-                        it.copy(
-                            isCheckingUpdate = false,
-                            updateStatusMessage = err.message ?: "Falha na validação da atualização.",
-                        )
-                    }
-                }
-        }
-    }
-
     private fun copyDiagnostics() {
-        val summary = buildString {
-            append("TenshiEditor v").append(appVersion).append('\n')
-            append(codecDetector.diagnosticSummary())
-        }
         viewModelScope.launch {
+            val summary = withContext(ioDispatcher) {
+                buildString {
+                    append("TenshiEditor v").append(appVersion).append('\n')
+                    append(codecDetector.diagnosticSummary())
+                }
+            }
             _effects.send(SettingsUiEffect.CopyTextToClipboard("Diagnóstico TenshiEditor", summary))
             _effects.send(SettingsUiEffect.ShowMessage("Diagnóstico copiado."))
         }

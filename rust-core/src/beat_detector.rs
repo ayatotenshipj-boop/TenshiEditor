@@ -5,6 +5,8 @@ use crate::error::CoreError;
 
 const MIN_SAMPLE_RATE: u32 = 8_000;
 const MAX_SAMPLE_RATE: u32 = 192_000;
+pub const MAX_PCM_SAMPLES: usize = 16 * 1024 * 1024;
+pub const MAX_WAVEFORM_BUCKETS: u32 = 4_096;
 const ANALYSIS_POINTS_PER_SEC: u64 = 100; // 10 ms hop resolution
 const MIN_REFRACTORY_POINTS: usize = 8; // 80 ms refractory window
 
@@ -34,21 +36,29 @@ pub fn detect_beats_pcm_i16_bytes(
     sample_rate: u32,
 ) -> Result<BeatAnalysisResult, CoreError> {
     let sample_count = pcm_i16_le.len() / 2;
+    if sample_count > MAX_PCM_SAMPLES {
+        return Err(CoreError::SecurityLimitExceeded {
+            detail: format!("PCM sample count {sample_count} exceeds maximum {MAX_PCM_SAMPLES}"),
+        });
+    }
     let mut samples = Vec::with_capacity(sample_count);
+    let mut max_abs: f32 = 0.0;
     for chunk in pcm_i16_le.chunks_exact(2) {
         let s = i16::from_le_bytes([chunk[0], chunk[1]]);
-        samples.push((f32::from(s) / 32_768.0).clamp(-1.0, 1.0));
+        let v = (f32::from(s) / 32_768.0).clamp(-1.0, 1.0);
+        max_abs = max_abs.max(v.abs());
+        samples.push(v);
     }
-    detect_beats_pcm(&samples, sample_rate)
+    detect_beats_pcm_clean(&samples, max_abs, sample_rate)
 }
 
 /// Computes normalized waveform peaks directly from packed little-endian PCM16 bytes.
 pub fn compute_waveform_peaks_i16_bytes(pcm_i16_le: &[u8], bucket_count: u32) -> Vec<f32> {
-    let buckets = bucket_count as usize;
+    let buckets = bucket_count.min(MAX_WAVEFORM_BUCKETS) as usize;
     if buckets == 0 {
         return Vec::new();
     }
-    let sample_count = pcm_i16_le.len() / 2;
+    let sample_count = (pcm_i16_le.len() / 2).min(MAX_PCM_SAMPLES);
     if sample_count == 0 {
         return vec![0.0; buckets];
     }
@@ -76,20 +86,14 @@ pub fn detect_beats_pcm(
     mono_samples: &[f32],
     sample_rate: u32,
 ) -> Result<BeatAnalysisResult, CoreError> {
-    if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
-        return Err(CoreError::InvalidInput {
+    if mono_samples.len() > MAX_PCM_SAMPLES {
+        return Err(CoreError::SecurityLimitExceeded {
             detail: format!(
-                "sample_rate {sample_rate} outside supported range [{MIN_SAMPLE_RATE}, {MAX_SAMPLE_RATE}]"
+                "PCM sample count {} exceeds maximum {MAX_PCM_SAMPLES}",
+                mono_samples.len()
             ),
         });
     }
-    if mono_samples.is_empty() {
-        return Ok(BeatAnalysisResult {
-            bpm: 0.0,
-            onsets: Vec::new(),
-        });
-    }
-
     // Sanitize non-finite samples so corrupted buffers can never panic or emit NaN.
     let mut clean: Vec<f32> = Vec::with_capacity(mono_samples.len());
     let mut max_abs: f32 = 0.0;
@@ -101,6 +105,27 @@ pub fn detect_beats_pcm(
         };
         max_abs = max_abs.max(v.abs());
         clean.push(v);
+    }
+    detect_beats_pcm_clean(&clean, max_abs, sample_rate)
+}
+
+fn detect_beats_pcm_clean(
+    clean: &[f32],
+    max_abs: f32,
+    sample_rate: u32,
+) -> Result<BeatAnalysisResult, CoreError> {
+    if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
+        return Err(CoreError::InvalidInput {
+            detail: format!(
+                "sample_rate {sample_rate} outside supported range [{MIN_SAMPLE_RATE}, {MAX_SAMPLE_RATE}]"
+            ),
+        });
+    }
+    if clean.is_empty() {
+        return Ok(BeatAnalysisResult {
+            bpm: 0.0,
+            onsets: Vec::new(),
+        });
     }
 
     // Silent or ultra-short clip (< 200 ms) has no reliable musical beats.
@@ -115,12 +140,12 @@ pub fn detect_beats_pcm(
         .clamp(4, clean.len() as u64) as usize;
 
     let overview =
-        waveform_overview(&clean, sample_rate, points).map_err(|err| CoreError::AudioAnalysis {
+        waveform_overview(clean, sample_rate, points).map_err(|err| CoreError::AudioAnalysis {
             detail: err.to_string(),
         })?;
 
     // Estimate global BPM using stratum-dsp (skips key detection for speed).
-    let bpm = analyze_bpm(&clean, sample_rate, &AnalysisConfig::default())
+    let bpm = analyze_bpm(clean, sample_rate, &AnalysisConfig::default())
         .map(|res| if res.bpm.is_finite() { res.bpm } else { 0.0 })
         .unwrap_or(0.0);
 
@@ -274,7 +299,7 @@ pub fn filter_onsets_by_sensitivity(onsets: &[BeatOnset], sensitivity: f32, fps:
 /// Downsamples mono PCM into `bucket_count` normalized peak amplitudes in `[0.0, 1.0]`
 /// for smooth waveform rendering without doing heavy audio math on the JVM.
 pub fn compute_waveform_peaks(mono_samples: &[f32], bucket_count: u32) -> Vec<f32> {
-    let buckets = bucket_count as usize;
+    let buckets = bucket_count.min(MAX_WAVEFORM_BUCKETS) as usize;
     if buckets == 0 {
         return Vec::new();
     }
@@ -447,5 +472,15 @@ mod tests {
         assert_eq!(peaks.len(), 120);
         assert!(peaks.iter().all(|p| *p >= 0.0 && *p <= 1.0));
         assert!(peaks.iter().any(|p| *p > 0.5));
+    }
+
+    #[test]
+    fn caps_waveform_buckets_against_extreme_values() {
+        let pcm = vec![0.25_f32; 1024];
+        let peaks = compute_waveform_peaks(&pcm, u32::MAX);
+        assert!(peaks.len() <= 4_096);
+        let bytes = vec![0u8; 2048];
+        let peaks_i16 = compute_waveform_peaks_i16_bytes(&bytes, u32::MAX);
+        assert!(peaks_i16.len() <= 4_096);
     }
 }

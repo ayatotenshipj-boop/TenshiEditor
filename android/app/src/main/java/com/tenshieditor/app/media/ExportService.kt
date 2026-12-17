@@ -11,8 +11,10 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.tenshieditor.core.ExportPlan
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -33,6 +35,9 @@ class ExportService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var exporter: Media3VideoExporter? = null
     private var activeRequest: PendingExportRequest? = null
+    private var activePublishJob: Job? = null
+    private var lastNotifiedPercent: Int = -1
+    private var lastNotifiedText: String = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -56,8 +61,12 @@ class ExportService : Service() {
                     return START_NOT_STICKY
                 }
                 // Cancel any prior active export before replacing so Transformer never leaks.
+                activePublishJob?.cancel()
+                activePublishJob = null
                 exporter?.cancel()
                 activeRequest = request
+                lastNotifiedPercent = 0
+                lastNotifiedText = "Renderizando: 0%"
                 val runner = Media3VideoExporter(applicationContext)
                 exporter = runner
                 runner.startExport(
@@ -73,19 +82,32 @@ class ExportService : Service() {
                         if (exporter === runner) {
                             exporter = null
                         }
+                        if (activeRequest !== request) {
+                            if (renderedFile.exists()) renderedFile.delete()
+                            return@startExport
+                        }
                         updateNotification(100, "Salvando na Galeria...")
-                        serviceScope.launch {
-                            val publishResult = runCatching {
-                                request.outputPublisher.publish(renderedFile, request.finalOutputFile)
+                        activePublishJob = serviceScope.launch {
+                            val publishResult = try {
+                                Result.success(
+                                    request.outputPublisher.publish(renderedFile, request.finalOutputFile)
+                                )
+                            } catch (ce: CancellationException) {
+                                if (renderedFile.exists()) renderedFile.delete()
+                                throw ce
+                            } catch (err: Throwable) {
+                                if (renderedFile.exists()) renderedFile.delete()
+                                Result.failure(err)
                             }
                             withContext(Dispatchers.Main) {
+                                activePublishJob = null
+                                if (activeRequest !== request) return@withContext
                                 activeRequest = null
                                 publishResult
                                     .onSuccess { published ->
                                         request.onCompleted(published)
                                     }
                                     .onFailure { err ->
-                                        if (renderedFile.exists()) renderedFile.delete()
                                         request.onFailed("Falha ao salvar MP4 final: ${err.message}")
                                     }
                                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -121,19 +143,26 @@ class ExportService : Service() {
     }
 
     private fun handleServiceTimeout() {
+        activePublishJob?.cancel()
+        activePublishJob = null
         exporter?.cancel()
         exporter = null
         val req = activeRequest
         activeRequest = null
+        req?.tempOutputFile?.takeIf(File::exists)?.delete()
         req?.onFailed("Tempo limite do serviço em segundo plano atingido. Tente novamente com a tela ativa.")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     private fun cancelActiveExport() {
+        activePublishJob?.cancel()
+        activePublishJob = null
         exporter?.cancel()
         exporter = null
+        val req = activeRequest
         activeRequest = null
+        req?.tempOutputFile?.takeIf(File::exists)?.delete()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -142,15 +171,21 @@ class ExportService : Service() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        activePublishJob?.cancel()
+        activePublishJob = null
         exporter?.cancel()
         exporter = null
+        activeRequest?.tempOutputFile?.takeIf(File::exists)?.delete()
         activeRequest = null
         serviceScope.cancel()
         super.onDestroy()
     }
 
     private fun promoteToForeground(progressPercent: Int) {
-        val notification = buildNotification(progressPercent, "Renderizando: $progressPercent%")
+        val text = "Renderizando: $progressPercent%"
+        lastNotifiedPercent = progressPercent
+        lastNotifiedText = text
+        val notification = buildNotification(progressPercent, text)
         when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM -> {
                 startForeground(
@@ -163,7 +198,7 @@ class ExportService : Service() {
                 startForeground(
                     NOTIFICATION_ID,
                     notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
                 )
             }
             else -> {
@@ -173,6 +208,9 @@ class ExportService : Service() {
     }
 
     private fun updateNotification(progressPercent: Int, text: String = "Renderizando: $progressPercent%") {
+        if (progressPercent == lastNotifiedPercent && text == lastNotifiedText) return
+        lastNotifiedPercent = progressPercent
+        lastNotifiedText = text
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         manager?.notify(NOTIFICATION_ID, buildNotification(progressPercent, text))
     }
