@@ -112,9 +112,10 @@ pub fn parse_amproj_bytes(zip_bytes: &[u8], fps: u32) -> Result<ParsedBeatSheet,
         });
     }
 
-    let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).map_err(|err| CoreError::ZipError {
-        detail: err.to_string(),
-    })?;
+    let mut archive =
+        ZipArchive::new(Cursor::new(zip_bytes)).map_err(|err| CoreError::ZipError {
+            detail: err.to_string(),
+        })?;
 
     if archive.len() > MAX_AMPROJ_ENTRIES {
         return Err(CoreError::SecurityLimitExceeded {
@@ -206,8 +207,7 @@ fn validate_zip_entry_path(name: &str) -> Result<(), CoreError> {
 }
 
 fn check_compression_ratio(compressed: u64, uncompressed: u64) -> Result<(), CoreError> {
-    if uncompressed > 4096
-        && (compressed == 0 || uncompressed / compressed > MAX_COMPRESSION_RATIO)
+    if uncompressed > 4096 && (compressed == 0 || uncompressed / compressed > MAX_COMPRESSION_RATIO)
     {
         return Err(CoreError::SecurityLimitExceeded {
             detail: "suspicious compression ratio (possible zip bomb)".to_string(),

@@ -87,9 +87,11 @@ pub fn inspect_mp4_reader<R: Read + Seek>(reader: &mut R) -> Result<Mp4Metadata,
 
         reader.seek(SeekFrom::Start(required.position))?;
         let mut buf = vec![0u8; to_read];
-        reader.read_exact(&mut buf).map_err(|err| CoreError::Mp4Inspect {
-            detail: format!("failed to read MP4 header bytes: {err}"),
-        })?;
+        reader
+            .read_exact(&mut buf)
+            .map_err(|err| CoreError::Mp4Inspect {
+                detail: format!("failed to read MP4 header bytes: {err}"),
+            })?;
 
         // Keep the `moov` box bytes if observed so we can extract tkhd rotation angle cleanly.
         if buf.len() >= 8 && &buf[4..8] == b"moov" {
@@ -152,7 +154,10 @@ pub fn inspect_mp4_reader<R: Read + Seek>(reader: &mut R) -> Result<Mp4Metadata,
             }
             let ts = u64::from(sample.track.timescale.get());
             let sample_ts_us = ticks_to_us(sample.timestamp, ts);
-            let sample_end_us = ticks_to_us(sample.timestamp.saturating_add(u64::from(sample.duration)), ts);
+            let sample_end_us = ticks_to_us(
+                sample.timestamp.saturating_add(u64::from(sample.duration)),
+                ts,
+            );
             max_sample_end_us = max_sample_end_us.max(sample_end_us);
 
             if sample.keyframe && keyframes_us.len() < MAX_KEYFRAMES {
@@ -266,7 +271,9 @@ fn scan_trak_for_tkhd_rotation(trak_payload: &[u8]) -> Option<u16> {
                 let b =
                     i32::from_be_bytes(body[matrix_offset + 4..matrix_offset + 8].try_into().ok()?);
                 let c = i32::from_be_bytes(
-                    body[matrix_offset + 12..matrix_offset + 16].try_into().ok()?,
+                    body[matrix_offset + 12..matrix_offset + 16]
+                        .try_into()
+                        .ok()?,
                 );
                 let deg = match (a.signum(), b.signum(), c.signum()) {
                     (0, 1, -1) => 90,

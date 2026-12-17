@@ -71,18 +71,22 @@ pub fn detect_beats_pcm(
     let points = ((clean.len() as u64 * ANALYSIS_POINTS_PER_SEC) / u64::from(sample_rate))
         .clamp(4, clean.len() as u64) as usize;
 
-    let overview = waveform_overview(&clean, sample_rate, points).map_err(|err| {
-        CoreError::AudioAnalysis {
+    let overview =
+        waveform_overview(&clean, sample_rate, points).map_err(|err| CoreError::AudioAnalysis {
             detail: err.to_string(),
-        }
-    })?;
+        })?;
 
     // Estimate global BPM using stratum-dsp (skips key detection for speed).
     let bpm = analyze_bpm(&clean, sample_rate, &AnalysisConfig::default())
         .map(|res| if res.bpm.is_finite() { res.bpm } else { 0.0 })
         .unwrap_or(0.0);
 
-    let onsets = extract_kick_prioritized_onsets(&overview.low, &overview.mid, &overview.high, overview.seconds_per_point);
+    let onsets = extract_kick_prioritized_onsets(
+        &overview.low,
+        &overview.mid,
+        &overview.high,
+        overview.seconds_per_point,
+    );
 
     Ok(BeatAnalysisResult { bpm, onsets })
 }
@@ -128,10 +132,8 @@ fn extract_kick_prioritized_onsets(
         let start = i.saturating_sub(window);
         let end = (i + window + 1).min(n);
 
-        let local_kick_mean =
-            kick_flux[start..end].iter().sum::<f32>() / (end - start) as f32;
-        let local_sec_mean =
-            sec_flux[start..end].iter().sum::<f32>() / (end - start) as f32;
+        let local_kick_mean = kick_flux[start..end].iter().sum::<f32>() / (end - start) as f32;
+        let local_sec_mean = sec_flux[start..end].iter().sum::<f32>() / (end - start) as f32;
 
         let is_kick_peak = kick_flux[i] > kick_flux[i - 1]
             && kick_flux[i] >= kick_flux[i + 1]
@@ -319,8 +321,7 @@ mod tests {
             "expected offbeat secondary onsets to be detected"
         );
 
-        let avg_kick_strength =
-            kicks.iter().map(|k| k.strength).sum::<f32>() / kicks.len() as f32;
+        let avg_kick_strength = kicks.iter().map(|k| k.strength).sum::<f32>() / kicks.len() as f32;
         let avg_sec_strength =
             secondaries.iter().map(|s| s.strength).sum::<f32>() / secondaries.len() as f32;
         assert!(
@@ -361,7 +362,9 @@ mod tests {
 
         let peaks = compute_waveform_peaks(&dirty, 4);
         assert_eq!(peaks.len(), 4);
-        assert!(peaks.iter().all(|p| p.is_finite() && *p >= 0.0 && *p <= 1.0));
+        assert!(peaks
+            .iter()
+            .all(|p| p.is_finite() && *p >= 0.0 && *p <= 1.0));
     }
 
     #[test]

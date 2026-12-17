@@ -215,7 +215,10 @@ fn parse_semver_tuple(raw: &str) -> Result<(u64, u64, u64), CoreError> {
 fn decode_hex_32(hex: &str) -> Result<[u8; 32], CoreError> {
     if hex.len() != 64 {
         return Err(CoreError::UpdateValidation {
-            detail: format!("expected 64-character SHA-256 hex string, got {} chars", hex.len()),
+            detail: format!(
+                "expected 64-character SHA-256 hex string, got {} chars",
+                hex.len()
+            ),
         });
     }
     let mut out = [0u8; 32];

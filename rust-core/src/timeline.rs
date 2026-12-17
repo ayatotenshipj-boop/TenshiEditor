@@ -689,8 +689,8 @@ mod tests {
             has_hw_hevc: true,
             has_hw_av1: true,
         };
-        let smooth = build_export_plan(&proj, with_av1, ExportProfile::SmoothEditing)
-            .expect("smooth plan");
+        let smooth =
+            build_export_plan(&proj, with_av1, ExportProfile::SmoothEditing).expect("smooth plan");
         assert_eq!(smooth.width, 1080);
         assert_eq!(smooth.height, 1440);
         assert_eq!(smooth.fps, 60);
