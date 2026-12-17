@@ -16,27 +16,50 @@ import com.tenshieditor.core.SlotKind
 import com.tenshieditor.core.SplitAxis
 import com.tenshieditor.core.TimelineSlot
 import com.tenshieditor.core.VideoCodec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ExportViewModelTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
     private fun sampleProject(): ProjectState {
         val clip = ClipRef("c1", "content://video/1", 5_000_000L, 1920u, 1080u, 0u, listOf(0L))
         return ProjectState(
+            schemaVersion = 2u,
             id = "p1",
             name = "Test",
             aspectRatio = AspectRatio.RATIO3X4,
@@ -47,11 +70,15 @@ class ExportViewModelTest {
             updatedAtEpochMs = 0L,
             boxes = listOf(ClipBox("b1", "Caixa 1", clip, clip, SplitAxis.TOP_BOTTOM)),
             slots = listOf(TimelineSlot("s0", 0L, 60L, SlotKind.BoxSplit("b1"))),
+            beatMarkerFrames = emptyList(),
+            waveformPeaks = emptyList(),
+            detectedBpm = 0f,
+            beatSensitivity = 0.45f,
         )
     }
 
     @Test
-    fun export_cancel_or_error_deletes_partial_output_file_and_resets_state() {
+    fun export_cancel_or_error_deletes_partial_output_file_and_resets_state() = runTest(testDispatcher) {
         val cacheManager = CacheManager(tempFolder.newFolder("export_cache"))
         val settingsRepo = object : SettingsRepository {
             private val flow = MutableStateFlow(AppSettings())
@@ -82,8 +109,16 @@ class ExportViewModelTest {
             override fun cancel() {}
         }
 
-        val vm = ExportViewModel(FakeCoreBridge(), detector, settingsRepo, cacheManager, runner)
+        val vm = ExportViewModel(
+            coreBridge = FakeCoreBridge(),
+            codecDetector = detector,
+            settingsRepository = settingsRepo,
+            cacheManager = cacheManager,
+            exportRunner = runner,
+            ioDispatcher = testDispatcher,
+        )
         vm.startExport(sampleProject(), File(tempFolder.root, "final.mp4"))
+        advanceUntilIdle()
 
         val temp = requireNotNull(writtenTempFile)
         assertFalse("partial output file must be deleted on error", temp.exists())
@@ -92,7 +127,7 @@ class ExportViewModelTest {
     }
 
     @Test
-    fun export_completion_moves_file_out_of_disposable_cache_to_final_output() {
+    fun export_completion_moves_file_out_of_disposable_cache_to_final_output() = runTest(testDispatcher) {
         val cacheManager = CacheManager(tempFolder.newFolder("export_cache_ok"))
         val settingsRepo = object : SettingsRepository {
             private val flow = MutableStateFlow(AppSettings())
@@ -123,9 +158,17 @@ class ExportViewModelTest {
             override fun cancel() {}
         }
 
-        val vm = ExportViewModel(FakeCoreBridge(), detector, settingsRepo, cacheManager, runner)
+        val vm = ExportViewModel(
+            coreBridge = FakeCoreBridge(),
+            codecDetector = detector,
+            settingsRepository = settingsRepo,
+            cacheManager = cacheManager,
+            exportRunner = runner,
+            ioDispatcher = testDispatcher,
+        )
         val destination = File(tempFolder.newFolder("movies"), "exported.mp4")
         vm.startExport(sampleProject(), destination)
+        advanceUntilIdle()
 
         assertTrue("final file must exist outside cache", destination.exists())
         assertEquals(destination.absolutePath, vm.state.value.completedFilePath)

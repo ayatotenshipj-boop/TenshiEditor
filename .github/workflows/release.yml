@@ -66,7 +66,7 @@ jobs:
           printf '%s' "${KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/release.jks"
           echo "TENSHI_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "${GITHUB_ENV}"
 
-      - name: Build signed release APK
+      - name: Run Android tests, lint, and build signed release APK
         working-directory: android
         env:
           TENSHI_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -74,17 +74,35 @@ jobs:
           TENSHI_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           REPO_SLUG: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
-          RUN_NUM: ${{ github.run_number }}
         run: |
-          gradle :app:assembleRelease \
+          SEMVER="${RELEASE_TAG#v}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "${SEMVER%%-*}"
+          VERSION_CODE=$(( ${MAJOR:-0} * 10000 + ${MINOR:-0} * 100 + ${PATCH:-0} ))
+          if [ "${VERSION_CODE}" -lt 2 ]; then
+            VERSION_CODE=2
+          fi
+          echo "Resolved deterministic versionCode=${VERSION_CODE} for ${RELEASE_TAG}"
+          gradle :app:testDebugUnitTest :app:lintDebug :app:assembleRelease \
             "-PTENSHI_GITHUB_REPO=${REPO_SLUG}" \
             "-PTENSHI_VERSION_NAME=${RELEASE_TAG}" \
-            "-PTENSHI_VERSION_CODE=${RUN_NUM}" \
+            "-PTENSHI_VERSION_CODE=${VERSION_CODE}" \
             --stacktrace
 
       - name: Shred temporary keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/release.jks"
+
+      - name: Verify R8 release APK preserves JNA and UniFFI bridge symbols
+        run: |
+          RELEASE_APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          DEXDUMP=$(find "${ANDROID_SDK_ROOT}/build-tools" -name "dexdump" | sort -V | tail -n 1)
+          mkdir -p /tmp/apk-release-r8-check
+          unzip -o "${RELEASE_APK}" "classes*.dex" -d /tmp/apk-release-r8-check
+          "${DEXDUMP}" -f /tmp/apk-release-r8-check/classes*.dex > /tmp/apk-release-r8-check/classes.txt
+          grep -q "Lcom/sun/jna/Native;" /tmp/apk-release-r8-check/classes.txt
+          grep -q "Lcom/sun/jna/NativeMapped;" /tmp/apk-release-r8-check/classes.txt
+          grep -q "Lcom/tenshieditor/core/UniffiLib;" /tmp/apk-release-r8-check/classes.txt
+          echo "R8 JNA + UniFFI symbol verification PASSED."
 
       - name: Verify 16 KB ELF alignment for ALL .so libraries inside release APK
         env:
@@ -96,7 +114,13 @@ jobs:
           unzip -o "${APK_SRC}" "lib/arm64-v8a/*.so" -d /tmp/apk-release-so-check
           for so in /tmp/apk-release-so-check/lib/arm64-v8a/*.so; do
             echo "Checking 16 KB alignment: ${so}"
-            "${LLVM_OBJDUMP}" -p "${so}" | grep -E "LOAD.*align 2\*\*14"
+            LOAD_LINES=$("${LLVM_OBJDUMP}" -p "${so}" | grep "LOAD")
+            echo "${LOAD_LINES}"
+            echo "${LOAD_LINES}" | grep -Eq "align 2\*\*(1[4-9]|[2-9][0-9])"
+            if echo "${LOAD_LINES}" | grep -Eq "align 2\*\*([0-9]|1[0-3])([^0-9]|$)"; then
+              echo "::error::${so} contains LOAD segment with < 16 KB alignment!"
+              exit 1
+            fi
           done
 
       - name: Prepare release artifacts + SHA-256 checksum

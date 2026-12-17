@@ -27,6 +27,49 @@ pub struct BeatAnalysisResult {
     pub onsets: Vec<BeatOnset>,
 }
 
+/// Decodes little-endian signed 16-bit mono PCM bytes directly in native Rust memory
+/// (avoiding JVM boxed `List<Float>` allocation spikes) and runs beat detection.
+pub fn detect_beats_pcm_i16_bytes(
+    pcm_i16_le: &[u8],
+    sample_rate: u32,
+) -> Result<BeatAnalysisResult, CoreError> {
+    let sample_count = pcm_i16_le.len() / 2;
+    let mut samples = Vec::with_capacity(sample_count);
+    for chunk in pcm_i16_le.chunks_exact(2) {
+        let s = i16::from_le_bytes([chunk[0], chunk[1]]);
+        samples.push((f32::from(s) / 32_768.0).clamp(-1.0, 1.0));
+    }
+    detect_beats_pcm(&samples, sample_rate)
+}
+
+/// Computes normalized waveform peaks directly from packed little-endian PCM16 bytes.
+pub fn compute_waveform_peaks_i16_bytes(pcm_i16_le: &[u8], bucket_count: u32) -> Vec<f32> {
+    let buckets = bucket_count as usize;
+    if buckets == 0 {
+        return Vec::new();
+    }
+    let sample_count = pcm_i16_le.len() / 2;
+    if sample_count == 0 {
+        return vec![0.0; buckets];
+    }
+
+    let mut peaks = vec![0.0_f32; buckets];
+    for (b, slot) in peaks.iter_mut().enumerate() {
+        let start = (b * sample_count) / buckets;
+        let end = (((b + 1) * sample_count) / buckets)
+            .max(start + 1)
+            .min(sample_count);
+        let mut peak_i32: i32 = 0;
+        for idx in start..end {
+            let offset = idx * 2;
+            let s = i16::from_le_bytes([pcm_i16_le[offset], pcm_i16_le[offset + 1]]);
+            peak_i32 = peak_i32.max(i32::from(s).abs());
+        }
+        *slot = (peak_i32 as f32 / 32_768.0).clamp(0.0, 1.0);
+    }
+    peaks
+}
+
 /// Analyzes mono PCM audio samples (`[-1.0, 1.0]`) locally in Rust, prioritizing
 /// low-frequency Kicks (< 200 Hz) over secondary mid/high transients (snares/hats).
 pub fn detect_beats_pcm(
@@ -135,24 +178,27 @@ fn extract_kick_prioritized_onsets(
         let local_kick_mean = kick_flux[start..end].iter().sum::<f32>() / (end - start) as f32;
         let local_sec_mean = sec_flux[start..end].iter().sum::<f32>() / (end - start) as f32;
 
+        let kick_norm = kick_flux[i] / max_kick_flux.max(1e-6);
+        let sec_norm = sec_flux[i] / max_sec_flux.max(1e-6);
+
         let is_kick_peak = kick_flux[i] > kick_flux[i - 1]
             && kick_flux[i] >= kick_flux[i + 1]
             && kick_flux[i] > local_kick_mean * 1.6
-            && kick_flux[i] > global_max * 0.12;
+            && kick_flux[i] > max_kick_flux * 0.14;
 
         let is_sec_peak = sec_flux[i] > sec_flux[i - 1]
             && sec_flux[i] >= sec_flux[i + 1]
             && sec_flux[i] > local_sec_mean * 1.6
             && sec_flux[i] > global_max * 0.08;
 
-        if is_kick_peak && kick_flux[i] >= sec_flux[i] * 0.85 {
+        if is_kick_peak && kick_norm >= sec_norm * 0.75 {
             // Boost kick strength into [0.55, 1.0] so kicks naturally dominate low/mid sensitivity.
-            let norm = (kick_flux[i] / max_kick_flux.max(1e-6)).clamp(0.0, 1.0);
+            let norm = kick_norm.clamp(0.0, 1.0);
             let strength = (0.55 + 0.45 * norm).clamp(0.0, 1.0);
             raw_peaks.push((i, strength, OnsetBand::Kick));
         } else if is_sec_peak {
             // Secondary transients occupy [0.05, 0.54] unless extraordinarily louder than kicks.
-            let norm = (sec_flux[i] / max_sec_flux.max(1e-6)).clamp(0.0, 1.0);
+            let norm = sec_norm.clamp(0.0, 1.0);
             let strength = (0.05 + 0.49 * norm).clamp(0.0, 0.54);
             raw_peaks.push((i, strength, OnsetBand::Secondary));
         }
@@ -372,6 +418,33 @@ mod tests {
         let pcm = synthesize_kick_and_snare_track(44_100, 2);
         let peaks = compute_waveform_peaks(&pcm, 100);
         assert_eq!(peaks.len(), 100);
+        assert!(peaks.iter().all(|p| *p >= 0.0 && *p <= 1.0));
+        assert!(peaks.iter().any(|p| *p > 0.5));
+    }
+
+    #[test]
+    fn packed_pcm16_bytes_match_f32_detection_and_waveform_peaks() {
+        let sr = 22_050;
+        let pcm = synthesize_kick_and_snare_track(sr, 4);
+        let mut bytes = Vec::with_capacity(pcm.len() * 2);
+        for &s in &pcm {
+            let quantized = (s.clamp(-1.0, 1.0) * 32_767.0).round() as i16;
+            bytes.extend_from_slice(&quantized.to_le_bytes());
+        }
+
+        let res = detect_beats_pcm_i16_bytes(&bytes, sr).expect("pcm16 analysis ok");
+        let kick_count = res
+            .onsets
+            .iter()
+            .filter(|o| o.band == OnsetBand::Kick)
+            .count();
+        assert!(
+            kick_count >= 5,
+            "expected >= 5 kicks from PCM16 bytes, got {kick_count}"
+        );
+
+        let peaks = compute_waveform_peaks_i16_bytes(&bytes, 120);
+        assert_eq!(peaks.len(), 120);
         assert!(peaks.iter().all(|p| *p >= 0.0 && *p <= 1.0));
         assert!(peaks.iter().any(|p| *p > 0.5));
     }

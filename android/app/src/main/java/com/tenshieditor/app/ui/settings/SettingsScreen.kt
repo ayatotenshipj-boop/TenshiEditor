@@ -5,13 +5,17 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -21,6 +25,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -37,6 +42,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tenshieditor.app.data.AnimationPreference
@@ -87,7 +94,7 @@ fun SettingsRoute(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreenContent(
     state: SettingsUiState,
@@ -102,7 +109,13 @@ fun SettingsScreenContent(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Configurações") },
+                title = {
+                    Text(
+                        text = "Configurações",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = TenshiBackground),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -126,7 +139,11 @@ fun SettingsScreenContent(
             SectionTitle("Renderização e Codecs")
 
             Text("Codec padrão", style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 FilterChip(
                     selected = state.settings.defaultCodec == VideoCodec.H264,
                     onClick = { onEvent(SettingsUiEvent.SetDefaultCodec(VideoCodec.H264)) },
@@ -147,7 +164,11 @@ fun SettingsScreenContent(
             }
 
             Text("Qualidade do Preview", style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 FilterChip(
                     selected = state.settings.previewQuality == PreviewQuality.LIGHT_540P,
                     onClick = { onEvent(SettingsUiEvent.SetPreviewQuality(PreviewQuality.LIGHT_540P)) },
@@ -166,7 +187,11 @@ fun SettingsScreenContent(
             }
 
             Text("Perfil de exportação para reedição", style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 FilterChip(
                     selected = state.settings.exportProfile == ExportProfile.COMPACT,
                     onClick = { onEvent(SettingsUiEvent.SetExportProfile(ExportProfile.COMPACT)) },
@@ -189,7 +214,11 @@ fun SettingsScreenContent(
             HorizontalDivider(color = TenshiBorder)
             SectionTitle("Interface e Animações")
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 FilterChip(
                     selected = state.settings.animationPreference == AnimationPreference.FULL,
                     onClick = { onEvent(SettingsUiEvent.SetAnimationPreference(AnimationPreference.FULL)) },
@@ -233,7 +262,11 @@ fun SettingsScreenContent(
                 color = TenshiTextSecondary,
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 CacheLimitPreset.entries.forEach { preset ->
                     FilterChip(
                         selected = state.settings.cacheLimit == preset,
@@ -254,10 +287,14 @@ fun SettingsScreenContent(
             SectionTitle("Atualização e Sistema")
 
             Text(
-                text = "Versão atual: ${state.appVersion}",
+                text = "Versão atual: v${state.appVersion}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TenshiTextSecondary,
             )
+
+            if (state.isCheckingUpdate) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
 
             state.updateStatusMessage?.let { msg ->
                 Text(text = msg, style = MaterialTheme.typography.bodyMedium)
@@ -272,7 +309,9 @@ fun SettingsScreenContent(
                     }
                 },
                 enabled = !state.isCheckingUpdate,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
             ) {
                 Text(
                     if (state.availableUpdate != null) {
@@ -312,8 +351,16 @@ private fun ToggleRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = MaterialTheme.typography.bodyMedium)
@@ -323,7 +370,7 @@ private fun ToggleRow(
                 color = TenshiTextSecondary,
             )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 

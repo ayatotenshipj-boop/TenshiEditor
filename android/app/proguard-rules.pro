@@ -1,18 +1,19 @@
-# Minimal audited R8 keep rules for TenshiEditor.
+# Audited R8 keep rules for TenshiEditor (R8 full mode safe).
 # Media3, Compose, and AndroidX ship their own consumer keep rules.
 
-# JNA / UniFFI native bridge structures accessed via reflection from libtenshi_core.so
--keep class com.sun.jna.Native { *; }
--keep class com.sun.jna.Pointer { *; }
--keep class com.sun.jna.Library { *; }
--keep class com.sun.jna.Callback { *; }
--keep class * extends com.sun.jna.Structure { *; }
--keep class * implements com.sun.jna.Library { *; }
--keep class * implements com.sun.jna.Callback { *; }
--keep interface com.tenshieditor.core.UniffiLib { *; }
--keep interface com.tenshieditor.core.IntegrityCheckingUniffiLib { *; }
--keep interface com.tenshieditor.core.UniffiForeignFuture* { *; }
+# JNA (net.java.dev.jna:jna@aar ships without consumer proguard rules).
+# Keeping all com.sun.jna.** + reflection annotations prevents R8 from stripping
+# NativeMapped, ByReference, Structure$FieldOrder, or Native.fromNative().
+-keep class com.sun.jna.** { *; }
+-keepclassmembers class * extends com.sun.jna.** { *; }
+-keepclassmembers class * implements com.sun.jna.** { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+
+# UniFFI generated Kotlin FFI bridge classes, structs, and callbacks
+-keep class com.tenshieditor.core.** { *; }
+
 -dontwarn java.awt.**
 -dontwarn javax.swing.**
 -dontwarn java.beans.**
 -dontwarn java.lang.management.**
+-dontwarn com.sun.jna.**

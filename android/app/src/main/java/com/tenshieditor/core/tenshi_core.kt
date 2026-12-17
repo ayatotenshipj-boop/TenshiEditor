@@ -747,6 +747,12 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -768,15 +774,21 @@ fun uniffi_tenshi_core_checksum_func_ffi_build_contiguous_slots_from_beats(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_build_export_plan(
 ): Short
+fun uniffi_tenshi_core_checksum_func_ffi_clamp_crop_transform(
+): Short
 fun uniffi_tenshi_core_checksum_func_ffi_clamp_slip_frame(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_compute_box_split_rects(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_compute_waveform_peaks(
 ): Short
+fun uniffi_tenshi_core_checksum_func_ffi_compute_waveform_peaks_i16_bytes(
+): Short
 fun uniffi_tenshi_core_checksum_func_ffi_deserialize_project_json(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_detect_beats_pcm(
+): Short
+fun uniffi_tenshi_core_checksum_func_ffi_detect_beats_pcm_i16_bytes(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_filter_onsets_by_sensitivity(
 ): Short
@@ -849,15 +861,21 @@ fun uniffi_tenshi_core_fn_func_ffi_build_contiguous_slots_from_beats(`beatFrames
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_build_export_plan(`project`: RustBuffer.ByValue,`caps`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_tenshi_core_fn_func_ffi_clamp_crop_transform(`crop`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_clamp_slip_frame(`requestedSlip`: Long,`clipDurationUs`: Long,`slotFrames`: Long,`fps`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
 fun uniffi_tenshi_core_fn_func_ffi_compute_box_split_rects(`canvasW`: Int,`canvasH`: Int,`axis`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_compute_waveform_peaks(`monoSamples`: RustBuffer.ByValue,`bucketCount`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_tenshi_core_fn_func_ffi_compute_waveform_peaks_i16_bytes(`pcmI16Le`: RustBuffer.ByValue,`bucketCount`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_deserialize_project_json(`json`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_detect_beats_pcm(`monoSamples`: RustBuffer.ByValue,`sampleRate`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_tenshi_core_fn_func_ffi_detect_beats_pcm_i16_bytes(`pcmI16Le`: RustBuffer.ByValue,`sampleRate`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_filter_onsets_by_sensitivity(`onsets`: RustBuffer.ByValue,`sensitivity`: Float,`fps`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1014,6 +1032,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_tenshi_core_checksum_func_ffi_build_export_plan() != 60451.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_clamp_crop_transform() != 46433.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_clamp_slip_frame() != 2763.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1023,10 +1044,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_waveform_peaks() != 54682.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_waveform_peaks_i16_bytes() != 292.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_deserialize_project_json() != 8451.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_detect_beats_pcm() != 63588.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_detect_beats_pcm_i16_bytes() != 47049.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_filter_onsets_by_sensitivity() != 441.toShort()) {
@@ -1840,6 +1867,7 @@ public object FfiConverterTypePixelRect: FfiConverterRustBuffer<PixelRect> {
 
 
 data class ProjectState (
+    var `schemaVersion`: kotlin.UInt, 
     var `id`: kotlin.String, 
     var `name`: kotlin.String, 
     var `aspectRatio`: AspectRatio, 
@@ -1849,7 +1877,11 @@ data class ProjectState (
     var `audioIsAacCompatible`: kotlin.Boolean, 
     var `updatedAtEpochMs`: kotlin.Long, 
     var `boxes`: List<ClipBox>, 
-    var `slots`: List<TimelineSlot>
+    var `slots`: List<TimelineSlot>, 
+    var `beatMarkerFrames`: List<kotlin.Long>, 
+    var `waveformPeaks`: List<kotlin.Float>, 
+    var `detectedBpm`: kotlin.Float, 
+    var `beatSensitivity`: kotlin.Float
 ) {
     
     companion object
@@ -1861,6 +1893,7 @@ data class ProjectState (
 public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState> {
     override fun read(buf: ByteBuffer): ProjectState {
         return ProjectState(
+            FfiConverterUInt.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterTypeAspectRatio.read(buf),
@@ -1871,10 +1904,15 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterLong.read(buf),
             FfiConverterSequenceTypeClipBox.read(buf),
             FfiConverterSequenceTypeTimelineSlot.read(buf),
+            FfiConverterSequenceLong.read(buf),
+            FfiConverterSequenceFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
         )
     }
 
     override fun allocationSize(value: ProjectState) = (
+            FfiConverterUInt.allocationSize(value.`schemaVersion`) +
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterTypeAspectRatio.allocationSize(value.`aspectRatio`) +
@@ -1884,10 +1922,15 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterBoolean.allocationSize(value.`audioIsAacCompatible`) +
             FfiConverterLong.allocationSize(value.`updatedAtEpochMs`) +
             FfiConverterSequenceTypeClipBox.allocationSize(value.`boxes`) +
-            FfiConverterSequenceTypeTimelineSlot.allocationSize(value.`slots`)
+            FfiConverterSequenceTypeTimelineSlot.allocationSize(value.`slots`) +
+            FfiConverterSequenceLong.allocationSize(value.`beatMarkerFrames`) +
+            FfiConverterSequenceFloat.allocationSize(value.`waveformPeaks`) +
+            FfiConverterFloat.allocationSize(value.`detectedBpm`) +
+            FfiConverterFloat.allocationSize(value.`beatSensitivity`)
     )
 
     override fun write(value: ProjectState, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`schemaVersion`, buf)
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`name`, buf)
             FfiConverterTypeAspectRatio.write(value.`aspectRatio`, buf)
@@ -1898,6 +1941,10 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterLong.write(value.`updatedAtEpochMs`, buf)
             FfiConverterSequenceTypeClipBox.write(value.`boxes`, buf)
             FfiConverterSequenceTypeTimelineSlot.write(value.`slots`, buf)
+            FfiConverterSequenceLong.write(value.`beatMarkerFrames`, buf)
+            FfiConverterSequenceFloat.write(value.`waveformPeaks`, buf)
+            FfiConverterFloat.write(value.`detectedBpm`, buf)
+            FfiConverterFloat.write(value.`beatSensitivity`, buf)
     }
 }
 
@@ -2358,13 +2405,16 @@ sealed class ExportSlotKind {
     
     data class BoxSplit(
         val `clipAUri`: kotlin.String, 
+        val `clipADurationUs`: kotlin.Long, 
         val `clipBUri`: kotlin.String, 
+        val `clipBDurationUs`: kotlin.Long, 
         val `geometry`: BoxSplitGeometry) : ExportSlotKind() {
         companion object
     }
     
     data class Winner(
         val `clipUri`: kotlin.String, 
+        val `clipDurationUs`: kotlin.Long, 
         val `slipUs`: kotlin.Long, 
         val `crop`: CropTransform) : ExportSlotKind() {
         companion object
@@ -2383,11 +2433,14 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
         return when(buf.getInt()) {
             1 -> ExportSlotKind.BoxSplit(
                 FfiConverterString.read(buf),
+                FfiConverterLong.read(buf),
                 FfiConverterString.read(buf),
+                FfiConverterLong.read(buf),
                 FfiConverterTypeBoxSplitGeometry.read(buf),
                 )
             2 -> ExportSlotKind.Winner(
                 FfiConverterString.read(buf),
+                FfiConverterLong.read(buf),
                 FfiConverterLong.read(buf),
                 FfiConverterTypeCropTransform.read(buf),
                 )
@@ -2401,7 +2454,9 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
             (
                 4UL
                 + FfiConverterString.allocationSize(value.`clipAUri`)
+                + FfiConverterLong.allocationSize(value.`clipADurationUs`)
                 + FfiConverterString.allocationSize(value.`clipBUri`)
+                + FfiConverterLong.allocationSize(value.`clipBDurationUs`)
                 + FfiConverterTypeBoxSplitGeometry.allocationSize(value.`geometry`)
             )
         }
@@ -2410,6 +2465,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
             (
                 4UL
                 + FfiConverterString.allocationSize(value.`clipUri`)
+                + FfiConverterLong.allocationSize(value.`clipDurationUs`)
                 + FfiConverterLong.allocationSize(value.`slipUs`)
                 + FfiConverterTypeCropTransform.allocationSize(value.`crop`)
             )
@@ -2421,13 +2477,16 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
             is ExportSlotKind.BoxSplit -> {
                 buf.putInt(1)
                 FfiConverterString.write(value.`clipAUri`, buf)
+                FfiConverterLong.write(value.`clipADurationUs`, buf)
                 FfiConverterString.write(value.`clipBUri`, buf)
+                FfiConverterLong.write(value.`clipBDurationUs`, buf)
                 FfiConverterTypeBoxSplitGeometry.write(value.`geometry`, buf)
                 Unit
             }
             is ExportSlotKind.Winner -> {
                 buf.putInt(2)
                 FfiConverterString.write(value.`clipUri`, buf)
+                FfiConverterLong.write(value.`clipDurationUs`, buf)
                 FfiConverterLong.write(value.`slipUs`, buf)
                 FfiConverterTypeCropTransform.write(value.`crop`, buf)
                 Unit
@@ -2942,6 +3001,15 @@ public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<
     )
     }
     
+ fun `ffiClampCropTransform`(`crop`: CropTransform): CropTransform {
+            return FfiConverterTypeCropTransform.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_clamp_crop_transform(
+        FfiConverterTypeCropTransform.lower(`crop`),_status)
+}
+    )
+    }
+    
  fun `ffiClampSlipFrame`(`requestedSlip`: kotlin.Long, `clipDurationUs`: kotlin.Long, `slotFrames`: kotlin.Long, `fps`: kotlin.UInt): kotlin.Long {
             return FfiConverterLong.lift(
     uniffiRustCall() { _status ->
@@ -2970,6 +3038,15 @@ public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<
     )
     }
     
+ fun `ffiComputeWaveformPeaksI16Bytes`(`pcmI16Le`: kotlin.ByteArray, `bucketCount`: kotlin.UInt): List<kotlin.Float> {
+            return FfiConverterSequenceFloat.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_compute_waveform_peaks_i16_bytes(
+        FfiConverterByteArray.lower(`pcmI16Le`),FfiConverterUInt.lower(`bucketCount`),_status)
+}
+    )
+    }
+    
 
     @Throws(CoreException::class) fun `ffiDeserializeProjectJson`(`json`: kotlin.String): ProjectState {
             return FfiConverterTypeProjectState.lift(
@@ -2986,6 +3063,16 @@ public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<
     uniffiRustCallWithError(CoreException) { _status ->
     UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_detect_beats_pcm(
         FfiConverterSequenceFloat.lower(`monoSamples`),FfiConverterUInt.lower(`sampleRate`),_status)
+}
+    )
+    }
+    
+
+    @Throws(CoreException::class) fun `ffiDetectBeatsPcmI16Bytes`(`pcmI16Le`: kotlin.ByteArray, `sampleRate`: kotlin.UInt): BeatAnalysisResult {
+            return FfiConverterTypeBeatAnalysisResult.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_detect_beats_pcm_i16_bytes(
+        FfiConverterByteArray.lower(`pcmI16Le`),FfiConverterUInt.lower(`sampleRate`),_status)
 }
     )
     }

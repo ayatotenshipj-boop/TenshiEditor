@@ -2,11 +2,17 @@ package com.tenshieditor.app.ui.create
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -14,10 +20,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -28,7 +36,7 @@ import com.tenshieditor.core.DeviceCapabilities
 import com.tenshieditor.core.Fps
 import com.tenshieditor.core.VideoCodec
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun NewProjectSheet(
     capabilities: DeviceCapabilities,
@@ -37,7 +45,8 @@ fun NewProjectSheet(
     onConfirm: (name: String, aspectRatio: AspectRatio, fps: Fps, codec: VideoCodec) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var projectName by remember { mutableStateOf("") }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var projectName by rememberSaveable { mutableStateOf("") }
     var aspectRatio by remember { mutableStateOf(AspectRatio.RATIO3X4) }
     var fps by remember { mutableStateOf(Fps.FPS60) }
     var codec by remember(defaultCodec, capabilities) {
@@ -52,12 +61,16 @@ fun NewProjectSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = TenshiSurface,
         modifier = modifier,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -73,11 +86,15 @@ fun NewProjectSheet(
             )
 
             Text("Proporção", style = MaterialTheme.typography.labelMedium, color = TenshiTextSecondary)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 FilterChip(
                     selected = aspectRatio == AspectRatio.RATIO3X4,
                     onClick = { aspectRatio = AspectRatio.RATIO3X4 },
-                    label = { Text("3:4 (1080×1440) • Recomendada") },
+                    label = { Text("3:4 (1080×1440) • Padrão") },
                 )
                 FilterChip(
                     selected = aspectRatio == AspectRatio.RATIO4X5,
@@ -87,7 +104,11 @@ fun NewProjectSheet(
             }
 
             Text("FPS", style = MaterialTheme.typography.labelMedium, color = TenshiTextSecondary)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 FilterChip(
                     selected = fps == Fps.FPS30,
                     onClick = { fps = Fps.FPS30 },
@@ -101,7 +122,11 @@ fun NewProjectSheet(
             }
 
             Text("Codec de saída", style = MaterialTheme.typography.labelMedium, color = TenshiTextSecondary)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 FilterChip(
                     selected = codec == VideoCodec.H264,
                     onClick = { codec = VideoCodec.H264 },
@@ -131,12 +156,14 @@ fun NewProjectSheet(
 
             Button(
                 onClick = { onConfirm(projectName, aspectRatio, fps, codec) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
             ) {
                 Text("Criar projeto")
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 }

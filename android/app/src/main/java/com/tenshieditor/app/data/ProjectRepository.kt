@@ -66,6 +66,7 @@ class FileProjectRepository(
         val existingCount = listProjects().size
         val resolvedName = name.trim().ifEmpty { "Projeto ${existingCount + 1}" }
         val project = ProjectState(
+            schemaVersion = 2u,
             id = UUID.randomUUID().toString(),
             name = resolvedName,
             aspectRatio = aspectRatio,
@@ -76,6 +77,10 @@ class FileProjectRepository(
             updatedAtEpochMs = clockMs(),
             boxes = emptyList(),
             slots = emptyList(),
+            beatMarkerFrames = emptyList(),
+            waveformPeaks = emptyList(),
+            detectedBpm = 0f,
+            beatSensitivity = 0.45f,
         )
         writeProjectAtomic(project)
         project

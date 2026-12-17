@@ -37,7 +37,7 @@ data class SettingsUiState(
     val isCheckingUpdate: Boolean = false,
     val availableUpdate: UpdateInfo? = null,
     val updateStatusMessage: String? = null,
-    val appVersion: String = "0.1.0",
+    val appVersion: String = "0.2.0",
 )
 
 sealed interface SettingsUiEvent {

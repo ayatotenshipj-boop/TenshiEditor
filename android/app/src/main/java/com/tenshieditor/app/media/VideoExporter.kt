@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -13,6 +14,7 @@ import androidx.media3.common.OverlaySettings
 import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.StaticOverlaySettings
@@ -46,12 +48,40 @@ interface VideoExportRunner {
 }
 
 /**
+ * Single-pass OpenGL center-crop effect that always outputs constant [canvasWidth]x[canvasHeight]
+ * textures pre-compensated for `DefaultVideoCompositor`'s `(slotWidth/canvasWidth, slotHeight/canvasHeight)`
+ * scale. Eliminates both 2x BoxSplit aspect stretching and mid-stream GL texture reallocation.
+ */
+@UnstableApi
+class SlotCenterCropToCanvasEffect(
+    private val slotWidth: Int,
+    private val slotHeight: Int,
+    private val canvasWidth: Int,
+    private val canvasHeight: Int,
+) : MatrixTransformation {
+    private val matrix = Matrix()
+
+    override fun configure(inputWidth: Int, inputHeight: Int): Size {
+        val inAspect = inputWidth.toFloat() / inputHeight.coerceAtLeast(1).toFloat()
+        val slotAspect = slotWidth.toFloat() / slotHeight.coerceAtLeast(1).toFloat()
+        val sx = if (inAspect > slotAspect) inAspect / slotAspect else 1f
+        val sy = if (inAspect < slotAspect) slotAspect / inAspect else 1f
+        matrix.reset()
+        matrix.setScale(sx, sy)
+        return Size(canvasWidth, canvasHeight)
+    }
+
+    override fun getMatrix(presentationTimeUs: Long): Matrix = matrix
+}
+
+/**
  * Hardware-accelerated Media3 Transformer (`1.10.1`) exporter driven strictly by an immutable Rust [ExportPlan].
  *
- * - BoxSplit slots center-crop Clip A and Clip B independently to `rectA` and `rectB` pixel dimensions,
- *   then composite them at their exact NDC anchors with zero aspect distortion and zero seam.
- * - Winner slots apply both zoom (`scale`) and normalized pan (`tx`, `ty`) matching the Compose preview.
- * - Cleans up partial output files after Transformer cancellation or failure.
+ * - BoxSplit slots center-crop Clip A and Clip B in a single GL pass (`SlotCenterCropToCanvasEffect`),
+ *   then composite them at exact NDC anchors AND scales (`setScale(ndc.scaleX, ndc.scaleY)`).
+ * - Winner slots apply clamped zoom (`scale`) and normalized pan (`tx`, `ty`) matching `PreviewPlayer` 1:1,
+ *   while emitting `addGap(slot.durationUs)` on the secondary track (zero duplicate HW video decoder).
+ * - All clipping uses microsecond precision (`setStartPositionUs`/`setEndPositionUs`) with short-clip looping.
  */
 @OptIn(UnstableApi::class)
 class Media3VideoExporter(private val context: Context) : VideoExportRunner {
@@ -70,62 +100,75 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
         onFailed: (String) -> Unit,
     ) {
         mainHandler.post {
-            cancelOnMainThread()
-            outputFile.parentFile?.mkdirs()
-            if (outputFile.exists()) {
-                outputFile.delete()
-            }
-            activeOutputFile = outputFile
+            try {
+                cancelOnMainThread()
+                outputFile.parentFile?.mkdirs()
+                if (outputFile.exists()) {
+                    outputFile.delete()
+                }
+                activeOutputFile = outputFile
 
-            val composition = buildComposition(plan)
-            val mimeType = when (plan.codec) {
-                VideoCodec.H264 -> MimeTypes.VIDEO_H264
-                VideoCodec.HEVC -> MimeTypes.VIDEO_H265
-                VideoCodec.AV1 -> MimeTypes.VIDEO_AV1
-            }
+                val composition = buildComposition(plan)
+                val mimeType = when (plan.codec) {
+                    VideoCodec.H264 -> MimeTypes.VIDEO_H264
+                    VideoCodec.HEVC -> MimeTypes.VIDEO_H265
+                    VideoCodec.AV1 -> MimeTypes.VIDEO_AV1
+                }
 
-            val iFrameIntervalSec = (plan.keyframeIntervalFrames.toFloat() / plan.fps.toFloat())
-                .coerceAtLeast(0.25f)
+                val iFrameIntervalSec = (plan.keyframeIntervalFrames.toFloat() / plan.fps.toFloat())
+                    .coerceAtLeast(0.25f)
 
-            val encoderFactory = DefaultEncoderFactory.Builder(context.applicationContext)
-                .setEnableFallback(hardwareCompatMode)
-                .setRequestedVideoEncoderSettings(
-                    VideoEncoderSettings.Builder()
-                        .setiFrameIntervalSeconds(iFrameIntervalSec)
-                        .build()
-                )
-                .build()
+                val encoderFactory = DefaultEncoderFactory.Builder(context.applicationContext)
+                    .setEnableFallback(hardwareCompatMode)
+                    .setRequestedVideoEncoderSettings(
+                        VideoEncoderSettings.Builder()
+                            .setiFrameIntervalSeconds(iFrameIntervalSec)
+                            .build()
+                    )
+                    .build()
 
-            val transformer = Transformer.Builder(context.applicationContext)
-                .setVideoMimeType(mimeType)
-                .setEncoderFactory(encoderFactory)
-                .addListener(
-                    object : Transformer.Listener {
-                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                            stopProgressPolling()
-                            activeTransformer = null
-                            activeOutputFile = null
-                            onProgress(1f)
-                            onCompleted(outputFile)
+                val transformerBuilder = Transformer.Builder(context.applicationContext)
+                    .setVideoMimeType(mimeType)
+                    .setEncoderFactory(encoderFactory)
+
+                if (plan.audioUri != null && !plan.canCopyAudio) {
+                    transformerBuilder.setAudioMimeType(MimeTypes.AUDIO_AAC)
+                }
+
+                val transformer = transformerBuilder
+                    .addListener(
+                        object : Transformer.Listener {
+                            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                stopProgressPolling()
+                                activeTransformer = null
+                                activeOutputFile = null
+                                onProgress(1f)
+                                onCompleted(outputFile)
+                            }
+
+                            override fun onError(
+                                composition: Composition,
+                                exportResult: ExportResult,
+                                exportException: ExportException,
+                            ) {
+                                stopProgressPolling()
+                                activeTransformer = null
+                                cleanupPartialFile()
+                                onFailed(exportException.message ?: "Erro na exportação Media3")
+                            }
                         }
+                    )
+                    .build()
 
-                        override fun onError(
-                            composition: Composition,
-                            exportResult: ExportResult,
-                            exportException: ExportException,
-                        ) {
-                            stopProgressPolling()
-                            activeTransformer = null
-                            cleanupPartialFile()
-                            onFailed(exportException.message ?: "Erro na exportação Media3")
-                        }
-                    }
-                )
-                .build()
-
-            activeTransformer = transformer
-            transformer.start(composition, outputFile.absolutePath)
-            startProgressPolling(transformer, onProgress)
+                activeTransformer = transformer
+                transformer.start(composition, outputFile.absolutePath)
+                startProgressPolling(transformer, onProgress)
+            } catch (err: Throwable) {
+                stopProgressPolling()
+                activeTransformer = null
+                cleanupPartialFile()
+                onFailed(err.message ?: "Falha ao iniciar exportação Media3")
+            }
         }
     }
 
@@ -137,7 +180,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
         stopProgressPolling()
         val current = activeTransformer
         activeTransformer = null
-        current?.cancel()
+        runCatching { current?.cancel() }
         cleanupPartialFile()
     }
 
@@ -150,89 +193,73 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
             Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP,
         )
 
-        val primaryTrackItems = mutableListOf<EditedMediaItem>()
-        val secondaryTrackItems = mutableListOf<EditedMediaItem>()
         val hasAnySplit = plan.slots.any { it.kind is ExportSlotKind.BoxSplit }
         val removeClipAudio = plan.audioUri != null
 
+        val primaryTrackItems = mutableListOf<EditedMediaItem>()
+        val secondarySequenceBuilder = if (hasAnySplit) {
+            EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+        } else {
+            null
+        }
+
         for (slot in plan.slots) {
-            val durationMs = (slot.durationUs / 1_000L).coerceAtLeast(16L)
+            val slotDurationUs = slot.durationUs.coerceAtLeast(16_667L)
             when (val kind = slot.kind) {
                 is ExportSlotKind.Winner -> {
-                    val startMs = (kind.slipUs / 1_000L).coerceAtLeast(0L)
-                    val mediaItem = MediaItem.Builder()
-                        .setUri(Uri.parse(kind.clipUri))
-                        .setClippingConfiguration(
-                            MediaItem.ClippingConfiguration.Builder()
-                                .setStartPositionMs(startMs)
-                                .setEndPositionMs(startMs + durationMs)
-                                .build()
-                        )
-                        .build()
-
                     val effects = mutableListOf<Effect>(fullCanvasPresentation)
                     if (kind.crop.scale != 1.0f || kind.crop.tx != 0.0f || kind.crop.ty != 0.0f) {
                         effects += buildCropMatrixEffect(kind.crop)
                     }
 
-                    primaryTrackItems += EditedMediaItem.Builder(mediaItem)
-                        .setRemoveAudio(removeClipAudio)
-                        .setEffects(Effects(emptyList(), effects))
-                        .build()
+                    primaryTrackItems += buildExactDurationClipItems(
+                        uri = kind.clipUri,
+                        startUs = kind.slipUs.coerceAtLeast(0L),
+                        targetDurationUs = slotDurationUs,
+                        clipDurationUs = kind.clipDurationUs,
+                        removeAudio = removeClipAudio,
+                        effects = effects,
+                    )
 
-                    if (hasAnySplit) {
-                        // Keep track alignment during Winner slots, always muted and alpha-hidden.
-                        secondaryTrackItems += EditedMediaItem.Builder(mediaItem)
-                            .setRemoveAudio(true)
-                            .setEffects(Effects(emptyList(), listOf(fullCanvasPresentation)))
-                            .build()
-                    }
+                    // Zero duplicate HW decoder: insert an exact microsecond gap on the secondary track.
+                    secondarySequenceBuilder?.addGap(slotDurationUs)
                 }
 
                 is ExportSlotKind.BoxSplit -> {
                     val rectA = kind.geometry.rectA
                     val rectB = kind.geometry.rectB
 
-                    // Center-crop each clip to its exact PixelRect dimensions -> zero aspect squashing.
-                    val presentationA = Presentation.createForWidthAndHeight(
-                        rectA.width.toInt(),
-                        rectA.height.toInt(),
-                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP,
+                    val cropEffectA = SlotCenterCropToCanvasEffect(
+                        slotWidth = rectA.width.toInt(),
+                        slotHeight = rectA.height.toInt(),
+                        canvasWidth = width,
+                        canvasHeight = height,
                     )
-                    val presentationB = Presentation.createForWidthAndHeight(
-                        rectB.width.toInt(),
-                        rectB.height.toInt(),
-                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP,
+                    val cropEffectB = SlotCenterCropToCanvasEffect(
+                        slotWidth = rectB.width.toInt(),
+                        slotHeight = rectB.height.toInt(),
+                        canvasWidth = width,
+                        canvasHeight = height,
                     )
 
-                    val clipAItem = MediaItem.Builder()
-                        .setUri(Uri.parse(kind.clipAUri))
-                        .setClippingConfiguration(
-                            MediaItem.ClippingConfiguration.Builder()
-                                .setStartPositionMs(0L)
-                                .setEndPositionMs(durationMs)
-                                .build()
-                        )
-                        .build()
-                    val clipBItem = MediaItem.Builder()
-                        .setUri(Uri.parse(kind.clipBUri))
-                        .setClippingConfiguration(
-                            MediaItem.ClippingConfiguration.Builder()
-                                .setStartPositionMs(0L)
-                                .setEndPositionMs(durationMs)
-                                .build()
-                        )
-                        .build()
+                    primaryTrackItems += buildExactDurationClipItems(
+                        uri = kind.clipAUri,
+                        startUs = 0L,
+                        targetDurationUs = slotDurationUs,
+                        clipDurationUs = kind.clipADurationUs,
+                        removeAudio = removeClipAudio,
+                        effects = listOf(cropEffectA),
+                    )
 
-                    primaryTrackItems += EditedMediaItem.Builder(clipAItem)
-                        .setRemoveAudio(removeClipAudio)
-                        .setEffects(Effects(emptyList(), listOf(presentationA)))
-                        .build()
-
-                    secondaryTrackItems += EditedMediaItem.Builder(clipBItem)
-                        .setRemoveAudio(true)
-                        .setEffects(Effects(emptyList(), listOf(presentationB)))
-                        .build()
+                    val clipBItems = buildExactDurationClipItems(
+                        uri = kind.clipBUri,
+                        startUs = 0L,
+                        targetDurationUs = slotDurationUs,
+                        clipDurationUs = kind.clipBDurationUs,
+                        removeAudio = true,
+                        effects = listOf(cropEffectB),
+                    )
+                    secondarySequenceBuilder?.addItems(clipBItems)
                 }
             }
         }
@@ -244,19 +271,19 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
             EditedMediaItemSequence.withAudioAndVideoFrom(primaryTrackItems)
         }
 
-        if (hasAnySplit && secondaryTrackItems.isNotEmpty()) {
-            sequences += EditedMediaItemSequence.withVideoFrom(secondaryTrackItems)
+        secondarySequenceBuilder?.let {
+            sequences += it.build()
         }
 
         plan.audioUri?.let { audioUri ->
-            val audioDurationMs = (plan.totalDurationUs / 1_000L).coerceAtLeast(16L)
+            val audioDurationUs = plan.totalDurationUs.coerceAtLeast(16_667L)
             val audioItem = EditedMediaItem.Builder(
                 MediaItem.Builder()
                     .setUri(Uri.parse(audioUri))
                     .setClippingConfiguration(
                         MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(0L)
-                            .setEndPositionMs(audioDurationMs)
+                            .setStartPositionUs(0L)
+                            .setEndPositionUs(audioDurationUs)
                             .build()
                     )
                     .build()
@@ -266,7 +293,16 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
             sequences += EditedMediaItemSequence.withAudioFrom(listOf(audioItem))
         }
 
+        val targetFps = plan.fps.toFloat().coerceIn(24f, 60f)
+        val compositionEffects = Effects(
+            emptyList(),
+            listOf(FrameDropEffect.createDefaultFrameDropEffect(targetFps)),
+        )
+
         val builder = Composition.Builder(sequences)
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+            .setEffects(compositionEffects)
+
         if (hasAnySplit) {
             builder.setVideoCompositorSettings(buildSplitCompositorSettings(plan, width, height))
         }
@@ -274,15 +310,63 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
     }
 
     /**
-     * Applies identical normalized pan (`tx`, `ty` in `[-1, 1]` of viewport) and zoom (`scale`)
-     * in OpenGL NDC (`[-1, 1]`, Y-up) matching `EditorScreen`'s `CleanPreviewViewport`.
+     * Emits one or more microsecond-clipped [EditedMediaItem]s whose exact combined duration
+     * equals [targetDurationUs], looping seamlessly if the source clip is shorter than the slot.
+     */
+    private fun buildExactDurationClipItems(
+        uri: String,
+        startUs: Long,
+        targetDurationUs: Long,
+        clipDurationUs: Long,
+        removeAudio: Boolean,
+        effects: List<Effect>,
+    ): List<EditedMediaItem> {
+        val safeTargetUs = targetDurationUs.coerceAtLeast(16_667L)
+        val safeClipDurUs = clipDurationUs.takeIf { it > 0L } ?: (startUs + safeTargetUs)
+        val items = mutableListOf<EditedMediaItem>()
+        var remainingUs = safeTargetUs
+        var cursorStartUs = startUs.coerceIn(0L, (safeClipDurUs - 1L).coerceAtLeast(0L))
+
+        while (remainingUs > 0L) {
+            if (items.isNotEmpty() && remainingUs < 16_667L) break
+            if ((safeClipDurUs - cursorStartUs) < 16_667L && safeClipDurUs >= 16_667L) {
+                cursorStartUs = 0L
+            }
+            val availableUs = (safeClipDurUs - cursorStartUs).coerceAtLeast(16_667L)
+            val segmentUs = minOf(remainingUs, availableUs)
+            val mediaItem = MediaItem.Builder()
+                .setUri(Uri.parse(uri))
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionUs(cursorStartUs)
+                        .setEndPositionUs(cursorStartUs + segmentUs)
+                        .build()
+                )
+                .build()
+            items += EditedMediaItem.Builder(mediaItem)
+                .setRemoveAudio(removeAudio)
+                .setEffects(Effects(emptyList(), effects))
+                .build()
+            remainingUs -= segmentUs
+            cursorStartUs = 0L
+        }
+        return items
+    }
+
+    /**
+     * Applies identical normalized pan (`tx`, `ty`) and zoom (`scale`) in OpenGL NDC (`[-1, 1]`, Y-up)
+     * matching `PreviewPlayer.applySlotVideoTransform` 1:1.
      */
     private fun buildCropMatrixEffect(crop: CropTransform): MatrixTransformation {
+        val safeScale = if (crop.scale.isFinite()) crop.scale.coerceIn(1.0f, 4.0f) else 1.0f
+        val maxPan = (safeScale - 1.0f) * 0.5f
+        val safeTx = if (crop.tx.isFinite()) crop.tx.coerceIn(-maxPan, maxPan) else 0f
+        val safeTy = if (crop.ty.isFinite()) crop.ty.coerceIn(-maxPan, maxPan) else 0f
         return MatrixTransformation { _ ->
             Matrix().apply {
-                postScale(crop.scale, crop.scale)
+                postScale(safeScale, safeScale)
                 // Normalized screen fraction -> NDC span (2.0); invert Y for OpenGL Y-up.
-                postTranslate(crop.tx * 2f, -crop.ty * 2f)
+                postTranslate(safeTx * 2f, -safeTy * 2f)
             }
         }
     }
@@ -303,8 +387,8 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
             if (kind is ExportSlotKind.BoxSplit) {
                 val rect = if (inputId == 0) kind.geometry.rectA else kind.geometry.rectB
                 val ndc = GeometryTransformMapper.toNormalizedTransform(rect, canvasW, canvasH)
-                // Input frames are already cropped to rect.width x rect.height; anchor without squashing.
                 return StaticOverlaySettings.Builder()
+                    .setScale(ndc.scaleX, ndc.scaleY)
                     .setBackgroundFrameAnchor(ndc.offsetX, ndc.offsetY)
                     .setOverlayFrameAnchor(0f, 0f)
                     .build()

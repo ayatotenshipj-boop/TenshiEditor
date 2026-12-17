@@ -7,6 +7,7 @@ import com.tenshieditor.app.testing.FakeCoreBridge
 import com.tenshieditor.core.AspectRatio
 import com.tenshieditor.core.BoxSide
 import com.tenshieditor.core.ClipRef
+import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.Fps
 import com.tenshieditor.core.SlotKind
 import com.tenshieditor.core.SplitAxis
@@ -150,5 +151,49 @@ class EditorViewModelTest {
 
         assertEquals("PCM analysis must not re-run when dragging slider", 1, bridge.detectBeatsCalls)
         assertTrue("higher sensitivity must include more or equal markers", denseCount >= sparseCount)
+    }
+
+    @Test
+    fun winner_crop_clamps_black_void_and_midpoint_preserves_winner_on_early_beat_insert() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_crop"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Framing Test", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        advanceUntilIdle()
+
+        // Add beat at 120 -> slots [0..120, 120..600]; mark second slot as Winner B
+        vm.onEvent(EditorUiEvent.ScrubToFrame(120L))
+        vm.onEvent(EditorUiEvent.TapSyncAtCurrentFrame)
+        advanceUntilIdle()
+        val secondId = vm.state.value.project!!.slots[1].id
+        vm.onEvent(EditorUiEvent.AssignWinnerToSlot(secondId, BoxSide.B))
+        advanceUntilIdle()
+
+        // Clamp crop at scale 1.0 -> pan must be forced to 0.0 (zero black void)
+        vm.onEvent(EditorUiEvent.UpdateWinnerCrop(secondId, CropTransform(1.0f, 0.8f, -0.8f)))
+        advanceUntilIdle()
+        val clamped1x = (vm.state.value.project!!.slots[1].kind as SlotKind.Winner).crop
+        assertEquals(0.0f, clamped1x.tx, 1e-5f)
+        assertEquals(0.0f, clamped1x.ty, 1e-5f)
+
+        // Insert an earlier beat at frame 60 -> slots [0..60, 60..120, 120..600].
+        // Winner B must stay on [120..600] (index 2), NOT shift onto [60..120]!
+        vm.onEvent(EditorUiEvent.ScrubToFrame(60L))
+        vm.onEvent(EditorUiEvent.TapSyncAtCurrentFrame)
+        advanceUntilIdle()
+        val slots = vm.state.value.project!!.slots
+        assertEquals(3, slots.size)
+        assertTrue(slots[1].kind is SlotKind.BoxSplit)
+        assertTrue(slots[2].kind is SlotKind.Winner)
+        assertEquals(BoxSide.B, (slots[2].kind as SlotKind.Winner).side)
     }
 }

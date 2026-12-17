@@ -113,19 +113,38 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Run Android unit tests, lint, and debug build
+      - name: Run Android unit tests, lint, debug and R8 release build
         working-directory: android
-        run: gradle :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace
+        run: gradle :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --stacktrace
 
-      - name: Verify 16 KB ELF alignment for ALL .so libraries inside APK
+      - name: Verify R8 minified release APK preserves JNA and UniFFI bridge symbols
+        run: |
+          RELEASE_APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          echo "Inspecting R8 release APK: ${RELEASE_APK}"
+          DEXDUMP=$(find "${ANDROID_SDK_ROOT}/build-tools" -name "dexdump" | sort -V | tail -n 1)
+          mkdir -p /tmp/apk-r8-check
+          unzip -o "${RELEASE_APK}" "classes*.dex" -d /tmp/apk-r8-check
+          "${DEXDUMP}" -f /tmp/apk-r8-check/classes*.dex > /tmp/apk-r8-check/classes.txt
+          grep -q "Lcom/sun/jna/Native;" /tmp/apk-r8-check/classes.txt
+          grep -q "Lcom/sun/jna/NativeMapped;" /tmp/apk-r8-check/classes.txt
+          grep -q "Lcom/tenshieditor/core/UniffiLib;" /tmp/apk-r8-check/classes.txt
+          echo "R8 JNA + UniFFI symbol verification PASSED."
+
+      - name: Verify 16 KB ELF alignment for ALL .so libraries inside Release APK
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.2.13676358
         run: |
           LLVM_OBJDUMP="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
-          APK_PATH=$(find android/app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          APK_PATH=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           mkdir -p /tmp/apk-so-check
           unzip -o "${APK_PATH}" "lib/arm64-v8a/*.so" -d /tmp/apk-so-check
           for so in /tmp/apk-so-check/lib/arm64-v8a/*.so; do
             echo "Checking 16 KB alignment: ${so}"
-            "${LLVM_OBJDUMP}" -p "${so}" | grep -E "LOAD.*align 2\*\*14"
+            LOAD_LINES=$("${LLVM_OBJDUMP}" -p "${so}" | grep "LOAD")
+            echo "${LOAD_LINES}"
+            echo "${LOAD_LINES}" | grep -Eq "align 2\*\*(1[4-9]|[2-9][0-9])"
+            if echo "${LOAD_LINES}" | grep -Eq "align 2\*\*([0-9]|1[0-3])([^0-9]|$)"; then
+              echo "::error::${so} contains LOAD segment with < 16 KB alignment!"
+              exit 1
+            fi
           done

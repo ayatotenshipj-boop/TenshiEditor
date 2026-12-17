@@ -6,8 +6,7 @@ import com.tenshieditor.core.BeatAnalysisResult
 import com.tenshieditor.core.BeatOnset
 import com.tenshieditor.core.BoxSide
 import com.tenshieditor.core.BoxSplitGeometry
-import com.tenshieditor.core.ClipBox
-import com.tenshieditor.core.ClipRef
+import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.DeviceCapabilities
 import com.tenshieditor.core.ExportPlan
 import com.tenshieditor.core.ExportProfile
@@ -38,7 +37,7 @@ class FakeCoreBridge(
     private val serializedProjects = mutableMapOf<String, ProjectState>()
     var detectBeatsCalls: Int = 0
 
-    override fun version(): String = "0.1.0-test"
+    override fun version(): String = "0.2.0-test"
 
     override fun snapUsToFrame(timestampUs: Long, fps: Int): Long {
         if (timestampUs <= 0L || fps <= 0) return 0L
@@ -59,17 +58,24 @@ class FakeCoreBridge(
 
     override fun detectBeatsPcm(monoSamples: List<Float>, sampleRate: Int): BeatAnalysisResult {
         detectBeatsCalls++
-        return BeatAnalysisResult(
-            bpm = 120f,
-            onsets = listOf(
-                BeatOnset(500_000L, 0.95f, OnsetBand.KICK),
-                BeatOnset(750_000L, 0.35f, OnsetBand.SECONDARY),
-                BeatOnset(1_000_000L, 0.90f, OnsetBand.KICK),
-                BeatOnset(1_250_000L, 0.40f, OnsetBand.SECONDARY),
-                BeatOnset(1_500_000L, 0.85f, OnsetBand.KICK),
-            ),
-        )
+        return fakeBeatResult()
     }
+
+    override fun detectBeatsPcmI16Bytes(pcmI16Le: ByteArray, sampleRate: Int): BeatAnalysisResult {
+        detectBeatsCalls++
+        return fakeBeatResult()
+    }
+
+    private fun fakeBeatResult(): BeatAnalysisResult = BeatAnalysisResult(
+        bpm = 120f,
+        onsets = listOf(
+            BeatOnset(500_000L, 0.95f, OnsetBand.KICK),
+            BeatOnset(750_000L, 0.35f, OnsetBand.SECONDARY),
+            BeatOnset(1_000_000L, 0.90f, OnsetBand.KICK),
+            BeatOnset(1_250_000L, 0.40f, OnsetBand.SECONDARY),
+            BeatOnset(1_500_000L, 0.85f, OnsetBand.KICK),
+        ),
+    )
 
     override fun filterOnsetsBySensitivity(
         onsets: List<BeatOnset>,
@@ -92,6 +98,9 @@ class FakeCoreBridge(
     }
 
     override fun computeWaveformPeaks(monoSamples: List<Float>, bucketCount: Int): List<Float> =
+        List(bucketCount.coerceAtLeast(0)) { 0.5f }
+
+    override fun computeWaveformPeaksI16Bytes(pcmI16Le: ByteArray, bucketCount: Int): List<Float> =
         List(bucketCount.coerceAtLeast(0)) { 0.5f }
 
     override fun inspectMp4File(path: String): Mp4Metadata = Mp4Metadata(
@@ -128,6 +137,14 @@ class FakeCoreBridge(
                 )
             }
         }
+    }
+
+    override fun clampCropTransform(crop: CropTransform): CropTransform {
+        val scale = if (crop.scale.isFinite()) crop.scale.coerceIn(1.0f, 4.0f) else 1.0f
+        val maxPan = (scale - 1.0f) * 0.5f
+        val tx = if (crop.tx.isFinite()) crop.tx.coerceIn(-maxPan, maxPan) else 0f
+        val ty = if (crop.ty.isFinite()) crop.ty.coerceIn(-maxPan, maxPan) else 0f
+        return CropTransform(scale = scale, tx = tx, ty = ty)
     }
 
     override fun clampSlipFrame(
@@ -190,7 +207,9 @@ class FakeCoreBridge(
                     val box = project.boxes.first { it.id == k.boxId }
                     ExportSlotKind.BoxSplit(
                         clipAUri = box.clipA.uri,
+                        clipADurationUs = box.clipA.durationUs,
                         clipBUri = box.clipB.uri,
+                        clipBDurationUs = box.clipB.durationUs,
                         geometry = computeBoxSplitRects(w, h, box.splitAxis),
                     )
                 }
@@ -201,8 +220,9 @@ class FakeCoreBridge(
                     }
                     ExportSlotKind.Winner(
                         clipUri = clip.uri,
+                        clipDurationUs = clip.durationUs,
                         slipUs = k.slipFrame * 1_000_000L / fps,
-                        crop = k.crop,
+                        crop = clampCropTransform(k.crop),
                     )
                 }
             }

@@ -2,9 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Enum)]
 pub enum AspectRatio {
     /// 3:4 (`1080×1440`) — primary recommended WIS Base format.
+    #[default]
     Ratio3x4,
     /// 4:5 (`1080×1350`) — alternative recommended WIS Base format.
     Ratio4x5,
@@ -19,9 +20,10 @@ impl AspectRatio {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Enum)]
 pub enum Fps {
     Fps30,
+    #[default]
     Fps60,
 }
 
@@ -34,8 +36,9 @@ impl Fps {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Enum)]
 pub enum VideoCodec {
+    #[default]
     H264,
     Hevc,
     Av1,
@@ -58,13 +61,15 @@ pub enum SplitAxis {
     LeftRight,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Enum)]
 pub enum BoxSide {
+    #[default]
     A,
     B,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Record)]
+#[serde(default)]
 pub struct ClipRef {
     pub id: String,
     pub uri: String,
@@ -75,7 +80,8 @@ pub struct ClipRef {
     pub keyframes_us: Vec<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Record)]
+#[serde(default)]
 pub struct ClipBox {
     pub id: String,
     pub name: String,
@@ -85,6 +91,7 @@ pub struct ClipBox {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(default)]
 pub struct CropTransform {
     pub scale: f32,
     pub tx: f32,
@@ -116,6 +123,7 @@ pub enum SlotKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(default)]
 pub struct TimelineSlot {
     pub id: String,
     pub start_frame: i64,
@@ -123,8 +131,32 @@ pub struct TimelineSlot {
     pub kind: SlotKind,
 }
 
+impl Default for TimelineSlot {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            start_frame: 0,
+            end_frame: 0,
+            kind: SlotKind::BoxSplit {
+                box_id: String::new(),
+            },
+        }
+    }
+}
+
+fn default_schema_version() -> u32 {
+    2
+}
+
+fn default_beat_sensitivity() -> f32 {
+    0.45
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(default)]
 pub struct ProjectState {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub id: String,
     pub name: String,
     pub aspect_ratio: AspectRatio,
@@ -135,6 +167,33 @@ pub struct ProjectState {
     pub updated_at_epoch_ms: i64,
     pub boxes: Vec<ClipBox>,
     pub slots: Vec<TimelineSlot>,
+    pub beat_marker_frames: Vec<i64>,
+    pub waveform_peaks: Vec<f32>,
+    pub detected_bpm: f32,
+    #[serde(default = "default_beat_sensitivity")]
+    pub beat_sensitivity: f32,
+}
+
+impl Default for ProjectState {
+    fn default() -> Self {
+        Self {
+            schema_version: default_schema_version(),
+            id: String::new(),
+            name: String::new(),
+            aspect_ratio: AspectRatio::Ratio3x4,
+            fps: Fps::Fps60,
+            codec: VideoCodec::H264,
+            audio_uri: None,
+            audio_is_aac_compatible: false,
+            updated_at_epoch_ms: 0,
+            boxes: Vec::new(),
+            slots: Vec::new(),
+            beat_marker_frames: Vec::new(),
+            waveform_peaks: Vec::new(),
+            detected_bpm: 0.0,
+            beat_sensitivity: default_beat_sensitivity(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -162,11 +221,14 @@ pub struct DeviceCapabilities {
 pub enum ExportSlotKind {
     BoxSplit {
         clip_a_uri: String,
+        clip_a_duration_us: i64,
         clip_b_uri: String,
+        clip_b_duration_us: i64,
         geometry: BoxSplitGeometry,
     },
     Winner {
         clip_uri: String,
+        clip_duration_us: i64,
         slip_us: i64,
         crop: CropTransform,
     },
@@ -255,6 +317,31 @@ pub fn compute_box_split_rects(
             })
         }
     }
+}
+
+/// Clamps a `CropTransform` to mathematically valid bounds:
+/// - `scale` in `[1.0, 4.0]`
+/// - `tx`, `ty` in `[-(scale - 1.0) / 2.0, +(scale - 1.0) / 2.0]`
+///
+/// Guarantees zero black-void borders while allowing full pan to all zoomed corners.
+pub fn clamp_crop_transform(crop: CropTransform) -> CropTransform {
+    let scale = if crop.scale.is_finite() {
+        crop.scale.clamp(1.0, 4.0)
+    } else {
+        1.0
+    };
+    let max_pan = (scale - 1.0) * 0.5;
+    let tx = if crop.tx.is_finite() {
+        crop.tx.clamp(-max_pan, max_pan)
+    } else {
+        0.0
+    };
+    let ty = if crop.ty.is_finite() {
+        crop.ty.clamp(-max_pan, max_pan)
+    } else {
+        0.0
+    };
+    CropTransform { scale, tx, ty }
 }
 
 /// Clamps `requested_slip` safely to `[0, max(0, clip_frames - slot_frames)]`.
@@ -371,7 +458,8 @@ pub fn validate_timeline(project: &ProjectState) -> Result<(), CoreError> {
                     find_box(project, inherited_from_box_id)?;
                 }
                 if !crop.scale.is_finite()
-                    || crop.scale <= 0.0
+                    || crop.scale < 1.0
+                    || crop.scale > 4.0
                     || !crop.tx.is_finite()
                     || !crop.ty.is_finite()
                 {
@@ -471,7 +559,9 @@ pub fn build_export_plan(
                 let geometry = compute_box_split_rects(width, height, clip_box.split_axis)?;
                 ExportSlotKind::BoxSplit {
                     clip_a_uri: clip_box.clip_a.uri.clone(),
+                    clip_a_duration_us: clip_box.clip_a.duration_us,
                     clip_b_uri: clip_box.clip_b.uri.clone(),
+                    clip_b_duration_us: clip_box.clip_b.duration_us,
                     geometry,
                 }
             }
@@ -482,8 +572,9 @@ pub fn build_export_plan(
                 let safe_slip = clamp_slip_frame(*slip_frame, clip.duration_us, slot_frames, fps);
                 ExportSlotKind::Winner {
                     clip_uri: clip.uri.clone(),
+                    clip_duration_us: clip.duration_us,
                     slip_us: frame_to_us(safe_slip, fps),
-                    crop: *crop,
+                    crop: clamp_crop_transform(*crop),
                 }
             }
         };
@@ -555,6 +646,7 @@ mod tests {
             split_axis: SplitAxis::TopBottom,
         };
         ProjectState {
+            schema_version: 2,
             id: "proj-1".to_string(),
             name: "Goku vs Saitama".to_string(),
             aspect_ratio: AspectRatio::Ratio3x4,
@@ -590,6 +682,10 @@ mod tests {
                     },
                 },
             ],
+            beat_marker_frames: vec![60],
+            waveform_peaks: vec![0.2, 0.8, 0.4],
+            detected_bpm: 120.0,
+            beat_sensitivity: 0.45,
         }
     }
 
@@ -709,5 +805,62 @@ mod tests {
         let json = serialize_project_json(&proj).expect("serialize");
         let parsed = deserialize_project_json(&json).expect("deserialize");
         assert_eq!(parsed, proj);
+    }
+
+    #[test]
+    fn v0_1_0_project_json_deserializes_with_defaults() {
+        let legacy_json = r#"{
+            "id": "legacy-1",
+            "name": "Old Edit",
+            "aspect_ratio": "Ratio3x4",
+            "fps": "Fps60",
+            "codec": "H264",
+            "audio_uri": null,
+            "audio_is_aac_compatible": false,
+            "updated_at_epoch_ms": 1700000000000,
+            "boxes": [],
+            "slots": []
+        }"#;
+        let parsed = deserialize_project_json(legacy_json).expect("legacy json must deserialize");
+        assert_eq!(parsed.id, "legacy-1");
+        assert_eq!(parsed.schema_version, 2);
+        assert!(parsed.beat_marker_frames.is_empty());
+        assert!((parsed.beat_sensitivity - 0.45).abs() < 1e-6);
+    }
+
+    #[test]
+    fn clamp_crop_transform_prevents_black_void_and_allows_full_zoom_corners() {
+        let at_1x = clamp_crop_transform(CropTransform {
+            scale: 1.0,
+            tx: 0.5,
+            ty: -0.5,
+        });
+        assert_eq!(at_1x.scale, 1.0);
+        assert_eq!(at_1x.tx, 0.0);
+        assert_eq!(at_1x.ty, 0.0);
+
+        let at_2x = clamp_crop_transform(CropTransform {
+            scale: 2.0,
+            tx: 0.9,
+            ty: -0.9,
+        });
+        assert!((at_2x.tx - 0.5).abs() < 1e-6);
+        assert!((at_2x.ty + 0.5).abs() < 1e-6);
+
+        let at_4x = clamp_crop_transform(CropTransform {
+            scale: 5.0,
+            tx: 2.0,
+            ty: -2.0,
+        });
+        assert_eq!(at_4x.scale, 4.0);
+        assert!((at_4x.tx - 1.5).abs() < 1e-6);
+        assert!((at_4x.ty + 1.5).abs() < 1e-6);
+
+        let nan_crop = clamp_crop_transform(CropTransform {
+            scale: f32::NAN,
+            tx: f32::INFINITY,
+            ty: f32::NEG_INFINITY,
+        });
+        assert_eq!(nan_crop, CropTransform::default());
     }
 }

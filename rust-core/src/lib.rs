@@ -17,8 +17,8 @@ use beat_parser::ParsedBeatSheet;
 use error::CoreError;
 use mp4_inspector::Mp4Metadata;
 use timeline::{
-    BoxSplitGeometry, DeviceCapabilities, ExportPlan, ExportProfile, ProjectState, SplitAxis,
-    TimelineSlot,
+    BoxSplitGeometry, CropTransform, DeviceCapabilities, ExportPlan, ExportProfile, ProjectState,
+    SplitAxis, TimelineSlot,
 };
 use updater::UpdateInfo;
 
@@ -53,6 +53,14 @@ pub fn ffi_detect_beats_pcm(
 }
 
 #[uniffi::export]
+pub fn ffi_detect_beats_pcm_i16_bytes(
+    pcm_i16_le: Vec<u8>,
+    sample_rate: u32,
+) -> Result<BeatAnalysisResult, CoreError> {
+    beat_detector::detect_beats_pcm_i16_bytes(&pcm_i16_le, sample_rate)
+}
+
+#[uniffi::export]
 pub fn ffi_filter_onsets_by_sensitivity(
     onsets: Vec<BeatOnset>,
     sensitivity: f32,
@@ -67,6 +75,11 @@ pub fn ffi_compute_waveform_peaks(mono_samples: Vec<f32>, bucket_count: u32) -> 
 }
 
 #[uniffi::export]
+pub fn ffi_compute_waveform_peaks_i16_bytes(pcm_i16_le: Vec<u8>, bucket_count: u32) -> Vec<f32> {
+    beat_detector::compute_waveform_peaks_i16_bytes(&pcm_i16_le, bucket_count)
+}
+
+#[uniffi::export]
 pub fn ffi_inspect_mp4_file(path: String) -> Result<Mp4Metadata, CoreError> {
     mp4_inspector::inspect_mp4_file(&path)
 }
@@ -78,6 +91,11 @@ pub fn ffi_compute_box_split_rects(
     axis: SplitAxis,
 ) -> Result<BoxSplitGeometry, CoreError> {
     timeline::compute_box_split_rects(canvas_w, canvas_h, axis)
+}
+
+#[uniffi::export]
+pub fn ffi_clamp_crop_transform(crop: CropTransform) -> CropTransform {
+    timeline::clamp_crop_transform(crop)
 }
 
 #[uniffi::export]

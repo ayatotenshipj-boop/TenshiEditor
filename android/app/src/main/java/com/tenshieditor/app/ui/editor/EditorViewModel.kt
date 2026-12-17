@@ -20,7 +20,9 @@ import com.tenshieditor.core.SplitAxis
 import com.tenshieditor.core.TimelineSlot
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +46,8 @@ data class EditorUiState(
     val currentFrame: Long = 0L,
     val totalFrames: Long = 600L,
     val isPlaying: Boolean = false,
+    val isScrubbing: Boolean = false,
+    val isTapSyncBarOpen: Boolean = false,
     val selectedSlotId: String? = null,
     val activeSheet: EditorActiveSheet = EditorActiveSheet.NONE,
     val detectedBpm: Float = 0f,
@@ -73,10 +77,15 @@ data class EditorUiState(
 sealed interface EditorUiEvent {
     data class LoadProject(val projectId: String) : EditorUiEvent
     data object TogglePlayback : EditorUiEvent
+    data object PausePlayback : EditorUiEvent
+    data class SetScrubbing(val isScrubbing: Boolean) : EditorUiEvent
     data class ScrubToFrame(val frame: Long) : EditorUiEvent
+    data class NudgeFrame(val delta: Long) : EditorUiEvent
     data class SelectSlot(val slotId: String) : EditorUiEvent
     data class OpenSheet(val sheet: EditorActiveSheet) : EditorUiEvent
     data object DismissSheet : EditorUiEvent
+    data class SetTapSyncBarOpen(val open: Boolean) : EditorUiEvent
+    data class ReportError(val message: String) : EditorUiEvent
 
     // Sync events
     data class AnalyzeAudioPcm(
@@ -86,6 +95,34 @@ sealed interface EditorUiEvent {
         val sampleRate: Int,
         val durationUs: Long,
     ) : EditorUiEvent
+
+    data class AnalyzeAudioPcmBytes(
+        val audioUri: String,
+        val isAacCompatible: Boolean,
+        val pcmI16Le: ByteArray,
+        val sampleRate: Int,
+        val durationUs: Long,
+    ) : EditorUiEvent {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is AnalyzeAudioPcmBytes) return false
+            return audioUri == other.audioUri &&
+                isAacCompatible == other.isAacCompatible &&
+                pcmI16Le.contentEquals(other.pcmI16Le) &&
+                sampleRate == other.sampleRate &&
+                durationUs == other.durationUs
+        }
+
+        override fun hashCode(): Int {
+            var result = audioUri.hashCode()
+            result = 31 * result + isAacCompatible.hashCode()
+            result = 31 * result + pcmI16Le.contentHashCode()
+            result = 31 * result + sampleRate
+            result = 31 * result + durationUs.hashCode()
+            return result
+        }
+    }
+
     data class UpdateBeatSensitivity(val sensitivity: Float) : EditorUiEvent
     data class ImportBeatBytes(val fileName: String, val bytes: ByteArray) : EditorUiEvent {
         override fun equals(other: Any?): Boolean {
@@ -111,6 +148,7 @@ sealed interface EditorUiEvent {
     data class AssignWinnerToSlot(val slotId: String, val side: BoxSide) : EditorUiEvent
     data class OverrideWinnerClip(val slotId: String, val clip: ClipRef) : EditorUiEvent
     data class UpdateWinnerCrop(val slotId: String, val crop: CropTransform) : EditorUiEvent
+    data class ResetWinnerCrop(val slotId: String) : EditorUiEvent
     data class UpdateWinnerSlip(val slotId: String, val requestedSlipFrame: Long) : EditorUiEvent
     data object RequestExport : EditorUiEvent
 }
@@ -137,6 +175,8 @@ class EditorViewModel(
     private val _effects = Channel<EditorUiEffect>(Channel.BUFFERED)
     val effects: Flow<EditorUiEffect> = _effects.receiveAsFlow()
 
+    private var debouncedSaveJob: Job? = null
+
     fun computeSplitGeometry(axis: SplitAxis): BoxSplitGeometry {
         val current = _state.value
         return coreBridge.computeBoxSplitRects(current.canvasWidth, current.canvasHeight, axis)
@@ -146,11 +186,29 @@ class EditorViewModel(
         when (event) {
             is EditorUiEvent.LoadProject -> loadProject(event.projectId)
             EditorUiEvent.TogglePlayback -> _state.update { it.copy(isPlaying = !it.isPlaying) }
+            EditorUiEvent.PausePlayback -> _state.update { it.copy(isPlaying = false) }
+            is EditorUiEvent.SetScrubbing -> _state.update {
+                it.copy(
+                    isScrubbing = event.isScrubbing,
+                    isPlaying = if (event.isScrubbing) false else it.isPlaying,
+                )
+            }
             is EditorUiEvent.ScrubToFrame -> scrubToFrame(event.frame)
+            is EditorUiEvent.NudgeFrame -> scrubToFrame(_state.value.currentFrame + event.delta)
             is EditorUiEvent.SelectSlot -> _state.update { it.copy(selectedSlotId = event.slotId) }
-            is EditorUiEvent.OpenSheet -> _state.update { it.copy(activeSheet = event.sheet) }
+            is EditorUiEvent.OpenSheet -> _state.update {
+                it.copy(activeSheet = event.sheet, isTapSyncBarOpen = false)
+            }
             EditorUiEvent.DismissSheet -> _state.update { it.copy(activeSheet = EditorActiveSheet.NONE) }
-            is EditorUiEvent.AnalyzeAudioPcm -> analyzeAudio(event)
+            is EditorUiEvent.SetTapSyncBarOpen -> _state.update {
+                it.copy(
+                    isTapSyncBarOpen = event.open,
+                    activeSheet = if (event.open) EditorActiveSheet.NONE else it.activeSheet,
+                )
+            }
+            is EditorUiEvent.ReportError -> emitEffect(EditorUiEffect.ShowMessage(event.message))
+            is EditorUiEvent.AnalyzeAudioPcm -> analyzeAudioFloats(event)
+            is EditorUiEvent.AnalyzeAudioPcmBytes -> analyzeAudioBytes(event)
             is EditorUiEvent.UpdateBeatSensitivity -> updateBeatSensitivity(event.sensitivity)
             is EditorUiEvent.ImportBeatBytes -> importBeatFile(event.fileName, event.bytes)
             EditorUiEvent.TapSyncAtCurrentFrame -> tapSyncAtCurrentFrame()
@@ -161,29 +219,52 @@ class EditorViewModel(
             is EditorUiEvent.AssignWinnerToSlot -> assignWinner(event.slotId, event.side)
             is EditorUiEvent.OverrideWinnerClip -> overrideWinnerClip(event.slotId, event.clip)
             is EditorUiEvent.UpdateWinnerCrop -> updateWinnerCrop(event.slotId, event.crop)
+            is EditorUiEvent.ResetWinnerCrop -> updateWinnerCrop(event.slotId, CropTransform(1f, 0f, 0f))
             is EditorUiEvent.UpdateWinnerSlip -> updateWinnerSlip(event.slotId, event.requestedSlipFrame)
             EditorUiEvent.RequestExport -> requestExport()
         }
     }
 
     private fun loadProject(projectId: String) {
+        debouncedSaveJob?.cancel()
         viewModelScope.launch {
-            _state.update { it.copy(isLoading = true, errorMessage = null) }
+            _state.update {
+                EditorUiState(
+                    isLoading = true,
+                    hapticsEnabled = settingsRepository.settings.value.hapticFeedbackEnabled,
+                )
+            }
             val loaded = projectRepository.getProject(projectId)
             if (loaded == null) {
                 _state.update { it.copy(isLoading = false, errorMessage = "Projeto não encontrado.") }
                 return@launch
             }
-            val totalFrames = loaded.slots.lastOrNull()?.endFrame?.coerceAtLeast(60L) ?: 600L
-            val markers = loaded.slots.drop(1).map { it.startFrame }
+            val totalFrames = loaded.slots.lastOrNull()?.endFrame?.coerceAtLeast(60L)
+                ?: ((loaded.beatMarkerFrames.maxOrNull() ?: 540L) + 60L).coerceAtLeast(600L)
+            val markers = if (loaded.beatMarkerFrames.isNotEmpty()) {
+                loaded.beatMarkerFrames
+            } else {
+                loaded.slots.drop(1).map { it.startFrame }
+            }
             _state.update {
-                it.copy(
+                EditorUiState(
                     project = loaded,
                     isLoading = false,
+                    currentFrame = 0L,
                     totalFrames = totalFrames,
+                    isPlaying = false,
+                    isScrubbing = false,
+                    isTapSyncBarOpen = false,
+                    activeSheet = EditorActiveSheet.NONE,
+                    detectedBpm = loaded.detectedBpm,
+                    cachedOnsets = emptyList(),
+                    beatSensitivity = loaded.beatSensitivity.coerceIn(0f, 1f),
                     beatMarkerFrames = markers,
+                    tapSyncHistory = emptyList(),
+                    waveformPeaks = loaded.waveformPeaks,
                     selectedSlotId = loaded.slots.firstOrNull()?.id,
                     hapticsEnabled = settingsRepository.settings.value.hapticFeedbackEnabled,
+                    errorMessage = null,
                 )
             }
         }
@@ -207,40 +288,99 @@ class EditorViewModel(
         }
     }
 
-    private fun analyzeAudio(event: EditorUiEvent.AnalyzeAudioPcm) {
+    private fun analyzeAudioFloats(event: EditorUiEvent.AnalyzeAudioPcm) {
         val currentProject = _state.value.project ?: return
         val fps = _state.value.fpsInt
         viewModelScope.launch {
-            val analysis = withContext(defaultDispatcher) {
-                val beats = coreBridge.detectBeatsPcm(event.monoSamples, event.sampleRate)
-                val peaks = coreBridge.computeWaveformPeaks(event.monoSamples, waveformBucketCount)
-                val totalFrames = coreBridge.snapUsToFrame(event.durationUs, fps).coerceAtLeast(fps.toLong())
-                Triple(beats, peaks, totalFrames)
-            }
-            val (beats, peaks, totalFrames) = analysis
-            val markers = coreBridge.filterOnsetsBySensitivity(
-                onsets = beats.onsets,
-                sensitivity = _state.value.beatSensitivity,
-                fps = fps,
-            )
-            val updatedProject = rebuildProjectSlots(
-                project = currentProject.copy(
+            runCatching {
+                withContext(defaultDispatcher) {
+                    val beats = coreBridge.detectBeatsPcm(event.monoSamples, event.sampleRate)
+                    val peaks = coreBridge.computeWaveformPeaks(event.monoSamples, waveformBucketCount)
+                    val totalFrames = coreBridge.snapUsToFrame(event.durationUs, fps).coerceAtLeast(fps.toLong())
+                    Triple(beats, peaks, totalFrames)
+                }
+            }.onSuccess { (beats, peaks, totalFrames) ->
+                applyAudioAnalysis(
+                    currentProject = currentProject,
                     audioUri = event.audioUri,
-                    audioIsAacCompatible = event.isAacCompatible,
-                ),
-                beatFrames = markers,
-                totalFrames = totalFrames,
-            )
-            persistAndPublish(updatedProject) { s ->
-                s.copy(
-                    detectedBpm = beats.bpm,
-                    cachedOnsets = beats.onsets,
-                    beatMarkerFrames = markers,
-                    waveformPeaks = peaks,
+                    isAacCompatible = event.isAacCompatible,
+                    beats = beats,
+                    peaks = peaks,
                     totalFrames = totalFrames,
+                    fps = fps,
                 )
+            }.onFailure { err ->
+                emitEffect(EditorUiEffect.ShowMessage("Erro na análise de áudio: ${err.message}"))
             }
         }
+    }
+
+    private fun analyzeAudioBytes(event: EditorUiEvent.AnalyzeAudioPcmBytes) {
+        val currentProject = _state.value.project ?: return
+        val fps = _state.value.fpsInt
+        viewModelScope.launch {
+            runCatching {
+                withContext(defaultDispatcher) {
+                    val beats = coreBridge.detectBeatsPcmI16Bytes(event.pcmI16Le, event.sampleRate)
+                    val peaks = coreBridge.computeWaveformPeaksI16Bytes(event.pcmI16Le, waveformBucketCount)
+                    val totalFrames = coreBridge.snapUsToFrame(event.durationUs, fps).coerceAtLeast(fps.toLong())
+                    Triple(beats, peaks, totalFrames)
+                }
+            }.onSuccess { (beats, peaks, totalFrames) ->
+                applyAudioAnalysis(
+                    currentProject = currentProject,
+                    audioUri = event.audioUri,
+                    isAacCompatible = event.isAacCompatible,
+                    beats = beats,
+                    peaks = peaks,
+                    totalFrames = totalFrames,
+                    fps = fps,
+                )
+            }.onFailure { err ->
+                emitEffect(EditorUiEffect.ShowMessage("Erro na análise de áudio: ${err.message}"))
+            }
+        }
+    }
+
+    private fun applyAudioAnalysis(
+        currentProject: ProjectState,
+        audioUri: String,
+        isAacCompatible: Boolean,
+        beats: com.tenshieditor.core.BeatAnalysisResult,
+        peaks: List<Float>,
+        totalFrames: Long,
+        fps: Int,
+    ) {
+        val sensitivity = _state.value.beatSensitivity
+        val markers = coreBridge.filterOnsetsBySensitivity(
+            onsets = beats.onsets,
+            sensitivity = sensitivity,
+            fps = fps,
+        )
+        val baseProject = currentProject.copy(
+            audioUri = audioUri,
+            audioIsAacCompatible = isAacCompatible,
+            beatMarkerFrames = markers,
+            waveformPeaks = peaks,
+            detectedBpm = beats.bpm,
+            beatSensitivity = sensitivity,
+        )
+        val updatedProject = rebuildProjectSlots(
+            project = baseProject,
+            beatFrames = markers,
+            totalFrames = totalFrames,
+        )
+        persistAndPublish(updatedProject, debounce = false) { s ->
+            s.copy(
+                detectedBpm = beats.bpm,
+                cachedOnsets = beats.onsets,
+                beatMarkerFrames = markers,
+                waveformPeaks = peaks,
+                totalFrames = totalFrames,
+                selectedSlotId = updatedProject.slots.firstOrNull()?.id ?: s.selectedSlotId,
+            )
+        }
+        emitEffect(EditorUiEffect.ShowMessage("${markers.size} batidas detectadas (${beats.bpm.toInt()} BPM)."))
     }
 
     private fun updateBeatSensitivity(sensitivity: Float) {
@@ -252,13 +392,22 @@ class EditorViewModel(
             return
         }
         // Instant zero-recompute filtering in Rust.
-        val markers = coreBridge.filterOnsetsBySensitivity(
-            onsets = current.cachedOnsets,
-            sensitivity = clamped,
-            fps = current.fpsInt,
+        val markers = runCatching {
+            coreBridge.filterOnsetsBySensitivity(
+                onsets = current.cachedOnsets,
+                sensitivity = clamped,
+                fps = current.fpsInt,
+            )
+        }.getOrElse {
+            emitEffect(EditorUiEffect.ShowMessage("Falha ao filtrar batidas: ${it.message}"))
+            return
+        }
+        val updatedProject = rebuildProjectSlots(
+            project = project.copy(beatMarkerFrames = markers, beatSensitivity = clamped),
+            beatFrames = markers,
+            totalFrames = current.totalFrames,
         )
-        val updatedProject = rebuildProjectSlots(project, markers, current.totalFrames)
-        persistAndPublish(updatedProject) { s ->
+        persistAndPublish(updatedProject, debounce = true) { s ->
             s.copy(
                 beatSensitivity = clamped,
                 beatMarkerFrames = markers,
@@ -272,7 +421,10 @@ class EditorViewModel(
         viewModelScope.launch {
             runCatching {
                 withContext(defaultDispatcher) {
-                    if (fileName.lowercase().endsWith(".amproj")) {
+                    val isZipMagic = bytes.size >= 4 &&
+                        bytes[0] == 0x50.toByte() &&
+                        bytes[1] == 0x4B.toByte()
+                    if (isZipMagic || fileName.lowercase().endsWith(".amproj")) {
                         coreBridge.parseAmprojBytes(bytes, fps)
                     } else {
                         coreBridge.parseBeatXml(bytes, fps)
@@ -281,8 +433,12 @@ class EditorViewModel(
             }.onSuccess { sheet ->
                 val maxFrame = (sheet.snappedFrames.maxOrNull() ?: 0L) + fps.toLong()
                 val totalFrames = maxOf(_state.value.totalFrames, maxFrame)
-                val updatedProject = rebuildProjectSlots(project, sheet.snappedFrames, totalFrames)
-                persistAndPublish(updatedProject) { s ->
+                val updatedProject = rebuildProjectSlots(
+                    project = project.copy(beatMarkerFrames = sheet.snappedFrames),
+                    beatFrames = sheet.snappedFrames,
+                    totalFrames = totalFrames,
+                )
+                persistAndPublish(updatedProject, debounce = false) { s ->
                     s.copy(
                         beatMarkerFrames = sheet.snappedFrames,
                         totalFrames = totalFrames,
@@ -304,8 +460,12 @@ class EditorViewModel(
         if (current.beatMarkerFrames.contains(frame)) return
 
         val nextMarkers = (current.beatMarkerFrames + frame).distinct().sorted()
-        val updatedProject = rebuildProjectSlots(project, nextMarkers, current.totalFrames)
-        persistAndPublish(updatedProject) { s ->
+        val updatedProject = rebuildProjectSlots(
+            project = project.copy(beatMarkerFrames = nextMarkers),
+            beatFrames = nextMarkers,
+            totalFrames = current.totalFrames,
+        )
+        persistAndPublish(updatedProject, debounce = false) { s ->
             s.copy(
                 beatMarkerFrames = nextMarkers,
                 tapSyncHistory = s.tapSyncHistory + frame,
@@ -321,8 +481,12 @@ class EditorViewModel(
         val project = current.project ?: return
         val lastTap = current.tapSyncHistory.lastOrNull() ?: return
         val nextMarkers = current.beatMarkerFrames.filterNot { it == lastTap }
-        val updatedProject = rebuildProjectSlots(project, nextMarkers, current.totalFrames)
-        persistAndPublish(updatedProject) { s ->
+        val updatedProject = rebuildProjectSlots(
+            project = project.copy(beatMarkerFrames = nextMarkers),
+            beatFrames = nextMarkers,
+            totalFrames = current.totalFrames,
+        )
+        persistAndPublish(updatedProject, debounce = false) { s ->
             s.copy(
                 beatMarkerFrames = nextMarkers,
                 tapSyncHistory = s.tapSyncHistory.dropLast(1),
@@ -343,16 +507,21 @@ class EditorViewModel(
         )
         val updatedBoxes = project.boxes + newBox
         val updatedSlots = if (project.slots.isEmpty()) {
-            coreBridge.buildContiguousSlotsFromBeats(
-                beatFrames = _state.value.beatMarkerFrames,
-                totalFrames = _state.value.totalFrames,
-                defaultBoxId = newBox.id,
-            )
+            runCatching {
+                coreBridge.buildContiguousSlotsFromBeats(
+                    beatFrames = _state.value.beatMarkerFrames,
+                    totalFrames = _state.value.totalFrames,
+                    defaultBoxId = newBox.id,
+                )
+            }.getOrElse {
+                emitEffect(EditorUiEffect.ShowMessage("Falha ao criar blocos: ${it.message}"))
+                return
+            }
         } else {
             project.slots
         }
         val updatedProject = project.copy(boxes = updatedBoxes, slots = updatedSlots)
-        persistAndPublish(updatedProject) { s ->
+        persistAndPublish(updatedProject, debounce = false) { s ->
             s.copy(selectedSlotId = s.selectedSlotId ?: updatedSlots.firstOrNull()?.id)
         }
     }
@@ -371,7 +540,7 @@ class EditorViewModel(
                 box
             }
         }
-        persistAndPublish(project.copy(boxes = updatedBoxes)) { it }
+        persistAndPublish(project.copy(boxes = updatedBoxes), debounce = false) { it }
     }
 
     private fun assignBoxToSlot(slotId: String, boxId: String) {
@@ -384,7 +553,7 @@ class EditorViewModel(
                 slot
             }
         }
-        persistAndPublish(project.copy(slots = updatedSlots)) { it }
+        persistAndPublish(project.copy(slots = updatedSlots), debounce = false) { it }
     }
 
     private fun assignWinner(slotId: String, side: BoxSide) {
@@ -392,7 +561,6 @@ class EditorViewModel(
         val slotIndex = project.slots.indexOfFirst { it.id == slotId }
         if (slotIndex < 0) return
 
-        // Inherit from the nearest preceding Caixa (or the first available Caixa if none precedes).
         val inheritedBoxId = findPrecedingBoxId(project, slotIndex)
             ?: project.boxes.firstOrNull()?.id
             ?: return
@@ -412,7 +580,7 @@ class EditorViewModel(
                 slot
             }
         }
-        persistAndPublish(project.copy(slots = updatedSlots)) { it }
+        persistAndPublish(project.copy(slots = updatedSlots), debounce = false) { it }
     }
 
     private fun overrideWinnerClip(slotId: String, clip: ClipRef) {
@@ -429,17 +597,17 @@ class EditorViewModel(
                 slot
             }
         }
-        // Notice: `project.boxes` is NEVER mutated when overriding a single point's clip.
-        persistAndPublish(project.copy(slots = updatedSlots)) { it }
+        persistAndPublish(project.copy(slots = updatedSlots), debounce = false) { it }
     }
 
     private fun updateWinnerCrop(slotId: String, crop: CropTransform) {
         val project = _state.value.project ?: return
-        val safeCrop = CropTransform(
-            scale = crop.scale.coerceIn(1.0f, 4.0f),
-            tx = crop.tx.coerceIn(-1.0f, 1.0f),
-            ty = crop.ty.coerceIn(-1.0f, 1.0f),
-        )
+        val safeCrop = runCatching { coreBridge.clampCropTransform(crop) }
+            .getOrElse {
+                val s = crop.scale.coerceIn(1.0f, 4.0f)
+                val maxPan = (s - 1.0f) * 0.5f
+                CropTransform(s, crop.tx.coerceIn(-maxPan, maxPan), crop.ty.coerceIn(-maxPan, maxPan))
+            }
         val updatedSlots = project.slots.map { slot ->
             if (slot.id == slotId && slot.kind is SlotKind.Winner) {
                 val winner = slot.kind as SlotKind.Winner
@@ -448,7 +616,7 @@ class EditorViewModel(
                 slot
             }
         }
-        persistAndPublish(project.copy(slots = updatedSlots)) { it }
+        persistAndPublish(project.copy(slots = updatedSlots), debounce = true) { it }
     }
 
     private fun updateWinnerSlip(slotId: String, requestedSlipFrame: Long) {
@@ -459,12 +627,14 @@ class EditorViewModel(
                 val winner = slot.kind as SlotKind.Winner
                 val clip = resolveEffectiveClip(project, winner)
                 val safeSlip = if (clip != null) {
-                    coreBridge.clampSlipFrame(
-                        requestedSlip = requestedSlipFrame,
-                        clipDurationUs = clip.durationUs,
-                        slotFrames = slot.endFrame - slot.startFrame,
-                        fps = fps,
-                    )
+                    runCatching {
+                        coreBridge.clampSlipFrame(
+                            requestedSlip = requestedSlipFrame,
+                            clipDurationUs = clip.durationUs,
+                            slotFrames = slot.endFrame - slot.startFrame,
+                            fps = fps,
+                        )
+                    }.getOrDefault(0L)
                 } else {
                     0L
                 }
@@ -473,7 +643,7 @@ class EditorViewModel(
                 slot
             }
         }
-        persistAndPublish(project.copy(slots = updatedSlots)) { it }
+        persistAndPublish(project.copy(slots = updatedSlots), debounce = true) { it }
     }
 
     private fun requestExport() {
@@ -485,21 +655,31 @@ class EditorViewModel(
             }
     }
 
+    /**
+     * Rebuilds contiguous slots from beat markers while preserving Winner/Box assignments
+     * by midpoint time overlap (so inserting a beat early never shifts later Winners).
+     */
     private fun rebuildProjectSlots(
         project: ProjectState,
         beatFrames: List<Long>,
         totalFrames: Long,
     ): ProjectState {
         val defaultBoxId = project.boxes.firstOrNull()?.id ?: return project
-        val newSlots = coreBridge.buildContiguousSlotsFromBeats(
-            beatFrames = beatFrames,
-            totalFrames = totalFrames,
-            defaultBoxId = defaultBoxId,
-        )
-        // Preserve existing Winner/Box assignments by slot index where available.
-        val merged = newSlots.mapIndexed { idx, slot ->
-            val old = project.slots.getOrNull(idx)
-            if (old != null) slot.copy(kind = old.kind) else slot
+        val newSlots = runCatching {
+            coreBridge.buildContiguousSlotsFromBeats(
+                beatFrames = beatFrames,
+                totalFrames = totalFrames,
+                defaultBoxId = defaultBoxId,
+            )
+        }.getOrElse {
+            return project
+        }
+        val merged = newSlots.map { slot ->
+            val midFrame = slot.startFrame + (slot.endFrame - slot.startFrame) / 2L
+            val matchingOld = project.slots.firstOrNull { old ->
+                midFrame in old.startFrame until old.endFrame
+            }
+            if (matchingOld != null) slot.copy(kind = matchingOld.kind) else slot
         }
         return project.copy(slots = merged)
     }
@@ -522,13 +702,22 @@ class EditorViewModel(
 
     private fun persistAndPublish(
         updatedProject: ProjectState,
+        debounce: Boolean,
         extraState: (EditorUiState) -> EditorUiState,
     ) {
         _state.update { current ->
             extraState(current.copy(project = updatedProject))
         }
-        viewModelScope.launch {
-            projectRepository.saveProject(updatedProject)
+        debouncedSaveJob?.cancel()
+        if (debounce) {
+            debouncedSaveJob = viewModelScope.launch {
+                delay(300L)
+                runCatching { projectRepository.saveProject(updatedProject) }
+            }
+        } else {
+            viewModelScope.launch {
+                runCatching { projectRepository.saveProject(updatedProject) }
+            }
         }
     }
 

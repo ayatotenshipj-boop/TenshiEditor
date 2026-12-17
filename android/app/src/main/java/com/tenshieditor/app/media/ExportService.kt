@@ -11,16 +11,28 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.tenshieditor.core.ExportPlan
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * ForegroundService keeping 60 fps hardware exports alive when the screen turns off
- * or the user switches apps. Always calls [startForeground] before stopping to comply
- * with Android 12+ foreground service timing rules.
+ * ForegroundService keeping 60 fps hardware exports AND final MediaStore publishing alive
+ * when the screen turns off or the user switches apps.
+ *
+ * - Uses `mediaProcessing` on Android 15+ and `shortService` on Android 14 (API 34).
+ * - Implements `onTimeout` for both Android 14 (`shortService`) and Android 15+ (`mediaProcessing`).
+ * - Publishes the rendered MP4 to `MediaStore` (`Movies/TenshiEditor`) BEFORE stopping foreground,
+ *   preventing App Freezer kills or orphaned `IS_PENDING=1` entries.
  */
 class ExportService : Service() {
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var exporter: Media3VideoExporter? = null
+    private var activeRequest: PendingExportRequest? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -43,23 +55,49 @@ class ExportService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                // Cancel any prior active export before replacing so Transformer never leaks.
+                exporter?.cancel()
+                activeRequest = request
                 val runner = Media3VideoExporter(applicationContext)
                 exporter = runner
                 runner.startExport(
                     plan = request.plan,
-                    outputFile = request.outputFile,
+                    outputFile = request.tempOutputFile,
                     hardwareCompatMode = request.hardwareCompatMode,
                     onProgress = { progress ->
                         val pct = (progress * 100f).toInt().coerceIn(0, 100)
                         updateNotification(pct)
                         request.onProgress(progress)
                     },
-                    onCompleted = { file ->
-                        request.onCompleted(file)
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
+                    onCompleted = { renderedFile ->
+                        if (exporter === runner) {
+                            exporter = null
+                        }
+                        updateNotification(100, "Salvando na Galeria...")
+                        serviceScope.launch {
+                            val publishResult = runCatching {
+                                request.outputPublisher.publish(renderedFile, request.finalOutputFile)
+                            }
+                            withContext(Dispatchers.Main) {
+                                activeRequest = null
+                                publishResult
+                                    .onSuccess { published ->
+                                        request.onCompleted(published)
+                                    }
+                                    .onFailure { err ->
+                                        if (renderedFile.exists()) renderedFile.delete()
+                                        request.onFailed("Falha ao salvar MP4 final: ${err.message}")
+                                    }
+                                stopForeground(STOP_FOREGROUND_REMOVE)
+                                stopSelf()
+                            }
+                        }
                     },
                     onFailed = { error ->
+                        if (exporter === runner) {
+                            exporter = null
+                        }
+                        activeRequest = null
                         request.onFailed(error)
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
@@ -74,9 +112,28 @@ class ExportService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int) {
+        handleServiceTimeout()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleServiceTimeout()
+    }
+
+    private fun handleServiceTimeout() {
+        exporter?.cancel()
+        exporter = null
+        val req = activeRequest
+        activeRequest = null
+        req?.onFailed("Tempo limite do serviço em segundo plano atingido. Tente novamente com a tela ativa.")
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     private fun cancelActiveExport() {
         exporter?.cancel()
         exporter = null
+        activeRequest = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -87,31 +144,43 @@ class ExportService : Service() {
         }
         exporter?.cancel()
         exporter = null
+        activeRequest = null
+        serviceScope.cancel()
         super.onDestroy()
     }
 
     private fun promoteToForeground(progressPercent: Int) {
-        val notification = buildNotification(progressPercent)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        val notification = buildNotification(progressPercent, "Renderizando: $progressPercent%")
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM -> {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING,
+                )
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE,
+                )
+            }
+            else -> {
+                startForeground(NOTIFICATION_ID, notification)
+            }
         }
     }
 
-    private fun updateNotification(progressPercent: Int) {
+    private fun updateNotification(progressPercent: Int, text: String = "Renderizando: $progressPercent%") {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        manager?.notify(NOTIFICATION_ID, buildNotification(progressPercent))
+        manager?.notify(NOTIFICATION_ID, buildNotification(progressPercent, text))
     }
 
-    private fun buildNotification(progressPercent: Int): Notification {
+    private fun buildNotification(progressPercent: Int, contentText: String): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("TenshiEditor • Exportando base MP4")
-            .setContentText("Renderizando: $progressPercent%")
+            .setContentText(contentText)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setOngoing(true)
             .setProgress(100, progressPercent, false)
@@ -130,10 +199,12 @@ class ExportService : Service() {
 
     data class PendingExportRequest(
         val plan: ExportPlan,
-        val outputFile: File,
+        val tempOutputFile: File,
+        val finalOutputFile: File,
+        val outputPublisher: ExportOutputPublisher,
         val hardwareCompatMode: Boolean,
         val onProgress: (Float) -> Unit,
-        val onCompleted: (File) -> Unit,
+        val onCompleted: (PublishedExport) -> Unit,
         val onFailed: (String) -> Unit,
     )
 

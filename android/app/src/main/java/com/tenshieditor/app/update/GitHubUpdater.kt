@@ -22,11 +22,11 @@ class SecureHttpsTransport : HttpTransport {
     companion object {
         private const val MAX_TEXT_BYTES = 2L * 1024L * 1024L
         private const val MAX_APK_BYTES = 128L * 1024L * 1024L
+        private const val MAX_REDIRECTS = 5
     }
 
     override fun getText(url: String): String {
-        requireHttpsUrl(url)
-        val conn = openConnection(url)
+        val conn = openValidatedConnection(url)
         return try {
             val code = conn.responseCode
             if (code !in 200..299) {
@@ -53,8 +53,7 @@ class SecureHttpsTransport : HttpTransport {
     }
 
     override fun downloadToFile(url: String, destination: File) {
-        requireHttpsUrl(url)
-        val conn = openConnection(url)
+        val conn = openValidatedConnection(url)
         try {
             val code = conn.responseCode
             if (code !in 200..299) {
@@ -81,20 +80,45 @@ class SecureHttpsTransport : HttpTransport {
         }
     }
 
-    private fun openConnection(url: String): HttpURLConnection {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.requestMethod = "GET"
-        conn.connectTimeout = 15_000
-        conn.readTimeout = 30_000
-        conn.instanceFollowRedirects = true
-        conn.setRequestProperty("Accept", "application/vnd.github+json")
-        conn.setRequestProperty("User-Agent", "TenshiEditor-Android-Updater")
-        return conn
+    private fun openValidatedConnection(initialUrl: String): HttpURLConnection {
+        var currentUrl = initialUrl
+        for (hop in 0..MAX_REDIRECTS) {
+            validateAllowedHttpsUrl(currentUrl)
+            val parsed = URL(currentUrl)
+            val conn = parsed.openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("Accept", "application/vnd.github+json")
+            conn.setRequestProperty("User-Agent", "TenshiEditor-Android-Updater")
+            val code = conn.responseCode
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) {
+                    throw IOException("Redirecionamento HTTP $code sem cabeçalho Location")
+                }
+                currentUrl = URL(parsed, location).toString()
+                continue
+            }
+            return conn
+        }
+        throw SecurityException("Número máximo de redirecionamentos HTTPS excedido")
     }
 
-    private fun requireHttpsUrl(url: String) {
-        if (!url.startsWith("https://")) {
+    private fun validateAllowedHttpsUrl(url: String) {
+        val parsed = URL(url)
+        if (!parsed.protocol.equals("https", ignoreCase = true)) {
             throw SecurityException("Apenas URLs HTTPS são permitidas: $url")
+        }
+        val host = parsed.host.lowercase()
+        val allowed = host == "github.com" ||
+            host == "api.github.com" ||
+            host.endsWith(".githubusercontent.com") ||
+            host.endsWith(".github.com")
+        if (!allowed) {
+            throw SecurityException("Host de atualização não confiável: $host")
         }
     }
 }

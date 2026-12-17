@@ -3,6 +3,7 @@ package com.tenshieditor.app.core
 import com.tenshieditor.core.BeatAnalysisResult
 import com.tenshieditor.core.BeatOnset
 import com.tenshieditor.core.BoxSplitGeometry
+import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.DeviceCapabilities
 import com.tenshieditor.core.ExportPlan
 import com.tenshieditor.core.ExportProfile
@@ -15,11 +16,14 @@ import com.tenshieditor.core.UpdateInfo
 import com.tenshieditor.core.coreVersion
 import com.tenshieditor.core.ffiBuildContiguousSlotsFromBeats
 import com.tenshieditor.core.ffiBuildExportPlan
+import com.tenshieditor.core.ffiClampCropTransform
 import com.tenshieditor.core.ffiClampSlipFrame
 import com.tenshieditor.core.ffiComputeBoxSplitRects
 import com.tenshieditor.core.ffiComputeWaveformPeaks
+import com.tenshieditor.core.ffiComputeWaveformPeaksI16Bytes
 import com.tenshieditor.core.ffiDeserializeProjectJson
 import com.tenshieditor.core.ffiDetectBeatsPcm
+import com.tenshieditor.core.ffiDetectBeatsPcmI16Bytes
 import com.tenshieditor.core.ffiFilterOnsetsBySensitivity
 import com.tenshieditor.core.ffiInspectMp4File
 import com.tenshieditor.core.ffiParseAmprojBytes
@@ -41,10 +45,13 @@ interface CoreBridge {
     fun parseBeatXml(xmlBytes: ByteArray, fps: Int): ParsedBeatSheet
     fun parseAmprojBytes(zipBytes: ByteArray, fps: Int): ParsedBeatSheet
     fun detectBeatsPcm(monoSamples: List<Float>, sampleRate: Int): BeatAnalysisResult
+    fun detectBeatsPcmI16Bytes(pcmI16Le: ByteArray, sampleRate: Int): BeatAnalysisResult
     fun filterOnsetsBySensitivity(onsets: List<BeatOnset>, sensitivity: Float, fps: Int): List<Long>
     fun computeWaveformPeaks(monoSamples: List<Float>, bucketCount: Int): List<Float>
+    fun computeWaveformPeaksI16Bytes(pcmI16Le: ByteArray, bucketCount: Int): List<Float>
     fun inspectMp4File(path: String): Mp4Metadata
     fun computeBoxSplitRects(canvasW: Int, canvasH: Int, axis: SplitAxis): BoxSplitGeometry
+    fun clampCropTransform(crop: CropTransform): CropTransform
     fun clampSlipFrame(requestedSlip: Long, clipDurationUs: Long, slotFrames: Long, fps: Int): Long
     fun buildContiguousSlotsFromBeats(
         beatFrames: List<Long>,
@@ -79,6 +86,9 @@ class UniFfiCoreBridge : CoreBridge {
     override fun detectBeatsPcm(monoSamples: List<Float>, sampleRate: Int): BeatAnalysisResult =
         ffiDetectBeatsPcm(monoSamples, sampleRate.toUInt())
 
+    override fun detectBeatsPcmI16Bytes(pcmI16Le: ByteArray, sampleRate: Int): BeatAnalysisResult =
+        ffiDetectBeatsPcmI16Bytes(pcmI16Le, sampleRate.toUInt())
+
     override fun filterOnsetsBySensitivity(
         onsets: List<BeatOnset>,
         sensitivity: Float,
@@ -88,6 +98,9 @@ class UniFfiCoreBridge : CoreBridge {
     override fun computeWaveformPeaks(monoSamples: List<Float>, bucketCount: Int): List<Float> =
         ffiComputeWaveformPeaks(monoSamples, bucketCount.toUInt())
 
+    override fun computeWaveformPeaksI16Bytes(pcmI16Le: ByteArray, bucketCount: Int): List<Float> =
+        ffiComputeWaveformPeaksI16Bytes(pcmI16Le, bucketCount.toUInt())
+
     override fun inspectMp4File(path: String): Mp4Metadata =
         ffiInspectMp4File(path)
 
@@ -96,6 +109,9 @@ class UniFfiCoreBridge : CoreBridge {
         canvasH: Int,
         axis: SplitAxis,
     ): BoxSplitGeometry = ffiComputeBoxSplitRects(canvasW.toUInt(), canvasH.toUInt(), axis)
+
+    override fun clampCropTransform(crop: CropTransform): CropTransform =
+        ffiClampCropTransform(crop)
 
     override fun clampSlipFrame(
         requestedSlip: Long,

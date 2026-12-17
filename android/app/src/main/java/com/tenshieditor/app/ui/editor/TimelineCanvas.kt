@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -17,9 +18,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.tenshieditor.app.ui.theme.TenshiAccent
 import com.tenshieditor.app.ui.theme.TenshiAccentSecondary
+import com.tenshieditor.app.ui.theme.TenshiBeatGold
 import com.tenshieditor.app.ui.theme.TenshiBorder
 import com.tenshieditor.app.ui.theme.TenshiSurface
 import com.tenshieditor.app.ui.theme.TenshiSurfaceElevated
@@ -28,63 +31,103 @@ import com.tenshieditor.core.SlotKind
 import com.tenshieditor.core.TimelineSlot
 import kotlin.math.roundToLong
 
-private const val PIXELS_PER_FRAME = 3.5f
-
 /**
  * Alight Motion-style fixed-center playhead timeline:
  * - Top track: 90° perpendicular contiguous video blocks (zero gaps).
  * - Bottom track: audio waveform peaks + beat markers locked to integer frames.
+ * - All geometry scales via `dp.toPx()` for uniform proportions across 320-480+ dpi phones.
+ * - Reads `currentFrameProvider()` only in the Canvas draw phase to prevent 60fps recomposition churn.
  */
 @Composable
 fun TimelineCanvas(
     slots: List<TimelineSlot>,
     beatMarkerFrames: List<Long>,
     waveformPeaks: List<Float>,
-    currentFrame: Long,
+    currentFrameProvider: () -> Long,
     totalFrames: Long,
     selectedSlotId: String?,
     onScrubToFrame: (Long) -> Unit,
     onSelectSlot: (String) -> Unit,
+    onScrubStateChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val latestFrame by rememberUpdatedState(currentFrame)
+    val density = LocalDensity.current
+    val pxPerFrame = remember(density) { with(density) { 2.4.dp.toPx() } }
+    val videoTopPx = remember(density) { with(density) { 12.dp.toPx() } }
+    val videoHeightPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val waveTopPx = remember(density) { with(density) { 88.dp.toPx() } }
+    val waveHeightPx = remember(density) { with(density) { 60.dp.toPx() } }
+
+    val selectedStroke = remember(density) { Stroke(width = with(density) { 2.dp.toPx() }) }
+    val normalStroke = remember(density) { Stroke(width = with(density) { 1.dp.toPx() }) }
+    val waveStrokePx = remember(density) { with(density) { 1.5.dp.toPx() } }
+    val beatStrokePx = remember(density) { with(density) { 1.25.dp.toPx() } }
+    val playheadStrokePx = remember(density) { with(density) { 2.dp.toPx() } }
+
+    val winnerAColor = remember { TenshiAccent.copy(alpha = 0.40f) }
+    val winnerBColor = remember { TenshiAccentSecondary.copy(alpha = 0.40f) }
+    val waveColor = remember { TenshiAccent.copy(alpha = 0.68f) }
+
+    val latestFrameProvider by rememberUpdatedState(currentFrameProvider)
     val latestSlots by rememberUpdatedState(slots)
     val latestTotalFrames by rememberUpdatedState(totalFrames)
+    val latestOnScrub by rememberUpdatedState(onScrubToFrame)
+    val latestOnSelect by rememberUpdatedState(onSelectSlot)
+    val latestOnScrubState by rememberUpdatedState(onScrubStateChanged)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(172.dp)
+            .height(164.dp)
             .background(TenshiSurface)
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, dragAmount ->
+            .pointerInput(pxPerFrame) {
+                var dragRemainderPx = 0f
+                var dragFrame = 0L
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        dragRemainderPx = 0f
+                        dragFrame = latestFrameProvider()
+                        latestOnScrubState(true)
+                    },
+                    onDragEnd = {
+                        dragRemainderPx = 0f
+                        latestOnScrubState(false)
+                    },
+                    onDragCancel = {
+                        dragRemainderPx = 0f
+                        latestOnScrubState(false)
+                    },
+                ) { change, dragAmount ->
                     change.consume()
-                    val deltaFrames = (-dragAmount / PIXELS_PER_FRAME).roundToLong()
+                    dragRemainderPx += -dragAmount
+                    val deltaFrames = (dragRemainderPx / pxPerFrame).toLong()
                     if (deltaFrames != 0L) {
-                        onScrubToFrame(latestFrame + deltaFrames)
+                        dragRemainderPx -= deltaFrames * pxPerFrame
+                        dragFrame = (dragFrame + deltaFrames)
+                            .coerceIn(0L, (latestTotalFrames - 1L).coerceAtLeast(0L))
+                        latestOnScrub(dragFrame)
                     }
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(pxPerFrame) {
                 detectTapGestures { tapOffset ->
                     val centerX = size.width / 2f
-                    val tappedFrame = latestFrame + ((tapOffset.x - centerX) / PIXELS_PER_FRAME).roundToLong()
+                    val currentFrame = latestFrameProvider()
+                    val tappedFrame = currentFrame + ((tapOffset.x - centerX) / pxPerFrame).roundToLong()
                     val clamped = tappedFrame.coerceIn(0L, (latestTotalFrames - 1L).coerceAtLeast(0L))
-                    onScrubToFrame(clamped)
+                    latestOnScrub(clamped)
                     latestSlots.firstOrNull { clamped in it.startFrame until it.endFrame }?.let { slot ->
-                        onSelectSlot(slot.id)
+                        latestOnSelect(slot.id)
                     }
                 }
             },
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val currentFrame = currentFrameProvider()
             val centerX = size.width / 2f
-            val videoTop = 16f
-            val videoHeight = 64f
-            val waveTop = 96f
-            val waveHeight = 56f
 
-            fun frameToX(frame: Long): Float = centerX + (frame - currentFrame) * PIXELS_PER_FRAME
+            fun frameToX(frame: Long): Float = centerX + (frame - currentFrame) * pxPerFrame
+            fun floatFrameToX(frame: Float): Float = centerX + (frame - currentFrame.toFloat()) * pxPerFrame
 
             // 1. Video track: perpendicular 90° contiguous blocks (zero gaps)
             for (slot in slots) {
@@ -94,40 +137,37 @@ fun TimelineCanvas(
 
                 val fillColor = when (val kind = slot.kind) {
                     is SlotKind.BoxSplit -> TenshiSurfaceElevated
-                    is SlotKind.Winner -> if (kind.side == BoxSide.A) {
-                        TenshiAccent.copy(alpha = 0.38f)
-                    } else {
-                        TenshiAccentSecondary.copy(alpha = 0.38f)
-                    }
+                    is SlotKind.Winner -> if (kind.side == BoxSide.A) winnerAColor else winnerBColor
                 }
                 val isSelected = slot.id == selectedSlotId
+                val rectSize = Size((right - left).coerceAtLeast(1f), videoHeightPx)
+                val topLeft = Offset(left, videoTopPx)
 
-                drawRect(
-                    color = fillColor,
-                    topLeft = Offset(left, videoTop),
-                    size = Size((right - left).coerceAtLeast(1f), videoHeight),
-                )
+                drawRect(color = fillColor, topLeft = topLeft, size = rectSize)
                 drawRect(
                     color = if (isSelected) Color.White else TenshiBorder,
-                    topLeft = Offset(left, videoTop),
-                    size = Size((right - left).coerceAtLeast(1f), videoHeight),
-                    style = Stroke(width = if (isSelected) 2.5f else 1f),
+                    topLeft = topLeft,
+                    size = rectSize,
+                    style = if (isSelected) selectedStroke else normalStroke,
                 )
             }
 
-            // 2. Audio waveform track
+            // 2. Audio waveform track (float frame spacing prevents clumping)
             if (waveformPeaks.isNotEmpty() && totalFrames > 0L) {
-                val waveCenterY = waveTop + waveHeight / 2f
+                val waveCenterY = waveTopPx + waveHeightPx / 2f
                 val framesPerBucket = totalFrames.toFloat() / waveformPeaks.size.toFloat()
-                waveformPeaks.forEachIndexed { idx, amp ->
-                    val x = frameToX((idx * framesPerBucket).roundToLong())
+                val minHalfBar = waveStrokePx
+                val maxHalfBar = waveHeightPx * 0.46f
+                for (idx in waveformPeaks.indices) {
+                    val x = floatFrameToX(idx * framesPerBucket)
                     if (x in 0f..size.width) {
-                        val halfBar = (amp.coerceIn(0f, 1f) * (waveHeight * 0.46f)).coerceAtLeast(2f)
+                        val halfBar = (waveformPeaks[idx].coerceIn(0f, 1f) * maxHalfBar)
+                            .coerceAtLeast(minHalfBar)
                         drawLine(
-                            color = TenshiAccent.copy(alpha = 0.65f),
+                            color = waveColor,
                             start = Offset(x, waveCenterY - halfBar),
                             end = Offset(x, waveCenterY + halfBar),
-                            strokeWidth = 2f,
+                            strokeWidth = waveStrokePx,
                         )
                     }
                 }
@@ -138,10 +178,10 @@ fun TimelineCanvas(
                 val x = frameToX(beatFrame)
                 if (x in 0f..size.width) {
                     drawLine(
-                        color = Color(0xFFFFD166),
-                        start = Offset(x, videoTop),
-                        end = Offset(x, waveTop + waveHeight),
-                        strokeWidth = 1.5f,
+                        color = TenshiBeatGold,
+                        start = Offset(x, videoTopPx),
+                        end = Offset(x, waveTopPx + waveHeightPx),
+                        strokeWidth = beatStrokePx,
                     )
                 }
             }
@@ -151,7 +191,7 @@ fun TimelineCanvas(
                 color = Color.White,
                 start = Offset(centerX, 0f),
                 end = Offset(centerX, size.height),
-                strokeWidth = 2.5f,
+                strokeWidth = playheadStrokePx,
             )
         }
     }
