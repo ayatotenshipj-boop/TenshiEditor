@@ -10,12 +10,136 @@ pub mod beat_parser;
 pub mod error;
 pub mod mp4_inspector;
 pub mod timeline;
+pub mod updater;
+
+use beat_detector::{BeatAnalysisResult, BeatOnset};
+use beat_parser::ParsedBeatSheet;
+use error::CoreError;
+use mp4_inspector::Mp4Metadata;
+use timeline::{
+    BoxSplitGeometry, DeviceCapabilities, ExportPlan, ExportProfile, ProjectState, SplitAxis,
+    TimelineSlot,
+};
+use updater::UpdateInfo;
 
 uniffi::setup_scaffolding!();
 
 #[uniffi::export]
 pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[uniffi::export]
+pub fn ffi_snap_us_to_frame(timestamp_us: i64, fps: u32) -> i64 {
+    beat_parser::snap_us_to_frame(timestamp_us, fps)
+}
+
+#[uniffi::export]
+pub fn ffi_parse_beat_xml(xml_bytes: Vec<u8>, fps: u32) -> Result<ParsedBeatSheet, CoreError> {
+    beat_parser::parse_beat_xml(&xml_bytes, fps)
+}
+
+#[uniffi::export]
+pub fn ffi_parse_amproj_bytes(zip_bytes: Vec<u8>, fps: u32) -> Result<ParsedBeatSheet, CoreError> {
+    beat_parser::parse_amproj_bytes(&zip_bytes, fps)
+}
+
+#[uniffi::export]
+pub fn ffi_detect_beats_pcm(
+    mono_samples: Vec<f32>,
+    sample_rate: u32,
+) -> Result<BeatAnalysisResult, CoreError> {
+    beat_detector::detect_beats_pcm(&mono_samples, sample_rate)
+}
+
+#[uniffi::export]
+pub fn ffi_filter_onsets_by_sensitivity(
+    onsets: Vec<BeatOnset>,
+    sensitivity: f32,
+    fps: u32,
+) -> Vec<i64> {
+    beat_detector::filter_onsets_by_sensitivity(&onsets, sensitivity, fps)
+}
+
+#[uniffi::export]
+pub fn ffi_compute_waveform_peaks(mono_samples: Vec<f32>, bucket_count: u32) -> Vec<f32> {
+    beat_detector::compute_waveform_peaks(&mono_samples, bucket_count)
+}
+
+#[uniffi::export]
+pub fn ffi_inspect_mp4_file(path: String) -> Result<Mp4Metadata, CoreError> {
+    mp4_inspector::inspect_mp4_file(&path)
+}
+
+#[uniffi::export]
+pub fn ffi_compute_box_split_rects(
+    canvas_w: u32,
+    canvas_h: u32,
+    axis: SplitAxis,
+) -> Result<BoxSplitGeometry, CoreError> {
+    timeline::compute_box_split_rects(canvas_w, canvas_h, axis)
+}
+
+#[uniffi::export]
+pub fn ffi_clamp_slip_frame(
+    requested_slip: i64,
+    clip_duration_us: i64,
+    slot_frames: i64,
+    fps: u32,
+) -> i64 {
+    timeline::clamp_slip_frame(requested_slip, clip_duration_us, slot_frames, fps)
+}
+
+#[uniffi::export]
+pub fn ffi_build_contiguous_slots_from_beats(
+    beat_frames: Vec<i64>,
+    total_frames: i64,
+    default_box_id: String,
+) -> Result<Vec<TimelineSlot>, CoreError> {
+    timeline::build_contiguous_slots_from_beats(&beat_frames, total_frames, &default_box_id)
+}
+
+#[uniffi::export]
+pub fn ffi_validate_timeline(project: ProjectState) -> Result<(), CoreError> {
+    timeline::validate_timeline(&project)
+}
+
+#[uniffi::export]
+pub fn ffi_build_export_plan(
+    project: ProjectState,
+    caps: DeviceCapabilities,
+    profile: ExportProfile,
+) -> Result<ExportPlan, CoreError> {
+    timeline::build_export_plan(&project, caps, profile)
+}
+
+#[uniffi::export]
+pub fn ffi_serialize_project_json(project: ProjectState) -> Result<String, CoreError> {
+    timeline::serialize_project_json(&project)
+}
+
+#[uniffi::export]
+pub fn ffi_deserialize_project_json(json: String) -> Result<ProjectState, CoreError> {
+    timeline::deserialize_project_json(&json)
+}
+
+#[uniffi::export]
+pub fn ffi_parse_github_release(
+    json: String,
+    current_version: String,
+    expected_repo: String,
+) -> Result<Option<UpdateInfo>, CoreError> {
+    updater::parse_github_release(&json, &current_version, &expected_repo)
+}
+
+#[uniffi::export]
+pub fn ffi_parse_sha256_checksum_file(text: String) -> Result<String, CoreError> {
+    updater::parse_sha256_checksum_file(&text)
+}
+
+#[uniffi::export]
+pub fn ffi_verify_file_sha256(file_path: String, expected_hex: String) -> Result<bool, CoreError> {
+    updater::verify_file_sha256(&file_path, &expected_hex)
 }
 
 #[cfg(test)]
