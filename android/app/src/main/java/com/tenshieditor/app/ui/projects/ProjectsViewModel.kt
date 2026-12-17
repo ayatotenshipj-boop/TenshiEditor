@@ -246,6 +246,7 @@ class ProjectsViewModel(
                     ?.let { if (kind.side == BoxSide.A) it.clipA.uri else it.clipB.uri }
                 Triple(winnerUri, null, true)
             }
+            is SlotKind.Clip -> Triple(kind.clip.uri, null, true)
             null -> {
                 val box = project.boxes.firstOrNull()
                 Triple(box?.clipA?.uri, box?.clipB?.uri, false)

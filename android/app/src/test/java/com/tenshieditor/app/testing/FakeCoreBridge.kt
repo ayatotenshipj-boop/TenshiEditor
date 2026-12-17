@@ -6,6 +6,7 @@ import com.tenshieditor.core.BeatAnalysisResult
 import com.tenshieditor.core.BeatOnset
 import com.tenshieditor.core.BoxSide
 import com.tenshieditor.core.BoxSplitGeometry
+import com.tenshieditor.core.ClipRef
 import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.DeviceCapabilities
 import com.tenshieditor.core.ExportPlan
@@ -180,9 +181,139 @@ class FakeCoreBridge(
                 id = "slot-$idx",
                 startFrame = start,
                 endFrame = end,
-                kind = SlotKind.BoxSplit(boxId = defaultBoxId),
+                kind = SlotKind.BoxSplit(
+                    boxId = defaultBoxId,
+                    clipASlipOverride = null,
+                    clipBSlipOverride = null,
+                    clipASpeedOverride = null,
+                    clipBSpeedOverride = null,
+                ),
             )
         }
+    }
+
+    override fun splitSlotAtFrame(
+        project: ProjectState,
+        slotId: String,
+        splitFrame: Long,
+        newSlotId: String,
+    ): List<TimelineSlot> {
+        val idx = project.slots.indexOfFirst { it.id == slotId }
+        require(idx >= 0) { "slot not found: $slotId" }
+        val slot = project.slots[idx]
+        require(splitFrame > slot.startFrame && splitFrame < slot.endFrame) { "splitFrame out of bounds" }
+        val delta = splitFrame - slot.startFrame
+        val left = slot.copy(endFrame = splitFrame)
+        val rightKind = when (val k = slot.kind) {
+            is SlotKind.BoxSplit -> {
+                val box = project.boxes.first { it.id == k.boxId }
+                val slipA = (k.clipASlipOverride ?: box.clipASlipFrame) + (delta * (k.clipASpeedOverride ?: box.clipASpeed)).roundToLong()
+                val slipB = (k.clipBSlipOverride ?: box.clipBSlipFrame) + (delta * (k.clipBSpeedOverride ?: box.clipBSpeed)).roundToLong()
+                k.copy(clipASlipOverride = slipA, clipBSlipOverride = slipB)
+            }
+            is SlotKind.Winner -> k.copy(
+                slipFrame = k.slipFrame + (delta * k.speed).roundToLong(),
+                inheritTiming = false,
+            )
+            is SlotKind.Clip -> k.copy(
+                slipFrame = k.slipFrame + (delta * k.speed).roundToLong(),
+            )
+        }
+        val right = TimelineSlot(newSlotId, splitFrame, slot.endFrame, rightKind)
+        return project.slots.subList(0, idx) + listOf(left, right) + project.slots.subList(idx + 1, project.slots.size)
+    }
+
+    override fun trimSlotRipple(
+        project: ProjectState,
+        slotId: String,
+        trimStart: Boolean,
+        deltaFrames: Long,
+    ): List<TimelineSlot> {
+        val idx = project.slots.indexOfFirst { it.id == slotId }
+        require(idx >= 0) { "slot not found: $slotId" }
+        val slot = project.slots[idx]
+        val oldLen = (slot.endFrame - slot.startFrame).coerceAtLeast(1L)
+        val minLen = oldLen.coerceIn(1L, 6L)
+        val newLen = if (trimStart) (oldLen - deltaFrames).coerceAtLeast(minLen) else (oldLen + deltaFrames).coerceAtLeast(minLen)
+        val diff = newLen - oldLen
+        return project.slots.mapIndexed { i, s ->
+            when {
+                i < idx -> s
+                i == idx -> s.copy(endFrame = s.startFrame + newLen)
+                else -> s.copy(startFrame = s.startFrame + diff, endFrame = s.endFrame + diff)
+            }
+        }
+    }
+
+    override fun trimSlotRoll(
+        project: ProjectState,
+        leftSlotId: String,
+        newBoundaryFrame: Long,
+    ): List<TimelineSlot> {
+        val idx = project.slots.indexOfFirst { it.id == leftSlotId }
+        require(idx >= 0 && idx + 1 < project.slots.size) { "invalid roll target" }
+        val left = project.slots[idx]
+        val right = project.slots[idx + 1]
+        val minB = left.startFrame + (left.endFrame - left.startFrame).coerceIn(1L, 6L)
+        val maxB = right.endFrame - (right.endFrame - right.startFrame).coerceIn(1L, 6L)
+        val clamped = newBoundaryFrame.coerceIn(minB, maxB)
+        return project.slots.mapIndexed { i, s ->
+            when (i) {
+                idx -> s.copy(endFrame = clamped)
+                idx + 1 -> s.copy(startFrame = clamped)
+                else -> s
+            }
+        }
+    }
+
+    override fun duplicateSlot(
+        project: ProjectState,
+        slotId: String,
+        newSlotId: String,
+    ): List<TimelineSlot> {
+        val idx = project.slots.indexOfFirst { it.id == slotId }
+        require(idx >= 0) { "slot not found: $slotId" }
+        val src = project.slots[idx]
+        val dur = (src.endFrame - src.startFrame).coerceAtLeast(1L)
+        val copy = src.copy(id = newSlotId, startFrame = src.endFrame, endFrame = src.endFrame + dur)
+        val trailing = project.slots.subList(idx + 1, project.slots.size).map {
+            it.copy(startFrame = it.startFrame + dur, endFrame = it.endFrame + dur)
+        }
+        return project.slots.subList(0, idx + 1) + listOf(copy) + trailing
+    }
+
+    override fun deleteSlotRipple(
+        project: ProjectState,
+        slotId: String,
+    ): List<TimelineSlot> {
+        val idx = project.slots.indexOfFirst { it.id == slotId }
+        require(idx >= 0) { "slot not found: $slotId" }
+        val dur = (project.slots[idx].endFrame - project.slots[idx].startFrame).coerceAtLeast(1L)
+        val trailing = project.slots.subList(idx + 1, project.slots.size).map {
+            it.copy(startFrame = it.startFrame - dur, endFrame = it.endFrame - dur)
+        }
+        return project.slots.subList(0, idx) + trailing
+    }
+
+    override fun appendFreeClipSlot(
+        project: ProjectState,
+        clip: ClipRef,
+        slotId: String,
+    ): List<TimelineSlot> {
+        val fps = if (project.fps == Fps.FPS30) 30 else 60
+        val clipFrames = snapUsToFrame(clip.durationUs, fps).coerceIn(15L, fps * 600L)
+        val start = project.slots.lastOrNull()?.endFrame ?: 0L
+        return project.slots + TimelineSlot(
+            id = slotId,
+            startFrame = start,
+            endFrame = start + clipFrames,
+            kind = SlotKind.Clip(
+                clip = clip,
+                slipFrame = 0L,
+                speed = 1.0f,
+                crop = CropTransform(1f, 0f, 0f),
+            ),
+        )
     }
 
     override fun validateTimeline(project: ProjectState) {
@@ -217,14 +348,14 @@ class FakeCoreBridge(
                     ExportSlotKind.BoxSplit(
                         clipAUri = box.clipA.uri,
                         clipADurationUs = box.clipA.durationUs,
-                        clipASlipUs = box.clipASlipFrame * 1_000_000L / fps,
-                        clipASpeed = clampClipSpeed(box.clipASpeed),
+                        clipASlipUs = (k.clipASlipOverride ?: box.clipASlipFrame) * 1_000_000L / fps,
+                        clipASpeed = clampClipSpeed(k.clipASpeedOverride ?: box.clipASpeed),
                         clipACropX = clampBoxCropY(box.clipACropX),
                         clipACropY = clampBoxCropY(box.clipACropY),
                         clipBUri = box.clipB.uri,
                         clipBDurationUs = box.clipB.durationUs,
-                        clipBSlipUs = box.clipBSlipFrame * 1_000_000L / fps,
-                        clipBSpeed = clampClipSpeed(box.clipBSpeed),
+                        clipBSlipUs = (k.clipBSlipOverride ?: box.clipBSlipFrame) * 1_000_000L / fps,
+                        clipBSpeed = clampClipSpeed(k.clipBSpeedOverride ?: box.clipBSpeed),
                         clipBCropX = clampBoxCropY(box.clipBCropX),
                         clipBCropY = clampBoxCropY(box.clipBCropY),
                         geometry = computeBoxSplitRects(w, h),
@@ -238,6 +369,15 @@ class FakeCoreBridge(
                     ExportSlotKind.Winner(
                         clipUri = clip.uri,
                         clipDurationUs = clip.durationUs,
+                        slipUs = k.slipFrame * 1_000_000L / fps,
+                        speed = clampClipSpeed(k.speed),
+                        crop = clampCropTransform(k.crop),
+                    )
+                }
+                is SlotKind.Clip -> {
+                    ExportSlotKind.Clip(
+                        clipUri = k.clip.uri,
+                        clipDurationUs = k.clip.durationUs,
                         slipUs = k.slipFrame * 1_000_000L / fps,
                         speed = clampClipSpeed(k.speed),
                         crop = clampCropTransform(k.crop),

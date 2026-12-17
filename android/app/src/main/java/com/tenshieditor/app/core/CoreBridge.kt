@@ -3,6 +3,7 @@ package com.tenshieditor.app.core
 import com.tenshieditor.core.BeatAnalysisResult
 import com.tenshieditor.core.BeatOnset
 import com.tenshieditor.core.BoxSplitGeometry
+import com.tenshieditor.core.ClipRef
 import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.DeviceCapabilities
 import com.tenshieditor.core.ExportPlan
@@ -13,6 +14,7 @@ import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.TimelineSlot
 import com.tenshieditor.core.UpdateInfo
 import com.tenshieditor.core.coreVersion
+import com.tenshieditor.core.ffiAppendFreeClipSlot
 import com.tenshieditor.core.ffiBuildContiguousSlotsFromBeats
 import com.tenshieditor.core.ffiBuildExportPlan
 import com.tenshieditor.core.ffiClampBoxCropY
@@ -24,11 +26,13 @@ import com.tenshieditor.core.ffiComputeBoxSplitRects
 import com.tenshieditor.core.ffiComputeConsumedSourceUs
 import com.tenshieditor.core.ffiComputeWaveformPeaks
 import com.tenshieditor.core.ffiComputeWaveformPeaksI16Bytes
+import com.tenshieditor.core.ffiDeleteSlotRipple
 import com.tenshieditor.core.ffiDeserializeProjectJson
 import com.tenshieditor.core.ffiDetectBeatsPcm
 import com.tenshieditor.core.ffiDetectBeatsPcmI16Bytes
 import com.tenshieditor.core.ffiDetectBeatsPcmI16BytesWithOffset
 import com.tenshieditor.core.ffiDetectBeatsPcmWithOffset
+import com.tenshieditor.core.ffiDuplicateSlot
 import com.tenshieditor.core.ffiFilterOnsetsBySensitivity
 import com.tenshieditor.core.ffiInspectMp4File
 import com.tenshieditor.core.ffiParseAmprojBytes
@@ -37,6 +41,9 @@ import com.tenshieditor.core.ffiParseGithubRelease
 import com.tenshieditor.core.ffiParseSha256ChecksumFile
 import com.tenshieditor.core.ffiSerializeProjectJson
 import com.tenshieditor.core.ffiSnapUsToFrame
+import com.tenshieditor.core.ffiSplitSlotAtFrame
+import com.tenshieditor.core.ffiTrimSlotRipple
+import com.tenshieditor.core.ffiTrimSlotRoll
 import com.tenshieditor.core.ffiValidateTimeline
 import com.tenshieditor.core.ffiVerifyFileSha256
 
@@ -82,6 +89,37 @@ interface CoreBridge {
         beatFrames: List<Long>,
         totalFrames: Long,
         defaultBoxId: String,
+    ): List<TimelineSlot>
+    fun splitSlotAtFrame(
+        project: ProjectState,
+        slotId: String,
+        splitFrame: Long,
+        newSlotId: String,
+    ): List<TimelineSlot>
+    fun trimSlotRipple(
+        project: ProjectState,
+        slotId: String,
+        trimStart: Boolean,
+        deltaFrames: Long,
+    ): List<TimelineSlot>
+    fun trimSlotRoll(
+        project: ProjectState,
+        leftSlotId: String,
+        newBoundaryFrame: Long,
+    ): List<TimelineSlot>
+    fun duplicateSlot(
+        project: ProjectState,
+        slotId: String,
+        newSlotId: String,
+    ): List<TimelineSlot>
+    fun deleteSlotRipple(
+        project: ProjectState,
+        slotId: String,
+    ): List<TimelineSlot>
+    fun appendFreeClipSlot(
+        project: ProjectState,
+        clip: ClipRef,
+        slotId: String,
     ): List<TimelineSlot>
     fun validateTimeline(project: ProjectState)
     fun buildExportPlan(
@@ -209,6 +247,43 @@ class UniFfiCoreBridge : CoreBridge {
         defaultBoxId: String,
     ): List<TimelineSlot> =
         ffiBuildContiguousSlotsFromBeats(beatFrames, totalFrames, defaultBoxId)
+
+    override fun splitSlotAtFrame(
+        project: ProjectState,
+        slotId: String,
+        splitFrame: Long,
+        newSlotId: String,
+    ): List<TimelineSlot> = ffiSplitSlotAtFrame(project, slotId, splitFrame, newSlotId)
+
+    override fun trimSlotRipple(
+        project: ProjectState,
+        slotId: String,
+        trimStart: Boolean,
+        deltaFrames: Long,
+    ): List<TimelineSlot> = ffiTrimSlotRipple(project, slotId, trimStart, deltaFrames)
+
+    override fun trimSlotRoll(
+        project: ProjectState,
+        leftSlotId: String,
+        newBoundaryFrame: Long,
+    ): List<TimelineSlot> = ffiTrimSlotRoll(project, leftSlotId, newBoundaryFrame)
+
+    override fun duplicateSlot(
+        project: ProjectState,
+        slotId: String,
+        newSlotId: String,
+    ): List<TimelineSlot> = ffiDuplicateSlot(project, slotId, newSlotId)
+
+    override fun deleteSlotRipple(
+        project: ProjectState,
+        slotId: String,
+    ): List<TimelineSlot> = ffiDeleteSlotRipple(project, slotId)
+
+    override fun appendFreeClipSlot(
+        project: ProjectState,
+        clip: ClipRef,
+        slotId: String,
+    ): List<TimelineSlot> = ffiAppendFreeClipSlot(project, clip, slotId)
 
     override fun validateTimeline(project: ProjectState) =
         ffiValidateTimeline(project)

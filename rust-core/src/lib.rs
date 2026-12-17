@@ -17,8 +17,8 @@ use beat_parser::ParsedBeatSheet;
 use error::CoreError;
 use mp4_inspector::Mp4Metadata;
 use timeline::{
-    BoxSplitGeometry, CropTransform, DeviceCapabilities, ExportPlan, ExportProfile, ProjectState,
-    TimelineSlot,
+    BoxSplitGeometry, ClipRef, CropTransform, DeviceCapabilities, ExportPlan, ExportProfile,
+    ProjectState, TimelineSlot,
 };
 use updater::UpdateInfo;
 
@@ -158,6 +158,61 @@ pub fn ffi_build_contiguous_slots_from_beats(
     default_box_id: String,
 ) -> Result<Vec<TimelineSlot>, CoreError> {
     timeline::build_contiguous_slots_from_beats(&beat_frames, total_frames, &default_box_id)
+}
+
+#[uniffi::export]
+pub fn ffi_split_slot_at_frame(
+    project: ProjectState,
+    slot_id: String,
+    split_frame: i64,
+    new_slot_id: String,
+) -> Result<Vec<TimelineSlot>, CoreError> {
+    timeline::split_slot_at_frame(&project, &slot_id, split_frame, &new_slot_id)
+}
+
+#[uniffi::export]
+pub fn ffi_trim_slot_ripple(
+    project: ProjectState,
+    slot_id: String,
+    trim_start: bool,
+    delta_frames: i64,
+) -> Result<Vec<TimelineSlot>, CoreError> {
+    timeline::trim_slot_ripple(&project, &slot_id, trim_start, delta_frames)
+}
+
+#[uniffi::export]
+pub fn ffi_trim_slot_roll(
+    project: ProjectState,
+    left_slot_id: String,
+    new_boundary_frame: i64,
+) -> Result<Vec<TimelineSlot>, CoreError> {
+    timeline::trim_slot_roll(&project, &left_slot_id, new_boundary_frame)
+}
+
+#[uniffi::export]
+pub fn ffi_duplicate_slot(
+    project: ProjectState,
+    slot_id: String,
+    new_slot_id: String,
+) -> Result<Vec<TimelineSlot>, CoreError> {
+    timeline::duplicate_slot(&project, &slot_id, &new_slot_id)
+}
+
+#[uniffi::export]
+pub fn ffi_delete_slot_ripple(
+    project: ProjectState,
+    slot_id: String,
+) -> Result<Vec<TimelineSlot>, CoreError> {
+    timeline::delete_slot_ripple(&project, &slot_id)
+}
+
+#[uniffi::export]
+pub fn ffi_append_free_clip_slot(
+    project: ProjectState,
+    clip: ClipRef,
+    slot_id: String,
+) -> Vec<TimelineSlot> {
+    timeline::append_free_clip_slot(&project, clip, &slot_id)
 }
 
 #[uniffi::export]

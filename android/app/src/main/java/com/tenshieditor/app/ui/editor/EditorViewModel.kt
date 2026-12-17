@@ -45,6 +45,17 @@ enum class BeatApplyMode(val label: String) {
     RANGE("Intervalo"),
 }
 
+enum class TimelineTrimMode(val label: String) {
+    RIPPLE("Ripple"),
+    ROLL("Fixar batidas"),
+}
+
+@Immutable
+data class PendingAudioCutPrompt(
+    val detectedBeatFrames: List<Long>,
+    val totalFrames: Long,
+)
+
 @Immutable
 data class EditorUiState(
     val project: ProjectState? = null,
@@ -57,11 +68,15 @@ data class EditorUiState(
     val showGrid: Boolean = false,
     val snapEnabled: Boolean = true,
     val timelineZoom: Float = 1.0f,
+    val trimMode: TimelineTrimMode = TimelineTrimMode.RIPPLE,
+    val moveBeatsOnRipple: Boolean = false,
     val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
     val selectedSlotId: String? = null,
     val lastActiveBoxId: String? = null,
     val audioDisplayName: String? = null,
     val activeSheet: EditorActiveSheet = EditorActiveSheet.NONE,
+    val pendingAudioCutPrompt: PendingAudioCutPrompt? = null,
     val detectedBpm: Float = 0f,
     val cachedOnsets: List<BeatOnset> = emptyList(),
     val beatSensitivity: Float = 0.50f,
@@ -139,9 +154,17 @@ data class EditorUiState(
                 if (box.clipB.uri.isNotBlank()) byUri.putIfAbsent(box.clipB.uri, box.clipB)
             }
             proj.slots.asReversed().forEach { slot ->
-                val override = (slot.kind as? SlotKind.Winner)?.overrideClip
-                if (override != null && override.uri.isNotBlank()) {
-                    byUri.putIfAbsent(override.uri, override)
+                when (val k = slot.kind) {
+                    is SlotKind.Winner -> {
+                        val override = k.overrideClip
+                        if (override != null && override.uri.isNotBlank()) {
+                            byUri.putIfAbsent(override.uri, override)
+                        }
+                    }
+                    is SlotKind.Clip -> {
+                        if (k.clip.uri.isNotBlank()) byUri.putIfAbsent(k.clip.uri, k.clip)
+                    }
+                    is SlotKind.BoxSplit -> Unit
                 }
             }
             return byUri.values.toList()
@@ -164,7 +187,33 @@ sealed interface EditorUiEvent {
     data object ToggleGrid : EditorUiEvent
     data object ToggleSnap : EditorUiEvent
     data class ChangeTimelineZoom(val delta: Float) : EditorUiEvent
+    data class SetTimelineZoom(val zoom: Float) : EditorUiEvent
     data object Undo : EditorUiEvent
+    data object Redo : EditorUiEvent
+    data object SplitAtPlayhead : EditorUiEvent
+    data class TrimSlotRipple(
+        val slotId: String,
+        val trimStart: Boolean,
+        val deltaFrames: Long,
+    ) : EditorUiEvent
+    data class TrimSlotRoll(
+        val leftSlotId: String,
+        val newBoundaryFrame: Long,
+    ) : EditorUiEvent
+    data object DuplicateSelectedSlot : EditorUiEvent
+    data object DeleteSelectedSlot : EditorUiEvent
+    data object ToggleTrimMode : EditorUiEvent
+    data object ToggleMoveBeatsOnRipple : EditorUiEvent
+    data class ResolvePendingAudioCutPrompt(val cutOnBeats: Boolean) : EditorUiEvent
+    data class AddFreeClip(val clip: ClipRef) : EditorUiEvent
+    data class ReplaceFreeClip(val slotId: String, val clip: ClipRef) : EditorUiEvent
+    data class UpdateClipTrimSpeed(
+        val slotId: String,
+        val slipFrame: Long,
+        val speed: Float,
+    ) : EditorUiEvent
+    data class UpdateClipCrop(val slotId: String, val crop: CropTransform) : EditorUiEvent
+    data class ResetClipCrop(val slotId: String) : EditorUiEvent
     data class SelectSlot(val slotId: String) : EditorUiEvent
     data class OpenSheet(val sheet: EditorActiveSheet) : EditorUiEvent
     data object DismissSheet : EditorUiEvent
@@ -290,10 +339,18 @@ class EditorViewModel(
     )
     val state: StateFlow<EditorUiState> = _state.asStateFlow()
 
+    /**
+     * Dedicated 60 Hz playhead stream decoupled from [EditorUiState] so playback and inertial
+     * scrubbing never trigger full-screen recomposition of the editor scaffold.
+     */
+    private val _playheadFrame = MutableStateFlow(0L)
+    val playheadFrame: StateFlow<Long> = _playheadFrame.asStateFlow()
+
     private val _effects = Channel<EditorUiEffect>(Channel.BUFFERED)
     val effects: Flow<EditorUiEffect> = _effects.receiveAsFlow()
 
     private val undoStack = ArrayDeque<ProjectState>()
+    private val redoStack = ArrayDeque<ProjectState>()
     private var sensitivityDragStartProject: ProjectState? = null
     private var loadProjectJob: Job? = null
     private var audioAnalysisJob: Job? = null
@@ -321,23 +378,53 @@ class EditorViewModel(
             is EditorUiEvent.LoadProject -> loadProject(event.projectId)
             EditorUiEvent.TogglePlayback -> _state.update { it.copy(isPlaying = !it.isPlaying) }
             EditorUiEvent.PausePlayback -> _state.update { it.copy(isPlaying = false) }
-            is EditorUiEvent.SetScrubbing -> _state.update {
-                it.copy(
-                    isScrubbing = event.isScrubbing,
-                    isPlaying = if (event.isScrubbing) false else it.isPlaying,
-                )
+            is EditorUiEvent.SetScrubbing -> {
+                _state.update {
+                    it.copy(
+                        isScrubbing = event.isScrubbing,
+                        isPlaying = if (event.isScrubbing) false else it.isPlaying,
+                        currentFrame = if (!event.isScrubbing) _playheadFrame.value else it.currentFrame,
+                    )
+                }
             }
-            is EditorUiEvent.ScrubToFrame -> scrubToFrame(event.frame, allowHaptics = true)
-            is EditorUiEvent.AdvancePlaybackFrame -> scrubToFrame(event.frame, allowHaptics = false)
-            is EditorUiEvent.NudgeFrame -> scrubToFrame(_state.value.currentFrame + event.delta, allowHaptics = true)
+            is EditorUiEvent.ScrubToFrame -> scrubToFrame(event.frame, allowHaptics = true, syncStateFrame = false)
+            is EditorUiEvent.AdvancePlaybackFrame -> scrubToFrame(event.frame, allowHaptics = false, syncStateFrame = false)
+            is EditorUiEvent.NudgeFrame -> scrubToFrame(_playheadFrame.value + event.delta, allowHaptics = true, syncStateFrame = true)
             is EditorUiEvent.JumpKick -> jumpKick(event.direction)
             EditorUiEvent.ToggleBeatAtPlayhead -> toggleBeatAtPlayhead()
             EditorUiEvent.ToggleGrid -> _state.update { it.copy(showGrid = !it.showGrid) }
             EditorUiEvent.ToggleSnap -> _state.update { it.copy(snapEnabled = !it.snapEnabled) }
             is EditorUiEvent.ChangeTimelineZoom -> _state.update {
-                it.copy(timelineZoom = (it.timelineZoom + event.delta).coerceIn(0.5f, 2.5f))
+                it.copy(timelineZoom = (it.timelineZoom + event.delta).coerceIn(0.25f, 8.0f))
+            }
+            is EditorUiEvent.SetTimelineZoom -> _state.update {
+                it.copy(timelineZoom = event.zoom.takeIf { z -> z.isFinite() }?.coerceIn(0.25f, 8.0f) ?: it.timelineZoom)
             }
             EditorUiEvent.Undo -> performUndo()
+            EditorUiEvent.Redo -> performRedo()
+            EditorUiEvent.SplitAtPlayhead -> splitAtPlayhead()
+            is EditorUiEvent.TrimSlotRipple -> trimSlotRipple(event.slotId, event.trimStart, event.deltaFrames)
+            is EditorUiEvent.TrimSlotRoll -> trimSlotRoll(event.leftSlotId, event.newBoundaryFrame)
+            EditorUiEvent.DuplicateSelectedSlot -> duplicateSelectedSlot()
+            EditorUiEvent.DeleteSelectedSlot -> deleteSelectedSlot()
+            EditorUiEvent.ToggleTrimMode -> _state.update {
+                it.copy(
+                    trimMode = if (it.trimMode == TimelineTrimMode.RIPPLE) {
+                        TimelineTrimMode.ROLL
+                    } else {
+                        TimelineTrimMode.RIPPLE
+                    }
+                )
+            }
+            EditorUiEvent.ToggleMoveBeatsOnRipple -> _state.update {
+                it.copy(moveBeatsOnRipple = !it.moveBeatsOnRipple)
+            }
+            is EditorUiEvent.ResolvePendingAudioCutPrompt -> resolvePendingAudioCutPrompt(event.cutOnBeats)
+            is EditorUiEvent.AddFreeClip -> addFreeClip(event.clip)
+            is EditorUiEvent.ReplaceFreeClip -> replaceFreeClip(event.slotId, event.clip)
+            is EditorUiEvent.UpdateClipTrimSpeed -> updateClipTrimSpeed(event)
+            is EditorUiEvent.UpdateClipCrop -> updateClipCrop(event.slotId, event.crop)
+            is EditorUiEvent.ResetClipCrop -> updateClipCrop(event.slotId, CropTransform(1f, 0f, 0f))
             is EditorUiEvent.SelectSlot -> selectSlot(event.slotId)
             is EditorUiEvent.OpenSheet -> _state.update {
                 it.copy(activeSheet = event.sheet, isTapSyncBarOpen = false)
@@ -398,10 +485,11 @@ class EditorViewModel(
     }
 
     private fun pushUndoSnapshot(project: ProjectState) {
-        if (undoStack.size >= 20) {
+        if (undoStack.size >= 30) {
             undoStack.removeFirst()
         }
         undoStack.addLast(project)
+        redoStack.clear()
     }
 
     private fun performUndo() {
@@ -410,11 +498,17 @@ class EditorViewModel(
             emitEffect(EditorUiEffect.ShowMessage("Nada para desfazer."))
             return
         }
+        _state.value.project?.let { current ->
+            if (redoStack.size >= 30) redoStack.removeFirst()
+            redoStack.addLast(current)
+        }
         val totalFrames = previous.slots.lastOrNull()?.endFrame?.coerceAtLeast(60L)
             ?: _state.value.totalFrames
         val markers = if (!previous.audioUri.isNullOrBlank()) previous.beatMarkerFrames else emptyList()
+        _playheadFrame.value = _playheadFrame.value.coerceIn(0L, (totalFrames - 1L).coerceAtLeast(0L))
         persistAndPublish(previous, debounce = false, recordUndo = false) { s ->
             s.copy(
+                currentFrame = _playheadFrame.value,
                 totalFrames = totalFrames,
                 beatMarkerFrames = markers,
                 selectedSlotId = previous.slots.firstOrNull { it.id == s.selectedSlotId }?.id
@@ -422,9 +516,40 @@ class EditorViewModel(
                 lastActiveBoxId = previous.boxes.firstOrNull { it.id == s.lastActiveBoxId }?.id
                     ?: previous.boxes.lastOrNull()?.id,
                 canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
             )
         }
         emitEffect(EditorUiEffect.ShowMessage("Ação desfeita."))
+    }
+
+    private fun performRedo() {
+        val next = redoStack.removeLastOrNull()
+        if (next == null) {
+            emitEffect(EditorUiEffect.ShowMessage("Nada para refazer."))
+            return
+        }
+        _state.value.project?.let { current ->
+            if (undoStack.size >= 30) undoStack.removeFirst()
+            undoStack.addLast(current)
+        }
+        val totalFrames = next.slots.lastOrNull()?.endFrame?.coerceAtLeast(60L)
+            ?: _state.value.totalFrames
+        val markers = if (!next.audioUri.isNullOrBlank()) next.beatMarkerFrames else emptyList()
+        _playheadFrame.value = _playheadFrame.value.coerceIn(0L, (totalFrames - 1L).coerceAtLeast(0L))
+        persistAndPublish(next, debounce = false, recordUndo = false) { s ->
+            s.copy(
+                currentFrame = _playheadFrame.value,
+                totalFrames = totalFrames,
+                beatMarkerFrames = markers,
+                selectedSlotId = next.slots.firstOrNull { it.id == s.selectedSlotId }?.id
+                    ?: next.slots.firstOrNull()?.id,
+                lastActiveBoxId = next.boxes.firstOrNull { it.id == s.lastActiveBoxId }?.id
+                    ?: next.boxes.lastOrNull()?.id,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+            )
+        }
+        emitEffect(EditorUiEffect.ShowMessage("Ação refeita."))
     }
 
     private fun loadProject(projectId: String) {
@@ -437,7 +562,9 @@ class EditorViewModel(
         beatImportJob?.cancel()
         saveJob?.cancel()
         undoStack.clear()
+        redoStack.clear()
         sensitivityDragStartProject = null
+        _playheadFrame.value = 0L
         loadProjectJob = viewModelScope.launch {
             _state.update {
                 EditorUiState(
@@ -472,8 +599,12 @@ class EditorViewModel(
                     showGrid = false,
                     snapEnabled = true,
                     timelineZoom = 1.0f,
+                    trimMode = if (markers.isNotEmpty()) TimelineTrimMode.ROLL else TimelineTrimMode.RIPPLE,
+                    moveBeatsOnRipple = false,
                     canUndo = false,
+                    canRedo = false,
                     activeSheet = EditorActiveSheet.NONE,
+                    pendingAudioCutPrompt = null,
                     detectedBpm = loaded.detectedBpm,
                     cachedOnsets = loaded.cachedOnsets,
                     beatSensitivity = loaded.beatSensitivity.coerceIn(0f, 1f),
@@ -493,19 +624,31 @@ class EditorViewModel(
         }
     }
 
-    private fun scrubToFrame(frame: Long, allowHaptics: Boolean) {
+    private fun scrubToFrame(
+        frame: Long,
+        allowHaptics: Boolean,
+        syncStateFrame: Boolean = false,
+    ) {
         val current = _state.value
         val total = current.totalFrames.coerceAtLeast(1L)
         val clamped = frame.coerceIn(0L, total - 1L)
+        _playheadFrame.value = clamped
+
         val hitMarker = allowHaptics && current.hasAudio && current.beatMarkerFrames.contains(clamped)
-        _state.update { s ->
-            val matchingSlot = s.project?.slots?.firstOrNull {
-                clamped in it.startFrame until it.endFrame
+        val matchingSlotId = current.project?.slots?.firstOrNull {
+            clamped in it.startFrame until it.endFrame
+        }?.id
+
+        // Only emit into EditorUiState when discrete slot selection changes or explicit sync requested,
+        // completely eliminating 60 Hz full-screen Compose recomposition during playback and scrubbing.
+        val nextSlotId = matchingSlotId ?: current.selectedSlotId
+        if (nextSlotId != current.selectedSlotId || (syncStateFrame && current.currentFrame != clamped)) {
+            _state.update { s ->
+                s.copy(
+                    currentFrame = if (syncStateFrame) clamped else s.currentFrame,
+                    selectedSlotId = nextSlotId,
+                )
             }
-            s.copy(
-                currentFrame = clamped,
-                selectedSlotId = matchingSlot?.id ?: s.selectedSlotId,
-            )
         }
         if (hitMarker && current.hapticsEnabled) {
             emitEffect(EditorUiEffect.TriggerHapticTick)
@@ -516,12 +659,13 @@ class EditorViewModel(
         val current = _state.value
         if (!requireAudioPresent()) return
         val markers = current.beatMarkerFrames
+        val playhead = _playheadFrame.value
         val target = if (direction > 0) {
-            markers.firstOrNull { it > current.currentFrame + 2L } ?: 0L
+            markers.firstOrNull { it > playhead + 2L } ?: 0L
         } else {
-            markers.lastOrNull { it < current.currentFrame - 2L } ?: 0L
+            markers.lastOrNull { it < playhead - 2L } ?: 0L
         }
-        scrubToFrame(target, allowHaptics = false)
+        scrubToFrame(target, allowHaptics = false, syncStateFrame = true)
         if (current.hapticsEnabled) {
             emitEffect(EditorUiEffect.TriggerHapticTick)
         }
@@ -531,7 +675,7 @@ class EditorViewModel(
         if (!requireAudioPresent()) return
         val current = _state.value
         val project = current.project ?: return
-        val frame = current.currentFrame
+        val frame = _playheadFrame.value
         if (frame <= 0L || frame >= current.totalFrames) {
             emitEffect(EditorUiEffect.ShowMessage("Posicione a agulha depois do início."))
             return
@@ -549,9 +693,10 @@ class EditorViewModel(
         )
         persistAndPublish(updatedProject, debounce = false) { s ->
             s.copy(
+                currentFrame = frame,
                 beatMarkerFrames = nextMarkers,
                 selectedSlotId = updatedProject.slots.firstOrNull {
-                    s.currentFrame in it.startFrame until it.endFrame
+                    frame in it.startFrame until it.endFrame
                 }?.id ?: s.selectedSlotId,
             )
         }
@@ -726,18 +871,35 @@ class EditorViewModel(
             beatSensitivity = sensitivity,
             cachedOnsets = beats.onsets,
         )
-        val updatedProject = rebuildProjectSlots(
-            project = baseProject,
-            beatFrames = markers,
-            totalFrames = totalFrames,
-        )
+        val hasExistingFreeEdits = currentProject.slots.any { it.kind is SlotKind.Clip } &&
+            currentProject.audioUri.isNullOrBlank()
+        val effectiveTotalFrames = if (hasExistingFreeEdits) {
+            maxOf(totalFrames, currentProject.slots.lastOrNull()?.endFrame ?: totalFrames)
+        } else {
+            totalFrames
+        }
+        val updatedProject = if (hasExistingFreeEdits) {
+            baseProject
+        } else {
+            rebuildProjectSlots(
+                project = baseProject,
+                beatFrames = markers,
+                totalFrames = effectiveTotalFrames,
+            )
+        }
         persistAndPublish(updatedProject, debounce = false) { s ->
             s.copy(
                 detectedBpm = beats.bpm,
                 cachedOnsets = beats.onsets,
                 beatMarkerFrames = markers,
                 waveformPeaks = peaks,
-                totalFrames = totalFrames,
+                totalFrames = effectiveTotalFrames,
+                trimMode = if (markers.isNotEmpty()) TimelineTrimMode.ROLL else s.trimMode,
+                pendingAudioCutPrompt = if (hasExistingFreeEdits && markers.isNotEmpty()) {
+                    PendingAudioCutPrompt(detectedBeatFrames = markers, totalFrames = effectiveTotalFrames)
+                } else {
+                    null
+                },
                 audioDisplayName = displayName?.takeIf { it.isNotBlank() }
                     ?: audioUri.substringAfterLast('/'),
                 selectedSlotId = updatedProject.slots.firstOrNull()?.id ?: s.selectedSlotId,
@@ -808,7 +970,7 @@ class EditorViewModel(
         val after = _state.value.project ?: return
         if (before != after) {
             pushUndoSnapshot(before)
-            _state.update { it.copy(canUndo = undoStack.isNotEmpty()) }
+            _state.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty()) }
             saveJob?.cancel()
             saveJob = viewModelScope.launch {
                 runCatching { projectRepository.saveProject(after) }
@@ -900,7 +1062,7 @@ class EditorViewModel(
         if (!requireAudioPresent()) return
         val current = _state.value
         val project = current.project ?: return
-        val frame = current.currentFrame
+        val frame = _playheadFrame.value
         if (frame <= 0L || frame >= current.totalFrames) return
         if (current.beatMarkerFrames.contains(frame)) return
 
@@ -977,7 +1139,15 @@ class EditorViewModel(
             if (selectedId != null) {
                 val assigned = project.slots.map { slot ->
                     if (slot.id == selectedId) {
-                        slot.copy(kind = SlotKind.BoxSplit(boxId = newBox.id))
+                        slot.copy(
+                            kind = SlotKind.BoxSplit(
+                                boxId = newBox.id,
+                                clipASlipOverride = null,
+                                clipBSlipOverride = null,
+                                clipASpeedOverride = null,
+                                clipBSpeedOverride = null,
+                            )
+                        )
                     } else {
                         slot
                     }
@@ -1124,7 +1294,15 @@ class EditorViewModel(
 
         val assignedSlots = project.slots.mapIndexed { idx, slot ->
             if (idx == slotIndex) {
-                slot.copy(kind = SlotKind.BoxSplit(boxId = boxId))
+                slot.copy(
+                    kind = SlotKind.BoxSplit(
+                        boxId = boxId,
+                        clipASlipOverride = null,
+                        clipBSlipOverride = null,
+                        clipASpeedOverride = null,
+                        clipBSpeedOverride = null,
+                    )
+                )
             } else {
                 slot
             }
@@ -1167,6 +1345,7 @@ class EditorViewModel(
                         slipFrame = safeSlip,
                         speed = safeSpeed,
                         crop = CropTransform(scale = 1.0f, tx = 0.0f, ty = 0.0f),
+                        inheritTiming = true,
                     )
                 )
             } else {
@@ -1184,7 +1363,15 @@ class EditorViewModel(
             if (slot.id == slotId) {
                 val currentKind = slot.kind
                 if (currentKind is SlotKind.Winner) {
-                    slot.copy(kind = currentKind.copy(overrideClip = clip, slipFrame = 0L, speed = 1.0f))
+                    slot.copy(
+                        kind = currentKind.copy(
+                            overrideClip = clip,
+                            slipFrame = 0L,
+                            speed = 1.0f,
+                            crop = CropTransform(1f, 0f, 0f),
+                            inheritTiming = false,
+                        )
+                    )
                 } else {
                     slot
                 }
@@ -1229,7 +1416,13 @@ class EditorViewModel(
                 } else {
                     0L
                 }
-                slot.copy(kind = winner.copy(slipFrame = safeSlip, speed = safeSpeed))
+                slot.copy(
+                    kind = winner.copy(
+                        slipFrame = safeSlip,
+                        speed = safeSpeed,
+                        inheritTiming = false,
+                    )
+                )
             } else {
                 slot
             }
@@ -1257,7 +1450,7 @@ class EditorViewModel(
         for (i in (boxSlotIndex + 1) until mutable.size) {
             val s = mutable[i]
             val kind = s.kind as? SlotKind.Winner ?: break
-            if (kind.overrideClip != null) continue
+            if (kind.overrideClip != null || !kind.inheritTiming) continue
             val clip = if (kind.side == BoxSide.A) box.clipA else box.clipB
             val rawSlip = if (kind.side == BoxSide.A) box.clipASlipFrame else box.clipBSlipFrame
             val rawSpeed = if (kind.side == BoxSide.A) box.clipASpeed else box.clipBSpeed
@@ -1286,13 +1479,242 @@ class EditorViewModel(
         val safeSpeed = clampSpeed(rawSpeed)
         return slots.map { slot ->
             val kind = slot.kind as? SlotKind.Winner
-            if (kind != null && kind.overrideClip == null && kind.inheritedFromBoxId == box.id && kind.side == side) {
+            if (kind != null &&
+                kind.overrideClip == null &&
+                kind.inheritTiming &&
+                kind.inheritedFromBoxId == box.id &&
+                kind.side == side
+            ) {
                 val safeSlip = clampSlip(rawSlip, clip.durationUs, slot.endFrame - slot.startFrame, fps, safeSpeed)
                 slot.copy(kind = kind.copy(slipFrame = safeSlip, speed = safeSpeed))
             } else {
                 slot
             }
         }
+    }
+
+    private fun splitAtPlayhead() {
+        val current = _state.value
+        val project = current.project ?: return
+        val frame = _playheadFrame.value
+        val targetSlot = project.slots.firstOrNull { frame in (it.startFrame + 1L) until it.endFrame }
+            ?: run {
+                emitEffect(EditorUiEffect.ShowMessage("Posicione a agulha dentro de um bloco para dividir."))
+                return
+            }
+        val newSlotId = "slot-${UUID.randomUUID().toString().take(8)}"
+        val nextSlots = runCatching {
+            coreBridge.splitSlotAtFrame(project, targetSlot.id, frame, newSlotId)
+        }.getOrElse { err ->
+            emitEffect(EditorUiEffect.ShowMessage("Não foi possível dividir: ${err.message}"))
+            return
+        }
+        persistAndPublish(project.copy(slots = nextSlots), debounce = false) { s ->
+            s.copy(selectedSlotId = newSlotId)
+        }
+        if (current.hapticsEnabled) {
+            emitEffect(EditorUiEffect.TriggerHapticTick)
+        }
+        emitEffect(EditorUiEffect.ShowMessage("Bloco dividido."))
+    }
+
+    private fun trimSlotRipple(slotId: String, trimStart: Boolean, deltaFrames: Long) {
+        if (deltaFrames == 0L) return
+        val current = _state.value
+        val project = current.project ?: return
+        val oldSlot = project.slots.firstOrNull { it.id == slotId } ?: return
+        val nextSlots = runCatching {
+            coreBridge.trimSlotRipple(project, slotId, trimStart, deltaFrames)
+        }.getOrElse { return }
+        val newTotal = nextSlots.lastOrNull()?.endFrame?.coerceAtLeast(60L) ?: current.totalFrames
+        val oldTotal = project.slots.lastOrNull()?.endFrame ?: current.totalFrames
+        val diff = newTotal - oldTotal
+
+        val nextBeats = if (current.moveBeatsOnRipple && diff != 0L && current.beatMarkerFrames.isNotEmpty()) {
+            val pivot = if (trimStart) oldSlot.startFrame else oldSlot.endFrame
+            current.beatMarkerFrames.mapNotNull { b ->
+                val shifted = if (b >= pivot) b + diff else b
+                shifted.takeIf { it in 1L until newTotal }
+            }.distinct().sorted()
+        } else {
+            current.beatMarkerFrames
+        }
+        val clampedPlayhead = _playheadFrame.value.coerceIn(0L, (newTotal - 1L).coerceAtLeast(0L))
+        _playheadFrame.value = clampedPlayhead
+        persistAndPublish(
+            project.copy(slots = nextSlots, beatMarkerFrames = nextBeats),
+            debounce = false,
+        ) { s ->
+            s.copy(
+                totalFrames = maxOf(newTotal, if (s.hasAudio) s.totalFrames else newTotal),
+                beatMarkerFrames = nextBeats,
+                currentFrame = clampedPlayhead,
+            )
+        }
+    }
+
+    private fun trimSlotRoll(leftSlotId: String, newBoundaryFrame: Long) {
+        val current = _state.value
+        val project = current.project ?: return
+        val nextSlots = runCatching {
+            coreBridge.trimSlotRoll(project, leftSlotId, newBoundaryFrame)
+        }.getOrElse { return }
+        persistAndPublish(project.copy(slots = nextSlots), debounce = false) { it }
+    }
+
+    private fun duplicateSelectedSlot() {
+        val current = _state.value
+        val project = current.project ?: return
+        val slot = current.selectedSlot ?: return
+        val newSlotId = "slot-${UUID.randomUUID().toString().take(8)}"
+        val nextSlots = runCatching {
+            coreBridge.duplicateSlot(project, slot.id, newSlotId)
+        }.getOrElse { err ->
+            emitEffect(EditorUiEffect.ShowMessage("Falha ao duplicar: ${err.message}"))
+            return
+        }
+        val newTotal = maxOf(current.totalFrames, nextSlots.lastOrNull()?.endFrame ?: current.totalFrames)
+        persistAndPublish(project.copy(slots = nextSlots), debounce = false) { s ->
+            s.copy(
+                totalFrames = newTotal,
+                selectedSlotId = newSlotId,
+            )
+        }
+        emitEffect(EditorUiEffect.ShowMessage("Bloco duplicado."))
+    }
+
+    private fun deleteSelectedSlot() {
+        val current = _state.value
+        val project = current.project ?: return
+        val slot = current.selectedSlot ?: return
+        val nextSlots = runCatching {
+            coreBridge.deleteSlotRipple(project, slot.id)
+        }.getOrElse { err ->
+            emitEffect(EditorUiEffect.ShowMessage("Falha ao excluir: ${err.message}"))
+            return
+        }
+        val newTotal = nextSlots.lastOrNull()?.endFrame?.coerceAtLeast(60L)
+            ?: if (current.hasAudio) current.totalFrames else 600L
+        val clampedPlayhead = _playheadFrame.value.coerceIn(0L, (newTotal - 1L).coerceAtLeast(0L))
+        _playheadFrame.value = clampedPlayhead
+        val nextSelected = nextSlots.firstOrNull { clampedPlayhead in it.startFrame until it.endFrame }?.id
+            ?: nextSlots.lastOrNull()?.id
+        persistAndPublish(project.copy(slots = nextSlots), debounce = false) { s ->
+            s.copy(
+                totalFrames = if (s.hasAudio) maxOf(s.totalFrames, newTotal) else newTotal,
+                currentFrame = clampedPlayhead,
+                selectedSlotId = nextSelected,
+            )
+        }
+        emitEffect(EditorUiEffect.ShowMessage("Bloco removido."))
+    }
+
+    private fun addFreeClip(clip: ClipRef) {
+        val current = _state.value
+        val project = current.project ?: return
+        val newSlotId = "slot-${UUID.randomUUID().toString().take(8)}"
+        val nextSlots = coreBridge.appendFreeClipSlot(project, clip, newSlotId)
+        val updatedImported = mergeImportedClips(project.importedClips, clip)
+        val newTotal = nextSlots.lastOrNull()?.endFrame?.coerceAtLeast(60L) ?: current.totalFrames
+        val effectiveTotal = if (current.hasAudio) maxOf(current.totalFrames, newTotal) else newTotal
+        val startOfNew = nextSlots.lastOrNull()?.startFrame ?: 0L
+        _playheadFrame.value = startOfNew
+        persistAndPublish(
+            project.copy(slots = nextSlots, importedClips = updatedImported),
+            debounce = false,
+        ) { s ->
+            s.copy(
+                totalFrames = effectiveTotal,
+                currentFrame = startOfNew,
+                selectedSlotId = newSlotId,
+            )
+        }
+        emitEffect(EditorUiEffect.ShowMessage("Vídeo adicionado à timeline."))
+    }
+
+    private fun replaceFreeClip(slotId: String, clip: ClipRef) {
+        val project = _state.value.project ?: return
+        val updatedSlots = project.slots.map { slot ->
+            val k = slot.kind
+            if (slot.id == slotId && k is SlotKind.Clip) {
+                slot.copy(
+                    kind = k.copy(
+                        clip = clip,
+                        slipFrame = 0L,
+                        crop = CropTransform(1f, 0f, 0f),
+                    )
+                )
+            } else {
+                slot
+            }
+        }
+        val updatedImported = mergeImportedClips(project.importedClips, clip)
+        persistAndPublish(project.copy(slots = updatedSlots, importedClips = updatedImported), debounce = false) { it }
+        emitEffect(EditorUiEffect.ShowMessage("Clipe substituído."))
+    }
+
+    private fun updateClipTrimSpeed(event: EditorUiEvent.UpdateClipTrimSpeed) {
+        val project = _state.value.project ?: return
+        val fps = _state.value.fpsInt
+        val safeSpeed = clampSpeed(event.speed)
+        val updatedSlots = project.slots.map { slot ->
+            val k = slot.kind
+            if (slot.id == event.slotId && k is SlotKind.Clip) {
+                val safeSlip = clampSlip(event.slipFrame, k.clip.durationUs, slot.endFrame - slot.startFrame, fps, safeSpeed)
+                slot.copy(kind = k.copy(slipFrame = safeSlip, speed = safeSpeed))
+            } else {
+                slot
+            }
+        }
+        persistAndPublish(project.copy(slots = updatedSlots), debounce = false) { it }
+        emitEffect(EditorUiEffect.ShowMessage("Momento e velocidade (%.2fx) aplicados.".format(safeSpeed)))
+    }
+
+    private fun updateClipCrop(slotId: String, crop: CropTransform) {
+        val project = _state.value.project ?: return
+        val safeCrop = runCatching { coreBridge.clampCropTransform(crop) }
+            .getOrElse {
+                val s = crop.scale.coerceIn(1.0f, 4.0f)
+                val maxPan = s * 1.5f
+                CropTransform(s, crop.tx.coerceIn(-maxPan, maxPan), crop.ty.coerceIn(-maxPan, maxPan))
+            }
+        val updatedSlots = project.slots.map { slot ->
+            val k = slot.kind
+            if (slot.id == slotId && k is SlotKind.Clip) {
+                slot.copy(kind = k.copy(crop = safeCrop))
+            } else {
+                slot
+            }
+        }
+        persistAndPublish(project.copy(slots = updatedSlots), debounce = false, recordUndo = true) { it }
+    }
+
+    private fun resolvePendingAudioCutPrompt(cutOnBeats: Boolean) {
+        val current = _state.value
+        val prompt = current.pendingAudioCutPrompt ?: return
+        val project = current.project ?: return
+        if (!cutOnBeats) {
+            _state.update { it.copy(pendingAudioCutPrompt = null) }
+            return
+        }
+        // Split existing slots cleanly at each beat frame inside the timeline range.
+        var working = project
+        for (beat in prompt.detectedBeatFrames) {
+            val target = working.slots.firstOrNull { beat in (it.startFrame + 1L) until it.endFrame }
+                ?: continue
+            val newId = "slot-${UUID.randomUUID().toString().take(8)}"
+            val nextSlots = runCatching {
+                coreBridge.splitSlotAtFrame(working, target.id, beat, newId)
+            }.getOrNull() ?: continue
+            working = working.copy(slots = nextSlots)
+        }
+        persistAndPublish(working, debounce = false) { s ->
+            s.copy(
+                pendingAudioCutPrompt = null,
+                selectedSlotId = working.slots.firstOrNull()?.id ?: s.selectedSlotId,
+            )
+        }
+        emitEffect(EditorUiEffect.ShowMessage("Timeline cortada nas batidas!"))
     }
 
     private fun mergeImportedClips(existing: List<ClipRef>, vararg additions: ClipRef): List<ClipRef> {
@@ -1397,6 +1819,7 @@ class EditorViewModel(
                 current.copy(
                     project = updatedProject,
                     canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
                 )
             )
         }

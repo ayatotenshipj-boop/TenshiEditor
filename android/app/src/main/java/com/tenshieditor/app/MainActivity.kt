@@ -114,9 +114,12 @@ private const val PICKER_NEW_BOX_A = "new_box_a"
 private const val PICKER_NEW_BOX_B = "new_box_b"
 private const val PICKER_REPLACE_BOX = "replace_box"
 private const val PICKER_OVERRIDE_WINNER = "override_winner"
+private const val PICKER_ADD_FREE_CLIP = "add_free_clip"
+private const val PICKER_REPLACE_FREE_CLIP = "replace_free_clip"
 
 private data class ActiveTrimTarget(
     val isBoxMode: Boolean,
+    val isFreeClip: Boolean = false,
     val boxId: String,
     val slotId: String,
     val side: BoxSide,
@@ -339,6 +342,29 @@ class MainActivity : ComponentActivity() {
                     editorViewModel.onEvent(EditorUiEvent.DismissSheet)
                     routeKind = ROUTE_TRIM_SPEED
                 }
+                is SlotKind.Clip -> {
+                    val slotIdx = proj.slots.indexOfFirst { it.id == slot.id }.coerceAtLeast(0)
+                    activeTrimTarget = ActiveTrimTarget(
+                        isBoxMode = false,
+                        isFreeClip = true,
+                        boxId = "",
+                        slotId = slot.id,
+                        side = BoxSide.A,
+                        targetTitle = "Clipe #${slotIdx + 1}",
+                        clipName = kind.clip.displayName.ifBlank { "Clipe" },
+                        clipUri = kind.clip.uri,
+                        clipDurationUs = kind.clip.durationUs,
+                        aspectRatio = proj.aspectRatio,
+                        fps = ed.fpsInt,
+                        slotDurationFrames = (slot.endFrame - slot.startFrame).coerceAtLeast(1L),
+                        initialSlipFrame = kind.slipFrame,
+                        initialSpeed = kind.speed,
+                        initialCropX = 0f,
+                        initialCropY = 0f,
+                    )
+                    editorViewModel.onEvent(EditorUiEvent.DismissSheet)
+                    routeKind = ROUTE_TRIM_SPEED
+                }
             }
         }
 
@@ -402,6 +428,37 @@ class MainActivity : ComponentActivity() {
                             if (clip != null) {
                                 editorViewModel.onEvent(EditorUiEvent.OverrideWinnerClip(slotId, clip))
                                 openSelectedSlotTrim()
+                            } else {
+                                editorViewModel.onEvent(
+                                    EditorUiEvent.ReportError("Não foi possível ler o vídeo selecionado.")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                PICKER_ADD_FREE_CLIP -> {
+                    routeKind = ROUTE_EDITOR
+                    lifecycleScope.launch {
+                        val clip = inspectContentUriClipOffMainThread(uri, explicitName)
+                        if (clip != null) {
+                            editorViewModel.onEvent(EditorUiEvent.AddFreeClip(clip))
+                        } else {
+                            editorViewModel.onEvent(
+                                EditorUiEvent.ReportError("Não foi possível ler o vídeo selecionado.")
+                            )
+                        }
+                    }
+                }
+
+                PICKER_REPLACE_FREE_CLIP -> {
+                    val slotId = pickerSlotId
+                    routeKind = ROUTE_EDITOR
+                    if (slotId != null) {
+                        lifecycleScope.launch {
+                            val clip = inspectContentUriClipOffMainThread(uri, explicitName)
+                            if (clip != null) {
+                                editorViewModel.onEvent(EditorUiEvent.ReplaceFreeClip(slotId, clip))
                             } else {
                                 editorViewModel.onEvent(
                                     EditorUiEvent.ReportError("Não foi possível ler o vídeo selecionado.")
@@ -578,6 +635,18 @@ class MainActivity : ComponentActivity() {
                             pickerSlotId = slotId
                             routeKind = ROUTE_MEDIA_PICKER
                         },
+                        onAddFreeClip = {
+                            editorViewModel.onEvent(EditorUiEvent.DismissSheet)
+                            pickerMode = PICKER_ADD_FREE_CLIP
+                            pickerSlotId = null
+                            routeKind = ROUTE_MEDIA_PICKER
+                        },
+                        onReplaceFreeClip = { slotId ->
+                            editorViewModel.onEvent(EditorUiEvent.DismissSheet)
+                            pickerMode = PICKER_REPLACE_FREE_CLIP
+                            pickerSlotId = slotId
+                            routeKind = ROUTE_MEDIA_PICKER
+                        },
                         onStartExport = { project ->
                             exportDialogProject = project
                         },
@@ -594,6 +663,8 @@ class MainActivity : ComponentActivity() {
                     PICKER_REPLACE_BOX -> {
                         if (pickerSideName == BoxSide.A.name) "Trocar Clip A" else "Trocar Clip B"
                     }
+                    PICKER_ADD_FREE_CLIP -> "Adicionar Vídeo Livre"
+                    PICKER_REPLACE_FREE_CLIP -> "Substituir Clipe"
                     else -> "Trocar Vencedor"
                 }
                 MediaPickerScreen(
@@ -644,6 +715,14 @@ class MainActivity : ComponentActivity() {
                                         speed = speed,
                                         cropX = cropX,
                                         cropY = cropY,
+                                    )
+                                )
+                            } else if (target.isFreeClip) {
+                                editorViewModel.onEvent(
+                                    EditorUiEvent.UpdateClipTrimSpeed(
+                                        slotId = target.slotId,
+                                        slipFrame = slipFrame,
+                                        speed = speed,
                                     )
                                 )
                             } else {

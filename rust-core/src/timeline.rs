@@ -67,6 +67,10 @@ fn default_speed() -> f32 {
     1.0
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Record)]
 #[serde(default)]
 pub struct ClipRef {
@@ -144,6 +148,14 @@ impl Default for CropTransform {
 pub enum SlotKind {
     BoxSplit {
         box_id: String,
+        #[serde(default)]
+        clip_a_slip_override: Option<i64>,
+        #[serde(default)]
+        clip_b_slip_override: Option<i64>,
+        #[serde(default)]
+        clip_a_speed_override: Option<f32>,
+        #[serde(default)]
+        clip_b_speed_override: Option<f32>,
     },
     Winner {
         inherited_from_box_id: String,
@@ -152,6 +164,16 @@ pub enum SlotKind {
         slip_frame: i64,
         #[serde(default = "default_speed")]
         speed: f32,
+        crop: CropTransform,
+        #[serde(default = "default_true")]
+        inherit_timing: bool,
+    },
+    Clip {
+        clip: ClipRef,
+        slip_frame: i64,
+        #[serde(default = "default_speed")]
+        speed: f32,
+        #[serde(default)]
         crop: CropTransform,
     },
 }
@@ -173,6 +195,10 @@ impl Default for TimelineSlot {
             end_frame: 0,
             kind: SlotKind::BoxSplit {
                 box_id: String::new(),
+                clip_a_slip_override: None,
+                clip_b_slip_override: None,
+                clip_a_speed_override: None,
+                clip_b_speed_override: None,
             },
         }
     }
@@ -277,6 +303,13 @@ pub enum ExportSlotKind {
         geometry: BoxSplitGeometry,
     },
     Winner {
+        clip_uri: String,
+        clip_duration_us: i64,
+        slip_us: i64,
+        speed: f32,
+        crop: CropTransform,
+    },
+    Clip {
         clip_uri: String,
         clip_duration_us: i64,
         slip_us: i64,
@@ -467,11 +500,413 @@ pub fn build_contiguous_slots_from_beats(
             end_frame,
             kind: SlotKind::BoxSplit {
                 box_id: default_box_id.to_string(),
+                clip_a_slip_override: None,
+                clip_b_slip_override: None,
+                clip_a_speed_override: None,
+                clip_b_speed_override: None,
             },
         });
     }
 
     Ok(slots)
+}
+
+const MIN_EDIT_SLOT_FRAMES: i64 = 6;
+
+fn advance_slip_frame(
+    current_slip: i64,
+    delta_timeline_frames: i64,
+    speed: f32,
+    clip_duration_us: i64,
+    fps: u32,
+) -> i64 {
+    let safe_speed = clamp_clip_speed(speed);
+    let delta_source = ((delta_timeline_frames as f64) * f64::from(safe_speed)).round() as i64;
+    let raw = current_slip.saturating_add(delta_source).max(0);
+    if clip_duration_us > 0 && fps > 0 {
+        let clip_frames = ((i128::from(clip_duration_us) * i128::from(fps)) / 1_000_000) as i64;
+        if clip_frames > 0 {
+            return raw.rem_euclid(clip_frames);
+        }
+    }
+    raw
+}
+
+/// Splits the target slot at `split_frame` into two contiguous slots while advancing the right
+/// half's internal slip for seamless visual continuity without mutating shared `ClipBox` state.
+pub fn split_slot_at_frame(
+    project: &ProjectState,
+    slot_id: &str,
+    split_frame: i64,
+    new_slot_id: &str,
+) -> Result<Vec<TimelineSlot>, CoreError> {
+    let idx = project
+        .slots
+        .iter()
+        .position(|s| s.id == slot_id)
+        .ok_or_else(|| CoreError::InvalidInput {
+            detail: format!("slot '{slot_id}' not found"),
+        })?;
+    let slot = &project.slots[idx];
+    if split_frame <= slot.start_frame || split_frame >= slot.end_frame {
+        return Err(CoreError::InvalidInput {
+            detail: format!(
+                "split_frame {split_frame} must lie strictly inside slot ({}..{})",
+                slot.start_frame, slot.end_frame
+            ),
+        });
+    }
+    let fps = project.fps.as_u32();
+    let delta_frames = split_frame - slot.start_frame;
+
+    let left_slot = TimelineSlot {
+        id: slot.id.clone(),
+        start_frame: slot.start_frame,
+        end_frame: split_frame,
+        kind: slot.kind.clone(),
+    };
+
+    let right_kind = match &slot.kind {
+        SlotKind::BoxSplit {
+            box_id,
+            clip_a_slip_override,
+            clip_b_slip_override,
+            clip_a_speed_override,
+            clip_b_speed_override,
+        } => {
+            let clip_box = find_box(project, box_id)?;
+            let eff_slip_a = clip_a_slip_override.unwrap_or(clip_box.clip_a_slip_frame);
+            let eff_speed_a = clip_a_speed_override.unwrap_or(clip_box.clip_a_speed);
+            let eff_slip_b = clip_b_slip_override.unwrap_or(clip_box.clip_b_slip_frame);
+            let eff_speed_b = clip_b_speed_override.unwrap_or(clip_box.clip_b_speed);
+            SlotKind::BoxSplit {
+                box_id: box_id.clone(),
+                clip_a_slip_override: Some(advance_slip_frame(
+                    eff_slip_a,
+                    delta_frames,
+                    eff_speed_a,
+                    clip_box.clip_a.duration_us,
+                    fps,
+                )),
+                clip_b_slip_override: Some(advance_slip_frame(
+                    eff_slip_b,
+                    delta_frames,
+                    eff_speed_b,
+                    clip_box.clip_b.duration_us,
+                    fps,
+                )),
+                clip_a_speed_override: *clip_a_speed_override,
+                clip_b_speed_override: *clip_b_speed_override,
+            }
+        }
+        SlotKind::Winner {
+            inherited_from_box_id,
+            side,
+            override_clip,
+            slip_frame,
+            speed,
+            crop,
+            ..
+        } => {
+            let clip_dur = resolve_winner_clip(project, slot)
+                .map(|c| c.duration_us)
+                .unwrap_or(0);
+            SlotKind::Winner {
+                inherited_from_box_id: inherited_from_box_id.clone(),
+                side: *side,
+                override_clip: override_clip.clone(),
+                slip_frame: advance_slip_frame(*slip_frame, delta_frames, *speed, clip_dur, fps),
+                speed: *speed,
+                crop: *crop,
+                inherit_timing: false,
+            }
+        }
+        SlotKind::Clip {
+            clip,
+            slip_frame,
+            speed,
+            crop,
+        } => SlotKind::Clip {
+            clip: clip.clone(),
+            slip_frame: advance_slip_frame(
+                *slip_frame,
+                delta_frames,
+                *speed,
+                clip.duration_us,
+                fps,
+            ),
+            speed: *speed,
+            crop: *crop,
+        },
+    };
+
+    let right_slot = TimelineSlot {
+        id: new_slot_id.to_string(),
+        start_frame: split_frame,
+        end_frame: slot.end_frame,
+        kind: right_kind,
+    };
+
+    let mut out = Vec::with_capacity(project.slots.len() + 1);
+    out.extend_from_slice(&project.slots[..idx]);
+    out.push(left_slot);
+    out.push(right_slot);
+    out.extend_from_slice(&project.slots[idx + 1..]);
+    Ok(out)
+}
+
+/// Ripple-trims either the start (`trim_start = true`) or end (`trim_start = false`) of `slot_id`,
+/// shifting all following slots cleanly with zero gaps.
+pub fn trim_slot_ripple(
+    project: &ProjectState,
+    slot_id: &str,
+    trim_start: bool,
+    delta_frames: i64,
+) -> Result<Vec<TimelineSlot>, CoreError> {
+    let idx = project
+        .slots
+        .iter()
+        .position(|s| s.id == slot_id)
+        .ok_or_else(|| CoreError::InvalidInput {
+            detail: format!("slot '{slot_id}' not found"),
+        })?;
+    let slot = &project.slots[idx];
+    let old_len = (slot.end_frame - slot.start_frame).max(1);
+    let min_len = old_len.clamp(1, MIN_EDIT_SLOT_FRAMES);
+    let fps = project.fps.as_u32();
+
+    let (new_len, applied_start_shift) = if trim_start {
+        // Positive delta trims from start (shortens slot & advances slip); negative extends start.
+        let nl = (old_len.saturating_sub(delta_frames)).max(min_len);
+        (nl, old_len - nl)
+    } else {
+        // Positive delta lengthens end; negative shortens end.
+        let nl = (old_len.saturating_add(delta_frames)).max(min_len);
+        (nl, 0)
+    };
+    let len_diff = new_len - old_len;
+
+    let mut out = project.slots.clone();
+    if trim_start && applied_start_shift != 0 {
+        out[idx].kind = shift_slot_kind_slip(project, &out[idx], applied_start_shift, fps)?;
+    }
+    out[idx].end_frame = out[idx].start_frame + new_len;
+    for s in &mut out[idx + 1..] {
+        s.start_frame += len_diff;
+        s.end_frame += len_diff;
+    }
+    Ok(out)
+}
+
+/// Roll-trims the shared cut boundary between `left_slot_id` and its immediate right neighbor,
+/// leaving every other slot (and beat sync!) completely untouched.
+pub fn trim_slot_roll(
+    project: &ProjectState,
+    left_slot_id: &str,
+    new_boundary_frame: i64,
+) -> Result<Vec<TimelineSlot>, CoreError> {
+    let idx = project
+        .slots
+        .iter()
+        .position(|s| s.id == left_slot_id)
+        .ok_or_else(|| CoreError::InvalidInput {
+            detail: format!("slot '{left_slot_id}' not found"),
+        })?;
+    if idx + 1 >= project.slots.len() {
+        return Err(CoreError::InvalidInput {
+            detail: "cannot roll-trim the last slot (no right neighbor)".to_string(),
+        });
+    }
+    let left = &project.slots[idx];
+    let right = &project.slots[idx + 1];
+    let left_min = (left.end_frame - left.start_frame).clamp(1, MIN_EDIT_SLOT_FRAMES);
+    let right_min = (right.end_frame - right.start_frame).clamp(1, MIN_EDIT_SLOT_FRAMES);
+    let min_b = left.start_frame + left_min;
+    let max_b = right.end_frame - right_min;
+    if min_b > max_b {
+        return Ok(project.slots.clone());
+    }
+    let clamped = new_boundary_frame.clamp(min_b, max_b);
+    let delta = clamped - right.start_frame;
+    if delta == 0 {
+        return Ok(project.slots.clone());
+    }
+
+    let fps = project.fps.as_u32();
+    let mut out = project.slots.clone();
+    out[idx].end_frame = clamped;
+    out[idx + 1].start_frame = clamped;
+    out[idx + 1].kind = shift_slot_kind_slip(project, &out[idx + 1], delta, fps)?;
+    Ok(out)
+}
+
+/// Duplicates `slot_id` immediately after itself, ripple-shifting all following slots.
+pub fn duplicate_slot(
+    project: &ProjectState,
+    slot_id: &str,
+    new_slot_id: &str,
+) -> Result<Vec<TimelineSlot>, CoreError> {
+    let idx = project
+        .slots
+        .iter()
+        .position(|s| s.id == slot_id)
+        .ok_or_else(|| CoreError::InvalidInput {
+            detail: format!("slot '{slot_id}' not found"),
+        })?;
+    let src = &project.slots[idx];
+    let dur = (src.end_frame - src.start_frame).max(1);
+    let copy = TimelineSlot {
+        id: new_slot_id.to_string(),
+        start_frame: src.end_frame,
+        end_frame: src.end_frame + dur,
+        kind: src.kind.clone(),
+    };
+
+    let mut out = Vec::with_capacity(project.slots.len() + 1);
+    out.extend_from_slice(&project.slots[..=idx]);
+    out.push(copy);
+    for s in &project.slots[idx + 1..] {
+        let mut shifted = s.clone();
+        shifted.start_frame += dur;
+        shifted.end_frame += dur;
+        out.push(shifted);
+    }
+    Ok(out)
+}
+
+/// Ripple-deletes `slot_id` and closes the gap by shifting all subsequent slots backward.
+pub fn delete_slot_ripple(
+    project: &ProjectState,
+    slot_id: &str,
+) -> Result<Vec<TimelineSlot>, CoreError> {
+    let idx = project
+        .slots
+        .iter()
+        .position(|s| s.id == slot_id)
+        .ok_or_else(|| CoreError::InvalidInput {
+            detail: format!("slot '{slot_id}' not found"),
+        })?;
+    let dur = (project.slots[idx].end_frame - project.slots[idx].start_frame).max(1);
+    let mut out = Vec::with_capacity(project.slots.len().saturating_sub(1));
+    out.extend_from_slice(&project.slots[..idx]);
+    for s in &project.slots[idx + 1..] {
+        let mut shifted = s.clone();
+        shifted.start_frame -= dur;
+        shifted.end_frame -= dur;
+        out.push(shifted);
+    }
+    Ok(out)
+}
+
+/// Appends a free standalone video clip (`SlotKind::Clip`) to the end of the timeline
+/// without requiring audio, XML, or a 2-clip Box.
+pub fn append_free_clip_slot(
+    project: &ProjectState,
+    clip: ClipRef,
+    slot_id: &str,
+) -> Vec<TimelineSlot> {
+    let fps = project.fps.as_u32();
+    let raw_frames = if clip.duration_us > 0 {
+        crate::beat_parser::snap_us_to_frame(clip.duration_us, fps)
+    } else {
+        i64::from(fps) * 3
+    };
+    let clip_frames = raw_frames.clamp(15, i64::from(fps) * 600);
+    let start_frame = project.slots.last().map_or(0, |s| s.end_frame);
+    let mut out = project.slots.clone();
+    out.push(TimelineSlot {
+        id: slot_id.to_string(),
+        start_frame,
+        end_frame: start_frame + clip_frames,
+        kind: SlotKind::Clip {
+            clip,
+            slip_frame: 0,
+            speed: 1.0,
+            crop: CropTransform::default(),
+        },
+    });
+    out
+}
+
+fn shift_slot_kind_slip(
+    project: &ProjectState,
+    slot: &TimelineSlot,
+    delta_frames: i64,
+    fps: u32,
+) -> Result<SlotKind, CoreError> {
+    Ok(match &slot.kind {
+        SlotKind::BoxSplit {
+            box_id,
+            clip_a_slip_override,
+            clip_b_slip_override,
+            clip_a_speed_override,
+            clip_b_speed_override,
+        } => {
+            let clip_box = find_box(project, box_id)?;
+            let slip_a = clip_a_slip_override.unwrap_or(clip_box.clip_a_slip_frame);
+            let speed_a = clip_a_speed_override.unwrap_or(clip_box.clip_a_speed);
+            let slip_b = clip_b_slip_override.unwrap_or(clip_box.clip_b_slip_frame);
+            let speed_b = clip_b_speed_override.unwrap_or(clip_box.clip_b_speed);
+            SlotKind::BoxSplit {
+                box_id: box_id.clone(),
+                clip_a_slip_override: Some(advance_slip_frame(
+                    slip_a,
+                    delta_frames,
+                    speed_a,
+                    clip_box.clip_a.duration_us,
+                    fps,
+                )),
+                clip_b_slip_override: Some(advance_slip_frame(
+                    slip_b,
+                    delta_frames,
+                    speed_b,
+                    clip_box.clip_b.duration_us,
+                    fps,
+                )),
+                clip_a_speed_override: *clip_a_speed_override,
+                clip_b_speed_override: *clip_b_speed_override,
+            }
+        }
+        SlotKind::Winner {
+            inherited_from_box_id,
+            side,
+            override_clip,
+            slip_frame,
+            speed,
+            crop,
+            ..
+        } => {
+            let dur = resolve_winner_clip(project, slot)
+                .map(|c| c.duration_us)
+                .unwrap_or(0);
+            SlotKind::Winner {
+                inherited_from_box_id: inherited_from_box_id.clone(),
+                side: *side,
+                override_clip: override_clip.clone(),
+                slip_frame: advance_slip_frame(*slip_frame, delta_frames, *speed, dur, fps),
+                speed: *speed,
+                crop: *crop,
+                inherit_timing: false,
+            }
+        }
+        SlotKind::Clip {
+            clip,
+            slip_frame,
+            speed,
+            crop,
+        } => SlotKind::Clip {
+            clip: clip.clone(),
+            slip_frame: advance_slip_frame(
+                *slip_frame,
+                delta_frames,
+                *speed,
+                clip.duration_us,
+                fps,
+            ),
+            speed: *speed,
+            crop: *crop,
+        },
+    })
 }
 
 /// Validates all mandatory timeline invariants:
@@ -516,14 +951,21 @@ pub fn validate_timeline(project: &ProjectState) -> Result<(), CoreError> {
         }
 
         match &slot.kind {
-            SlotKind::BoxSplit { box_id } => {
+            SlotKind::BoxSplit {
+                box_id,
+                clip_a_speed_override,
+                clip_b_speed_override,
+                ..
+            } => {
                 let clip_box = find_box(project, box_id)?;
-                if !clip_box.clip_a_speed.is_finite()
-                    || clip_box.clip_a_speed < MIN_CLIP_SPEED
-                    || clip_box.clip_a_speed > MAX_CLIP_SPEED
-                    || !clip_box.clip_b_speed.is_finite()
-                    || clip_box.clip_b_speed < MIN_CLIP_SPEED
-                    || clip_box.clip_b_speed > MAX_CLIP_SPEED
+                let eff_speed_a = clip_a_speed_override.unwrap_or(clip_box.clip_a_speed);
+                let eff_speed_b = clip_b_speed_override.unwrap_or(clip_box.clip_b_speed);
+                if !eff_speed_a.is_finite()
+                    || eff_speed_a < MIN_CLIP_SPEED
+                    || eff_speed_a > MAX_CLIP_SPEED
+                    || !eff_speed_b.is_finite()
+                    || eff_speed_b < MIN_CLIP_SPEED
+                    || eff_speed_b > MAX_CLIP_SPEED
                 {
                     return Err(CoreError::TimelineInvariant {
                         detail: format!("box '{}' contains out-of-range speed", clip_box.id),
@@ -556,6 +998,30 @@ pub fn validate_timeline(project: &ProjectState) -> Result<(), CoreError> {
             } => {
                 if override_clip.is_none() {
                     find_box(project, inherited_from_box_id)?;
+                }
+                if !speed.is_finite() || *speed < MIN_CLIP_SPEED || *speed > MAX_CLIP_SPEED {
+                    return Err(CoreError::TimelineInvariant {
+                        detail: format!("slot '{}' contains out-of-range speed", slot.id),
+                    });
+                }
+                if !crop.scale.is_finite()
+                    || crop.scale < 1.0
+                    || crop.scale > 4.0
+                    || !crop.tx.is_finite()
+                    || !crop.ty.is_finite()
+                {
+                    return Err(CoreError::TimelineInvariant {
+                        detail: format!("slot '{}' contains invalid crop transform", slot.id),
+                    });
+                }
+            }
+            SlotKind::Clip {
+                clip, speed, crop, ..
+            } => {
+                if clip.uri.trim().is_empty() {
+                    return Err(CoreError::TimelineInvariant {
+                        detail: format!("clip slot '{}' has empty media URI", slot.id),
+                    });
                 }
                 if !speed.is_finite() || *speed < MIN_CLIP_SPEED || *speed > MAX_CLIP_SPEED {
                     return Err(CoreError::TimelineInvariant {
@@ -611,8 +1077,8 @@ pub fn resolve_winner_clip<'a>(
                 BoxSide::B => &clip_box.clip_b,
             })
         }
-        SlotKind::BoxSplit { .. } => Err(CoreError::InvalidInput {
-            detail: format!("slot '{}' is a BoxSplit, not a Winner", slot.id),
+        SlotKind::BoxSplit { .. } | SlotKind::Clip { .. } => Err(CoreError::InvalidInput {
+            detail: format!("slot '{}' is not a Winner", slot.id),
         }),
     }
 }
@@ -658,22 +1124,30 @@ pub fn build_export_plan(
         let duration_us = end_us - start_us;
 
         let kind = match &slot.kind {
-            SlotKind::BoxSplit { box_id } => {
+            SlotKind::BoxSplit {
+                box_id,
+                clip_a_slip_override,
+                clip_b_slip_override,
+                clip_a_speed_override,
+                clip_b_speed_override,
+            } => {
                 let clip_box = find_box(project, box_id)?;
                 let geometry = compute_box_split_rects(width, height)?;
-                let speed_a = clamp_clip_speed(clip_box.clip_a_speed);
-                let speed_b = clamp_clip_speed(clip_box.clip_b_speed);
-                // VideoExporter loops seamlessly when slot_frames * speed > remaining clip tail,
-                // so preserve the user's chosen starting moment anywhere inside [0, clip_frames - 1].
+                let speed_a =
+                    clamp_clip_speed(clip_a_speed_override.unwrap_or(clip_box.clip_a_speed));
+                let speed_b =
+                    clamp_clip_speed(clip_b_speed_override.unwrap_or(clip_box.clip_b_speed));
+                let raw_slip_a = clip_a_slip_override.unwrap_or(clip_box.clip_a_slip_frame);
+                let raw_slip_b = clip_b_slip_override.unwrap_or(clip_box.clip_b_slip_frame);
                 let safe_slip_a = clamp_slip_frame_with_speed(
-                    clip_box.clip_a_slip_frame,
+                    raw_slip_a,
                     clip_box.clip_a.duration_us,
                     1,
                     fps,
                     1.0,
                 );
                 let safe_slip_b = clamp_slip_frame_with_speed(
-                    clip_box.clip_b_slip_frame,
+                    raw_slip_b,
                     clip_box.clip_b.duration_us,
                     1,
                     fps,
@@ -706,6 +1180,23 @@ pub fn build_export_plan(
                 let safe_slip =
                     clamp_slip_frame_with_speed(*slip_frame, clip.duration_us, 1, fps, 1.0);
                 ExportSlotKind::Winner {
+                    clip_uri: clip.uri.clone(),
+                    clip_duration_us: clip.duration_us,
+                    slip_us: frame_to_us(safe_slip, fps),
+                    speed: safe_speed,
+                    crop: clamp_crop_transform(*crop),
+                }
+            }
+            SlotKind::Clip {
+                clip,
+                slip_frame,
+                speed,
+                crop,
+            } => {
+                let safe_speed = clamp_clip_speed(*speed);
+                let safe_slip =
+                    clamp_slip_frame_with_speed(*slip_frame, clip.duration_us, 1, fps, 1.0);
+                ExportSlotKind::Clip {
                     clip_uri: clip.uri.clone(),
                     clip_duration_us: clip.duration_us,
                     slip_us: frame_to_us(safe_slip, fps),
@@ -816,6 +1307,10 @@ mod tests {
                     end_frame: 60,
                     kind: SlotKind::BoxSplit {
                         box_id: "box-1".to_string(),
+                        clip_a_slip_override: None,
+                        clip_b_slip_override: None,
+                        clip_a_speed_override: None,
+                        clip_b_speed_override: None,
                     },
                 },
                 TimelineSlot {
@@ -833,6 +1328,7 @@ mod tests {
                             tx: 0.05,
                             ty: -0.02,
                         },
+                        inherit_timing: true,
                     },
                 },
             ],
@@ -1098,5 +1594,80 @@ mod tests {
             deserialize_project_json(future_json),
             Err(CoreError::InvalidInput { .. })
         ));
+    }
+
+    #[test]
+    fn split_slot_preserves_contiguity_and_advances_slip_without_mutating_shared_box() {
+        let proj = sample_project();
+        let next_slots = split_slot_at_frame(&proj, "slot-0", 30, "slot-0b").expect("split ok");
+        assert_eq!(next_slots.len(), 3);
+        assert_eq!(next_slots[0].start_frame, 0);
+        assert_eq!(next_slots[0].end_frame, 30);
+        assert_eq!(next_slots[1].id, "slot-0b");
+        assert_eq!(next_slots[1].start_frame, 30);
+        assert_eq!(next_slots[1].end_frame, 60);
+        assert_eq!(next_slots[2].start_frame, 60);
+        assert_eq!(next_slots[2].end_frame, 120);
+
+        // BoxSplit right half gets per-slot slip override: 12 + round(30 * 1.5) = 57
+        match &next_slots[1].kind {
+            SlotKind::BoxSplit {
+                clip_a_slip_override,
+                clip_b_slip_override,
+                ..
+            } => {
+                assert_eq!(*clip_a_slip_override, Some(57));
+                assert_eq!(*clip_b_slip_override, Some(30));
+            }
+            _ => panic!("expected BoxSplit"),
+        }
+        let mut updated = proj.clone();
+        updated.slots = next_slots;
+        validate_timeline(&updated).expect("timeline valid after split");
+    }
+
+    #[test]
+    fn trim_ripple_roll_duplicate_and_delete_keep_zero_gaps() {
+        let mut proj = sample_project();
+        // Append a free video Clip slot
+        let free_clip = sample_clip("free1", 2_000_000); // 120 frames @ 60fps
+        proj.slots = append_free_clip_slot(&proj, free_clip, "slot-free");
+        assert_eq!(proj.slots.len(), 3);
+        assert_eq!(proj.slots[2].start_frame, 120);
+        assert_eq!(proj.slots[2].end_frame, 240);
+        validate_timeline(&proj).expect("valid after free clip append");
+
+        // Ripple trim right edge of slot-0 by +30 frames (60 -> 90)
+        proj.slots = trim_slot_ripple(&proj, "slot-0", false, 30).expect("ripple trim ok");
+        assert_eq!(proj.slots[0].end_frame, 90);
+        assert_eq!(proj.slots[1].start_frame, 90);
+        assert_eq!(proj.slots[1].end_frame, 150);
+        assert_eq!(proj.slots[2].start_frame, 150);
+        assert_eq!(proj.slots[2].end_frame, 270);
+        validate_timeline(&proj).expect("valid after ripple trim");
+
+        // Roll boundary between slot-0 and slot-1 from 90 to 75 (total duration unchanged!)
+        proj.slots = trim_slot_roll(&proj, "slot-0", 75).expect("roll trim ok");
+        assert_eq!(proj.slots[0].end_frame, 75);
+        assert_eq!(proj.slots[1].start_frame, 75);
+        assert_eq!(proj.slots[1].end_frame, 150);
+        assert_eq!(proj.slots[2].end_frame, 270);
+        validate_timeline(&proj).expect("valid after roll trim");
+
+        // Duplicate slot-free
+        proj.slots = duplicate_slot(&proj, "slot-free", "slot-free-copy").expect("dup ok");
+        assert_eq!(proj.slots.len(), 4);
+        assert_eq!(proj.slots[3].id, "slot-free-copy");
+        assert_eq!(proj.slots[3].start_frame, 270);
+        assert_eq!(proj.slots[3].end_frame, 390);
+        validate_timeline(&proj).expect("valid after duplicate");
+
+        // Ripple delete slot-1
+        proj.slots = delete_slot_ripple(&proj, "slot-1").expect("delete ok");
+        assert_eq!(proj.slots.len(), 3);
+        assert_eq!(proj.slots[0].end_frame, 75);
+        assert_eq!(proj.slots[1].start_frame, 75);
+        assert_eq!(proj.slots[2].end_frame, 315);
+        validate_timeline(&proj).expect("valid after ripple delete");
     }
 }

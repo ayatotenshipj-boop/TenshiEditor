@@ -154,6 +154,7 @@ class PreviewPlayer(
             is SlotKind.BoxSplit -> proj.boxes.firstOrNull { it.id == k.boxId }
                 ?.let { listOf(it.clipA.uri, it.clipB.uri) }.orEmpty()
             is SlotKind.Winner -> listOfNotNull(resolveWinnerClip(proj, k)?.uri)
+            is SlotKind.Clip -> listOf(k.clip.uri)
         }
         val upgraded = activeOriginals.any { oldMap[it] != map[it] }
         if (upgraded) {
@@ -283,10 +284,12 @@ class PreviewPlayer(
                     activeBoxCropYB = box.clipBCropY
                 }
 
-                val speedA = box.clipASpeed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
-                val speedB = box.clipBSpeed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
-                val slipAMs = (box.clipASlipFrame.coerceAtLeast(0L) * 1_000L) / safeFps
-                val slipBMs = (box.clipBSlipFrame.coerceAtLeast(0L) * 1_000L) / safeFps
+                val speedA = (kind.clipASpeedOverride ?: box.clipASpeed)
+                    .takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
+                val speedB = (kind.clipBSpeedOverride ?: box.clipBSpeed)
+                    .takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
+                val slipAMs = ((kind.clipASlipOverride ?: box.clipASlipFrame).coerceAtLeast(0L) * 1_000L) / safeFps
+                val slipBMs = ((kind.clipBSlipOverride ?: box.clipBSlipFrame).coerceAtLeast(0L) * 1_000L) / safeFps
                 val targetAMs = loopOrClampMs(
                     slipAMs + (slotOffsetMs * speedA).roundToLong(),
                     box.clipA.durationUs,
@@ -446,6 +449,59 @@ class PreviewPlayer(
                     }
                     applyTransformA()
                 }
+            }
+
+            is SlotKind.Clip -> {
+                val clip = kind.clip
+                if (clip.uri.isBlank()) {
+                    clearVideoSlotA()
+                    _renderState.update { it.copy(paneMode = ActivePreviewPaneMode.NONE) }
+                    return
+                }
+                activeWinnerOnB = false
+                activeBoxCropXA = null
+                activeBoxCropYA = null
+                videoPlayerB?.let { if (it.playWhenReady) it.playWhenReady = false }
+                if (!isLiveFramingDrag) {
+                    activeWinnerCrop = kind.crop
+                }
+
+                val playUri = resolvePlaybackUri(clip.uri)
+                val isProxy = playUri != clip.uri
+                val seekParams = chooseSeekParameters(isScrubbing, isPlaying, isProxy = isProxy)
+                val speed = kind.speed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
+                val slipMs = (kind.slipFrame.coerceAtLeast(0L) * 1_000L) / safeFps
+                val targetMs = loopOrClampMs(
+                    slipMs + (slotOffsetMs * speed).roundToLong(),
+                    clip.durationUs,
+                )
+                val allowScrubSeek = !isScrubbing || (nowMs - lastScrubSeekMs >= 32L)
+                val forceCutSeek = slotChanged || kindChanged || playStateChanged || scrubJustEnded
+                val shouldPlay = isPlaying && !isScrubbing
+
+                val pA = ensureVideoPlayerA()
+                applySeekParamsA(pA, seekParams)
+                if (abs(currentSpeedA - speed) > 0.005f) {
+                    currentSpeedA = speed
+                    pA.setPlaybackSpeed(speed)
+                }
+                val uriAChanged = prepareVideoPlayer(
+                    player = pA,
+                    uriString = playUri,
+                    originalUri = clip.uri,
+                    initialPositionMs = targetMs,
+                    isSlotA = true,
+                )
+                if (!uriAChanged && shouldSeekPlayer(pA, targetMs, isPlaying, isScrubbing, allowScrubSeek, forceCutSeek, nowMs, lastPlaybackResyncMsA)) {
+                    pA.seekTo(targetMs)
+                    if (isScrubbing) lastScrubSeekMs = nowMs
+                    if (isPlaying && !forceCutSeek) lastPlaybackResyncMsA = nowMs
+                }
+                if (pA.playWhenReady != shouldPlay) pA.playWhenReady = shouldPlay
+                if (_renderState.value.paneMode != ActivePreviewPaneMode.WINNER_ON_A) {
+                    _renderState.update { it.copy(paneMode = ActivePreviewPaneMode.WINNER_ON_A) }
+                }
+                applyTransformA()
             }
         }
     }

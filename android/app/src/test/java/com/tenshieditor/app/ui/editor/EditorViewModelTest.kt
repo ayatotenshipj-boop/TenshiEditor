@@ -410,4 +410,85 @@ class EditorViewModelTest {
             vm.state.value.beatMarkerFrames.contains(240L),
         )
     }
+
+    @Test
+    fun free_clip_import_split_trim_duplicate_delete_and_undo_redo_work_without_audio() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_free_edit"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Free Edit", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+
+        // Import free video without audio or XML
+        vm.onEvent(EditorUiEvent.AddFreeClip(clip("free1")))
+        advanceUntilIdle()
+        assertEquals(1, vm.state.value.project!!.slots.size)
+        assertTrue(vm.state.value.project!!.slots.first().kind is SlotKind.Clip)
+        assertEquals(600L, vm.state.value.project!!.slots.first().endFrame)
+
+        // Move playhead inside slot and Split
+        vm.onEvent(EditorUiEvent.ScrubToFrame(240L))
+        assertEquals(240L, vm.playheadFrame.value)
+        vm.onEvent(EditorUiEvent.SplitAtPlayhead)
+        advanceUntilIdle()
+        assertEquals(2, vm.state.value.project!!.slots.size)
+        assertEquals(240L, vm.state.value.project!!.slots[0].endFrame)
+        assertEquals(240L, vm.state.value.project!!.slots[1].startFrame)
+
+        // Duplicate selected second slot
+        vm.onEvent(EditorUiEvent.DuplicateSelectedSlot)
+        advanceUntilIdle()
+        assertEquals(3, vm.state.value.project!!.slots.size)
+
+        // Delete selected third slot (ripple)
+        vm.onEvent(EditorUiEvent.DeleteSelectedSlot)
+        advanceUntilIdle()
+        assertEquals(2, vm.state.value.project!!.slots.size)
+
+        // Undo restores deleted slot; Redo deletes it again
+        vm.onEvent(EditorUiEvent.Undo)
+        advanceUntilIdle()
+        assertEquals(3, vm.state.value.project!!.slots.size)
+        assertTrue(vm.state.value.canRedo)
+
+        vm.onEvent(EditorUiEvent.Redo)
+        advanceUntilIdle()
+        assertEquals(2, vm.state.value.project!!.slots.size)
+    }
+
+    @Test
+    fun adding_audio_after_free_clips_prompts_user_instead_of_overwriting_cuts() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_audio_prompt"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Prompt", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+
+        vm.onEvent(EditorUiEvent.AddFreeClip(clip("v1")))
+        advanceUntilIdle()
+        val slotsBefore = vm.state.value.project!!.slots
+
+        attachAudio(vm)
+        advanceUntilIdle()
+        assertTrue("Prompt must appear before cutting free clips", vm.state.value.pendingAudioCutPrompt != null)
+        assertEquals("Existing cuts must remain untouched until user chooses", slotsBefore, vm.state.value.project!!.slots)
+
+        // Choosing "Cortar nas batidas" splits free clips along detected beats
+        vm.onEvent(EditorUiEvent.ResolvePendingAudioCutPrompt(cutOnBeats = true))
+        advanceUntilIdle()
+        assertNull(vm.state.value.pendingAudioCutPrompt)
+        assertTrue(vm.state.value.project!!.slots.size > 1)
+    }
 }

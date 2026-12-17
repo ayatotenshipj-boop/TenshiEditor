@@ -9,6 +9,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,6 +44,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -51,7 +56,9 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -102,11 +109,16 @@ fun TimelineCanvas(
     selectedSlotId: String?,
     snapEnabled: Boolean,
     zoom: Float,
+    trimMode: TimelineTrimMode = TimelineTrimMode.RIPPLE,
     isPlaying: Boolean,
     onScrubToFrame: (Long) -> Unit,
     onSelectSlot: (String) -> Unit,
     onToggleSnap: () -> Unit,
+    onToggleTrimMode: () -> Unit = {},
     onZoomChange: (Float) -> Unit,
+    onZoomSet: (Float) -> Unit = {},
+    onTrimSlotRipple: (slotId: String, trimStart: Boolean, deltaFrames: Long) -> Unit = { _, _, _ -> },
+    onTrimSlotRoll: (leftSlotId: String, newBoundaryFrame: Long) -> Unit = { _, _ -> },
     onScrubStateChanged: (Boolean) -> Unit = {},
     onAddAudio: () -> Unit = {},
     isOptimizingPreview: Boolean = false,
@@ -119,19 +131,22 @@ fun TimelineCanvas(
     val textMeasurer = rememberTextMeasurer()
 
     val safeFps = fps.coerceAtLeast(30)
-    val safeZoom = zoom.coerceIn(0.5f, 2.5f)
+    val safeZoom = zoom.coerceIn(0.25f, 8.0f)
     val pxPerSec = remember(density, safeZoom) { with(density) { (112.dp * safeZoom).toPx() } }
     val pxPerFrame = remember(pxPerSec, safeFps) { pxPerSec / safeFps.toFloat() }
 
-    val utilityHeaderHeight = 36.dp
+    val utilityHeaderHeight = 44.dp
     val canvasAreaHeight = (timelineHeight - utilityHeaderHeight).coerceAtLeast(108.dp)
-    val heightScale = (canvasAreaHeight / 180.dp).coerceIn(0.60f, 1.0f)
-    val rulerHeightPx = remember(density, heightScale) { with(density) { (28.dp * heightScale).toPx() } }
-    val videoTopPx = remember(density, heightScale) { with(density) { (34.dp * heightScale).toPx() } }
-    val videoHeightPx = remember(density, heightScale) { with(density) { (84.dp * heightScale).toPx() } }
-    val waveTopPx = remember(density, heightScale) { with(density) { (124.dp * heightScale).toPx() } }
-    val waveHeightPx = remember(density, heightScale) { with(density) { (50.dp * heightScale).toPx() } }
+    val heightScale = (canvasAreaHeight / 172.dp).coerceIn(0.60f, 1.0f)
+    val rulerHeightPx = remember(density, heightScale) { with(density) { (26.dp * heightScale).toPx() } }
+    val videoTopPx = remember(density, heightScale) { with(density) { (32.dp * heightScale).toPx() } }
+    val videoHeightPx = remember(density, heightScale) { with(density) { (82.dp * heightScale).toPx() } }
+    val waveTopPx = remember(density, heightScale) { with(density) { (120.dp * heightScale).toPx() } }
+    val waveHeightPx = remember(density, heightScale) { with(density) { (48.dp * heightScale).toPx() } }
     val diamondHitRadiusPx = remember(density) { with(density) { 18.dp.toPx() } }
+    val trimHandleHitPx = remember(density) { with(density) { 24.dp.toPx() } }
+    val trimHandleWidthPx = remember(density) { with(density) { 6.dp.toPx() } }
+    val badgeMinWidthPx = remember(density) { with(density) { 42.dp.toPx() } }
     val tickHeightPx = remember(density) { with(density) { 6.dp.toPx() } }
     val tickPadXPx = remember(density) { with(density) { 3.dp.toPx() } }
     val labelMarginEndPx = remember(density) { with(density) { 24.dp.toPx() } }
@@ -147,6 +162,9 @@ fun TimelineCanvas(
     val triangleHeightPx = remember(density) { with(density) { 8.dp.toPx() } }
 
     val boxById = remember(boxes) { boxes.associateBy { it.id } }
+    val boxIndexById = remember(boxes) {
+        boxes.mapIndexed { idx, b -> b.id to (idx + 1) }.toMap()
+    }
     val waveformNearBeat = remember(waveformPeaks.size, beatMarkerFrames, totalFrames, safeFps) {
         BooleanArray(waveformPeaks.size) { idx ->
             if (beatMarkerFrames.isEmpty() || totalFrames <= 0L || waveformPeaks.isEmpty()) {
@@ -203,20 +221,31 @@ fun TimelineCanvas(
 
     val latestFrameProvider by rememberUpdatedState(currentFrameProvider)
     val latestSlots by rememberUpdatedState(slots)
+    val latestSelectedSlotId by rememberUpdatedState(selectedSlotId)
+    val latestTrimMode by rememberUpdatedState(trimMode)
+    val latestZoom by rememberUpdatedState(safeZoom)
     val latestBeats by rememberUpdatedState(beatMarkerFrames)
     val latestTotalFrames by rememberUpdatedState(totalFrames)
     val latestSnapEnabled by rememberUpdatedState(snapEnabled)
     val latestHasAudio by rememberUpdatedState(hasAudio)
     val latestOnScrub by rememberUpdatedState(onScrubToFrame)
     val latestOnSelect by rememberUpdatedState(onSelectSlot)
+    val latestOnZoomSet by rememberUpdatedState(onZoomSet)
+    val latestOnTrimRipple by rememberUpdatedState(onTrimSlotRipple)
+    val latestOnTrimRoll by rememberUpdatedState(onTrimSlotRoll)
     val latestOnScrubState by rememberUpdatedState(onScrubStateChanged)
     val latestOnAddAudio by rememberUpdatedState(onAddAudio)
 
     val tickStyle = remember { TenshiNumericStyle.copy(fontSize = 9.sp, color = TenshiTextTertiary) }
+    val slotBadgeStyle = remember {
+        TenshiNumericStyle.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+    }
     val audioHintStyle = remember { TenshiNumericStyle.copy(fontSize = 11.sp, color = TenshiAccent) }
     val audioHintLayout = remember(textMeasurer, audioHintStyle) {
         textMeasurer.measure("+ Adicionar áudio para marcar batidas", style = audioHintStyle)
     }
+    val rulerLabelCache = remember(textMeasurer, tickStyle) { HashMap<Long, TextLayoutResult>() }
+    val slotBadgeCache = remember(textMeasurer, slotBadgeStyle) { HashMap<String, TextLayoutResult>() }
 
     Column(
         modifier = modifier
@@ -261,12 +290,38 @@ fun TimelineCanvas(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (slots.size > 1) {
+                    Surface(
+                        color = if (trimMode == TimelineTrimMode.ROLL) TenshiAccent.copy(alpha = 0.14f) else TenshiSurface,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(34.dp)
+                            .border(
+                                width = 1.dp,
+                                color = if (trimMode == TimelineTrimMode.ROLL) TenshiAccent.copy(alpha = 0.65f) else TenshiBorder,
+                                shape = RoundedCornerShape(999.dp),
+                            )
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onToggleTrimMode),
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                            Text(
+                                text = trimMode.label,
+                                style = TenshiNumericStyle.copy(fontSize = 10.sp),
+                                color = if (trimMode == TimelineTrimMode.ROLL) TenshiAccent else TenshiTextSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
                 if (hasAudio) {
                     Surface(
                         color = if (snapEnabled) TenshiAccent.copy(alpha = 0.14f) else TenshiSurface,
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
-                            .height(26.dp)
+                            .minimumInteractiveComponentSize()
+                            .height(34.dp)
                             .border(
                                 width = 1.dp,
                                 color = if (snapEnabled) TenshiAccent.copy(alpha = 0.65f) else TenshiBorder,
@@ -290,7 +345,7 @@ fun TimelineCanvas(
                     color = TenshiSurface,
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
-                        .height(26.dp)
+                        .height(34.dp)
                         .border(1.dp, TenshiBorder, RoundedCornerShape(999.dp)),
                 ) {
                     Row(
@@ -300,19 +355,20 @@ fun TimelineCanvas(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 30.dp, minHeight = 26.dp)
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 36.dp, minHeight = 34.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable { onZoomChange(-0.25f) },
                         ) {
                             Text(
                                 text = "−",
-                                style = TenshiNumericStyle.copy(fontSize = 13.sp),
+                                style = TenshiNumericStyle.copy(fontSize = 14.sp),
                                 color = TenshiTextSecondary,
                             )
                         }
                         Text(
-                            text = "Zoom %.1fx".format(safeZoom),
-                            style = TenshiNumericStyle.copy(fontSize = 9.5.sp),
+                            text = "%.1fx".format(safeZoom),
+                            style = TenshiNumericStyle.copy(fontSize = 10.sp),
                             color = TenshiTextSecondary,
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 2.dp),
@@ -320,13 +376,14 @@ fun TimelineCanvas(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 30.dp, minHeight = 26.dp)
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 36.dp, minHeight = 34.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable { onZoomChange(0.25f) },
                         ) {
                             Text(
                                 text = "+",
-                                style = TenshiNumericStyle.copy(fontSize = 13.sp),
+                                style = TenshiNumericStyle.copy(fontSize = 14.sp),
                                 color = TenshiTextSecondary,
                             )
                         }
@@ -339,10 +396,29 @@ fun TimelineCanvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .pointerInput(pxPerFrame) {
+                .pointerInput(Unit) {
+                    // 2-finger pinch-to-zoom (0.25x..8.0x) without blocking 1-finger scrub/trim.
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                val zoomChange = event.calculateZoom()
+                                if (abs(zoomChange - 1f) > 0.01f) {
+                                    latestOnZoomSet((latestZoom * zoomChange).coerceIn(0.25f, 8.0f))
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
+                .pointerInput(pxPerFrame, videoTopPx, videoHeightPx) {
                 val velocityTracker = VelocityTracker()
                 var dragRemainderPx = 0f
                 var dragFrame = 0L
+                var activeTrimSlotId: String? = null
+                var activeTrimIsStart = false
 
                 fun snapIfClose(frame: Long): Long {
                     if (!latestSnapEnabled || latestBeats.isEmpty()) return frame
@@ -352,16 +428,43 @@ fun TimelineCanvas(
                 }
 
                 detectHorizontalDragGestures(
-                    onDragStart = {
+                    onDragStart = { startOffset ->
                         inertiaJob?.cancel()
                         inertiaJob = null
                         velocityTracker.resetTracking()
                         dragRemainderPx = 0f
                         dragFrame = latestFrameProvider()
-                        latestOnScrubState(true)
+                        activeTrimSlotId = null
+
+                        // Check if drag started on the selected slot's left/right Trim handle
+                        val selId = latestSelectedSlotId
+                        if (selId != null && startOffset.y in videoTopPx..(videoTopPx + videoHeightPx)) {
+                            val selSlot = latestSlots.firstOrNull { it.id == selId }
+                            if (selSlot != null) {
+                                val cx = size.width / 2f
+                                val leftX = cx + (selSlot.startFrame - dragFrame) * pxPerFrame
+                                val rightX = cx + (selSlot.endFrame - dragFrame) * pxPerFrame
+                                val distLeft = abs(startOffset.x - leftX)
+                                val distRight = abs(startOffset.x - rightX)
+                                if (distLeft <= trimHandleHitPx && distLeft <= distRight) {
+                                    activeTrimSlotId = selSlot.id
+                                    activeTrimIsStart = true
+                                } else if (distRight <= trimHandleHitPx) {
+                                    activeTrimSlotId = selSlot.id
+                                    activeTrimIsStart = false
+                                }
+                            }
+                        }
+                        if (activeTrimSlotId == null) {
+                            latestOnScrubState(true)
+                        }
                     },
                     onDragEnd = {
                         dragRemainderPx = 0f
+                        if (activeTrimSlotId != null) {
+                            activeTrimSlotId = null
+                            return@detectHorizontalDragGestures
+                        }
                         val velocityPxPerSec = velocityTracker.calculateVelocity().x
                         val velocityFramesPerSec = (-velocityPxPerSec / pxPerFrame)
                             .coerceIn(-safeFps * 9f, safeFps * 9f)
@@ -402,18 +505,48 @@ fun TimelineCanvas(
                     },
                     onDragCancel = {
                         dragRemainderPx = 0f
-                        latestOnScrubState(false)
+                        val wasTrim = activeTrimSlotId != null
+                        activeTrimSlotId = null
+                        if (!wasTrim) {
+                            latestOnScrubState(false)
+                        }
                     },
                 ) { change, dragAmount ->
                     change.consume()
-                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                    dragRemainderPx += -dragAmount
-                    val deltaFrames = (dragRemainderPx / pxPerFrame).toLong()
-                    if (deltaFrames != 0L) {
-                        dragRemainderPx -= deltaFrames * pxPerFrame
-                        dragFrame = (dragFrame + deltaFrames)
-                            .coerceIn(0L, (latestTotalFrames - 1L).coerceAtLeast(0L))
-                        latestOnScrub(dragFrame)
+                    val trimSlotId = activeTrimSlotId
+                    if (trimSlotId != null) {
+                        dragRemainderPx += dragAmount
+                        val deltaFrames = (dragRemainderPx / pxPerFrame).toLong()
+                        if (deltaFrames != 0L) {
+                            dragRemainderPx -= deltaFrames * pxPerFrame
+                            val curSlots = latestSlots
+                            val idx = curSlots.indexOfFirst { it.id == trimSlotId }
+                            if (idx >= 0) {
+                                val slot = curSlots[idx]
+                                if (latestTrimMode == TimelineTrimMode.ROLL) {
+                                    if (activeTrimIsStart && idx > 0) {
+                                        val leftNeighbor = curSlots[idx - 1]
+                                        latestOnTrimRoll(leftNeighbor.id, slot.startFrame + deltaFrames)
+                                    } else if (!activeTrimIsStart && idx < curSlots.lastIndex) {
+                                        latestOnTrimRoll(slot.id, slot.endFrame + deltaFrames)
+                                    } else {
+                                        latestOnTrimRipple(slot.id, activeTrimIsStart, deltaFrames)
+                                    }
+                                } else {
+                                    latestOnTrimRipple(slot.id, activeTrimIsStart, deltaFrames)
+                                }
+                            }
+                        }
+                    } else {
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        dragRemainderPx += -dragAmount
+                        val deltaFrames = (dragRemainderPx / pxPerFrame).toLong()
+                        if (deltaFrames != 0L) {
+                            dragRemainderPx -= deltaFrames * pxPerFrame
+                            dragFrame = (dragFrame + deltaFrames)
+                                .coerceIn(0L, (latestTotalFrames - 1L).coerceAtLeast(0L))
+                            latestOnScrub(dragFrame)
+                        }
                     }
                 }
             }
@@ -472,7 +605,13 @@ fun TimelineCanvas(
             )
 
             val totalSecs = ((totalFrames + safeFps - 1L) / safeFps).coerceAtLeast(1L)
-            for (sec in 0L..totalSecs) {
+            val secStep = when {
+                safeZoom < 0.45f -> 5L
+                safeZoom < 0.75f -> 2L
+                else -> 1L
+            }
+            var sec = 0L
+            while (sec <= totalSecs) {
                 val x = frameToX(sec * safeFps)
                 if (x in -labelMarginEndPx..(size.width + labelMarginEndPx)) {
                     drawLine(
@@ -482,17 +621,19 @@ fun TimelineCanvas(
                         strokeWidth = 1f,
                     )
                     if (x in 0f..(size.width - labelMarginEndPx)) {
+                        val layout = rulerLabelCache.getOrPut(sec) {
+                            textMeasurer.measure("${sec}s", style = tickStyle)
+                        }
                         drawText(
-                            textMeasurer = textMeasurer,
-                            text = "${sec}s",
+                            textLayoutResult = layout,
                             topLeft = Offset(x + tickPadXPx, 1.dp.toPx()),
-                            style = tickStyle,
                         )
                     }
                 }
+                sec += secStep
             }
 
-            // 2. Video track: REAL video frames tiled cleanly inside every BoxSplit & Winner slot
+            // 2. Video track: REAL video frames tiled cleanly inside every BoxSplit, Winner & Clip slot
             for (slot in slots) {
                 val left = frameToX(slot.startFrame)
                 val right = frameToX(slot.endFrame)
@@ -500,6 +641,7 @@ fun TimelineCanvas(
 
                 val widthPx = (right - left).coerceAtLeast(1f)
                 val isSelected = slot.id == selectedSlotId
+                var badgeLabel = ""
 
                 clipRect(
                     left = maxOf(0f, left),
@@ -511,6 +653,16 @@ fun TimelineCanvas(
                         is SlotKind.BoxSplit -> {
                             val box = boxById[kind.boxId]
                             val halfH = videoHeightPx / 2f
+                            val effSlipA = kind.clipASlipOverride ?: (box?.clipASlipFrame ?: 0L)
+                            val effSpeedA = kind.clipASpeedOverride ?: (box?.clipASpeed ?: 1f)
+                            val effSlipB = kind.clipBSlipOverride ?: (box?.clipBSlipFrame ?: 0L)
+                            val effSpeedB = kind.clipBSpeedOverride ?: (box?.clipBSpeed ?: 1f)
+                            val boxNum = boxIndexById[kind.boxId] ?: 1
+                            badgeLabel = if (kind.clipASlipOverride != null || kind.clipBSlipOverride != null) {
+                                "C$boxNum*"
+                            } else {
+                                "C$boxNum"
+                            }
 
                             // Top 50%: Clip A real frames + subtle blue edge identity bar
                             val framesA = box?.let { clipThumbnails[it.clipA.uri] }.orEmpty()
@@ -521,8 +673,8 @@ fun TimelineCanvas(
                                 topPx = videoTopPx,
                                 heightPx = halfH,
                                 clipDurationUs = box?.clipA?.durationUs ?: 0L,
-                                slipFrame = box?.clipASlipFrame ?: 0L,
-                                speed = box?.clipASpeed ?: 1f,
+                                slipFrame = effSlipA,
+                                speed = effSpeedA,
                                 slotFrames = (slot.endFrame - slot.startFrame).coerceAtLeast(1L),
                                 fps = safeFps,
                                 fallbackColor = TenshiSurfaceElevated,
@@ -542,8 +694,8 @@ fun TimelineCanvas(
                                 topPx = videoTopPx + halfH,
                                 heightPx = videoHeightPx - halfH,
                                 clipDurationUs = box?.clipB?.durationUs ?: 0L,
-                                slipFrame = box?.clipBSlipFrame ?: 0L,
-                                speed = box?.clipBSpeed ?: 1f,
+                                slipFrame = effSlipB,
+                                speed = effSpeedB,
                                 slotFrames = (slot.endFrame - slot.startFrame).coerceAtLeast(1L),
                                 fps = safeFps,
                                 fallbackColor = TenshiSurface,
@@ -570,6 +722,9 @@ fun TimelineCanvas(
                             }
                             val frames = clip?.let { clipThumbnails[it.uri] }.orEmpty()
                             val accent = if (kind.side == BoxSide.A) TenshiClipA else TenshiClipB
+                            val isOverridden = kind.overrideClip != null || !kind.inheritTiming
+                            val speedSuffix = if (abs(kind.speed - 1f) > 0.04f) " %.1fx".format(kind.speed) else ""
+                            badgeLabel = "Win ${kind.side.name}${if (isOverridden) "*" else ""}$speedSuffix"
 
                             drawFilmstripRow(
                                 frames = frames,
@@ -590,16 +745,79 @@ fun TimelineCanvas(
                                 size = Size(widthPx, accentStripePx * 1.2f),
                             )
                         }
+
+                        is SlotKind.Clip -> {
+                            val frames = clipThumbnails[kind.clip.uri].orEmpty()
+                            val speedSuffix = if (abs(kind.speed - 1f) > 0.04f) " %.1fx".format(kind.speed) else ""
+                            badgeLabel = "Clip$speedSuffix"
+
+                            drawFilmstripRow(
+                                frames = frames,
+                                leftPx = left,
+                                rightPx = right,
+                                topPx = videoTopPx,
+                                heightPx = videoHeightPx,
+                                clipDurationUs = kind.clip.durationUs,
+                                slipFrame = kind.slipFrame,
+                                speed = kind.speed,
+                                slotFrames = (slot.endFrame - slot.startFrame).coerceAtLeast(1L),
+                                fps = safeFps,
+                                fallbackColor = TenshiSurfaceElevated,
+                            )
+                            drawRect(
+                                color = TenshiAccent,
+                                topLeft = Offset(left, videoTopPx),
+                                size = Size(widthPx, accentStripePx * 1.2f),
+                            )
+                        }
+                    }
+
+                    // Compact slot identity pill (cached TextLayoutResult -> zero per-frame measurement)
+                    if (badgeLabel.isNotEmpty() && widthPx >= badgeMinWidthPx) {
+                        val badgeLayout = slotBadgeCache.getOrPut(badgeLabel) {
+                            textMeasurer.measure(badgeLabel, style = slotBadgeStyle)
+                        }
+                        val padH = 4.dp.toPx()
+                        val padV = 1.5.dp.toPx()
+                        val pillW = badgeLayout.size.width + padH * 2f
+                        val pillH = badgeLayout.size.height + padV * 2f
+                        val pillX = maxOf(left + 4.dp.toPx(), 4.dp.toPx())
+                        if (pillX + pillW <= right - 2.dp.toPx()) {
+                            drawRoundRect(
+                                color = Color.Black.copy(alpha = 0.68f),
+                                topLeft = Offset(pillX, videoTopPx + accentStripePx + 3.dp.toPx()),
+                                size = Size(pillW, pillH),
+                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                            )
+                            drawText(
+                                textLayoutResult = badgeLayout,
+                                topLeft = Offset(pillX + padH, videoTopPx + accentStripePx + 3.dp.toPx() + padV),
+                            )
+                        }
                     }
                 }
 
-                // Crisp 90° cut border
+                // Crisp 90° cut border + Trim edge handles on the selected slot
                 drawRect(
                     color = if (isSelected) Color.White else TenshiBorder,
                     topLeft = Offset(left, videoTopPx),
                     size = Size(widthPx, videoHeightPx),
                     style = if (isSelected) selectedStroke else normalStroke,
                 )
+                if (isSelected && widthPx >= trimHandleWidthPx * 2.5f) {
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(left, videoTopPx + 4.dp.toPx()),
+                        size = Size(trimHandleWidthPx, videoHeightPx - 8.dp.toPx()),
+                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                    )
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(right - trimHandleWidthPx, videoTopPx + 4.dp.toPx()),
+                        size = Size(trimHandleWidthPx, videoHeightPx - 8.dp.toPx()),
+                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                    )
+                }
             }
 
             // 3. Audio waveform track

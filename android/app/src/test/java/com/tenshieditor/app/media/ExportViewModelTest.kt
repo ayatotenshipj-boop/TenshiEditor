@@ -68,7 +68,14 @@ class ExportViewModelTest {
             audioIsAacCompatible = false,
             updatedAtEpochMs = 0L,
             boxes = listOf(ClipBox("b1", "Caixa 1", clip, clip, 0L, 1.0f, 0.0f, 0.0f, 0L, 1.0f, 0.0f, 0.0f)),
-            slots = listOf(TimelineSlot("s0", 0L, 60L, SlotKind.BoxSplit("b1"))),
+            slots = listOf(
+                TimelineSlot(
+                    id = "s0",
+                    startFrame = 0L,
+                    endFrame = 60L,
+                    kind = SlotKind.BoxSplit("b1", null, null, null, null),
+                )
+            ),
             importedClips = listOf(clip),
             beatMarkerFrames = emptyList(),
             waveformPeaks = emptyList(),

@@ -278,6 +278,26 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                     secondarySequenceBuilder?.addGap(slotDurationUs)
                 }
 
+                is ExportSlotKind.Clip -> {
+                    val clipEffect = WinnerCropToCanvasEffect(
+                        canvasWidth = width,
+                        canvasHeight = height,
+                        crop = kind.crop,
+                    )
+
+                    primaryTrackItems += buildExactDurationClipItems(
+                        uri = kind.clipUri,
+                        startUs = kind.slipUs.coerceAtLeast(0L),
+                        targetDurationUs = slotDurationUs,
+                        clipDurationUs = kind.clipDurationUs,
+                        speed = kind.speed,
+                        removeAudio = removeClipAudio,
+                        effects = listOf(clipEffect),
+                    )
+
+                    secondarySequenceBuilder?.addGap(slotDurationUs)
+                }
+
                 is ExportSlotKind.BoxSplit -> {
                     val rectA = kind.geometry.rectA
                     val rectB = kind.geometry.rectB
