@@ -5,6 +5,7 @@
     clippy::missing_safety_doc
 )]
 
+pub mod beat_detector;
 pub mod beat_parser;
 pub mod error;
 
