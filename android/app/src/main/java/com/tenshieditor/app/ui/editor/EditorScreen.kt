@@ -1,6 +1,7 @@
 package com.tenshieditor.app.ui.editor
 
 import android.view.HapticFeedbackConstants
+import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -9,16 +10,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,18 +33,24 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tenshieditor.app.media.PreviewPlayer
 import com.tenshieditor.app.ui.theme.TenshiAccent
 import com.tenshieditor.app.ui.theme.TenshiAccentSecondary
 import com.tenshieditor.app.ui.theme.TenshiBackground
@@ -57,6 +63,8 @@ import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.SlotKind
 import com.tenshieditor.core.SplitAxis
+import com.tenshieditor.core.TimelineSlot
+import kotlinx.coroutines.delay
 
 @Composable
 fun EditorRoute(
@@ -73,9 +81,53 @@ fun EditorRoute(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val view = LocalView.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val previewPlayer = remember(context) { PreviewPlayer(context) }
+
+    DisposableEffect(lifecycleOwner, previewPlayer) {
+        lifecycleOwner.lifecycle.addObserver(previewPlayer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(previewPlayer)
+            previewPlayer.release()
+        }
+    }
 
     LaunchedEffect(projectId) {
         viewModel.onEvent(EditorUiEvent.LoadProject(projectId))
+    }
+
+    // Drive ExoPlayer + frame playhead ticker cleanly during playback so Tap-to-sync works live.
+    val latestState by rememberUpdatedState(state)
+    LaunchedEffect(state.isPlaying, state.project?.audioUri, state.fpsInt) {
+        val audioUri = state.project?.audioUri
+        if (state.isPlaying) {
+            val fps = state.fpsInt.coerceAtLeast(30)
+            val startPosMs = (state.currentFrame * 1000L) / fps
+            if (!audioUri.isNullOrBlank()) {
+                previewPlayer.prepareMedia(audioUri, startPosMs)
+                previewPlayer.setPlaying(true)
+            }
+            val frameIntervalMs = (1000L / fps).coerceAtLeast(16L)
+            while (latestState.isPlaying) {
+                delay(frameIntervalMs)
+                val nextFrame = if (!audioUri.isNullOrBlank()) {
+                    (previewPlayer.currentPositionMs() * fps) / 1000L
+                } else {
+                    latestState.currentFrame + 1L
+                }
+                if (nextFrame >= latestState.totalFrames - 1L) {
+                    viewModel.onEvent(EditorUiEvent.ScrubToFrame(0L))
+                    viewModel.onEvent(EditorUiEvent.TogglePlayback)
+                    break
+                } else {
+                    viewModel.onEvent(EditorUiEvent.ScrubToFrame(nextFrame))
+                }
+            }
+        } else {
+            previewPlayer.setPlaying(false)
+        }
     }
 
     LaunchedEffect(viewModel) {
@@ -92,6 +144,7 @@ fun EditorRoute(
 
     EditorScreenContent(
         state = state,
+        previewPlayer = previewPlayer,
         snackbarHostState = snackbarHostState,
         onBack = onBack,
         onEvent = viewModel::onEvent,
@@ -107,6 +160,7 @@ fun EditorRoute(
 @Composable
 fun EditorScreenContent(
     state: EditorUiState,
+    previewPlayer: PreviewPlayer?,
     snackbarHostState: SnackbarHostState,
     onBack: () -> Unit,
     onEvent: (EditorUiEvent) -> Unit,
@@ -143,7 +197,7 @@ fun EditorScreenContent(
                 actions = {
                     IconButton(onClick = { onEvent(EditorUiEvent.TogglePlayback) }) {
                         Icon(
-                            imageVector = Icons.Default.PlayArrow,
+                            imageVector = if (state.isPlaying) Icons.Default.Close else Icons.Default.PlayArrow,
                             contentDescription = if (state.isPlaying) "Pausar" else "Reproduzir",
                         )
                     }
@@ -190,6 +244,7 @@ fun EditorScreenContent(
             CleanPreviewViewport(
                 project = project,
                 selectedSlot = state.selectedSlot,
+                previewPlayer = previewPlayer,
                 onCropChanged = { slotId, crop ->
                     onEvent(EditorUiEvent.UpdateWinnerCrop(slotId, crop))
                 },
@@ -246,32 +301,37 @@ fun EditorScreenContent(
 }
 
 /**
- * Renders the clean 3:4 or 4:5 WIS frame viewport.
- * Supports drag + pinch framing gestures whenever a Winner slot is active.
+ * Renders the clean 3:4 or 4:5 WIS frame viewport using a hardware [SurfaceView] backed by [PreviewPlayer].
+ * Supports continuous drag + pinch framing gestures when a Winner slot is selected using the exact
+ * normalized (`[-1, 1]` of viewport) coordinate contract shared with `Media3VideoExporter`.
  */
 @Composable
 private fun CleanPreviewViewport(
     project: ProjectState?,
-    selectedSlot: com.tenshieditor.core.TimelineSlot?,
+    selectedSlot: TimelineSlot?,
+    previewPlayer: PreviewPlayer?,
     onCropChanged: (slotId: String, CropTransform) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ratio = if (project?.aspectRatio == AspectRatio.RATIO4X5) 0.8f else 0.75f
     val slotKind = selectedSlot?.kind
+    val latestCrop by rememberUpdatedState(
+        if (slotKind is SlotKind.Winner) slotKind.crop else CropTransform(1f, 0f, 0f)
+    )
 
     BoxWithConstraints(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center,
     ) {
+        // Key pointerInput ONLY on selectedSlot.id so transform gestures never cancel mid-drag.
         val gestureModifier = if (selectedSlot != null && slotKind is SlotKind.Winner) {
-            Modifier.pointerInput(selectedSlot.id, slotKind.crop) {
-                var currentCrop = slotKind.crop
+            Modifier.pointerInput(selectedSlot.id) {
                 detectTransformGestures { _, pan, zoom, _ ->
-                    val nextScale = (currentCrop.scale * zoom).coerceIn(1.0f, 4.0f)
-                    val nextTx = (currentCrop.tx + pan.x / size.width.coerceAtLeast(1)).coerceIn(-1f, 1f)
-                    val nextTy = (currentCrop.ty + pan.y / size.height.coerceAtLeast(1)).coerceIn(-1f, 1f)
-                    currentCrop = CropTransform(nextScale, nextTx, nextTy)
-                    onCropChanged(selectedSlot.id, currentCrop)
+                    val current = latestCrop
+                    val nextScale = (current.scale * zoom).coerceIn(1.0f, 4.0f)
+                    val nextTx = (current.tx + pan.x / size.width.coerceAtLeast(1)).coerceIn(-1f, 1f)
+                    val nextTy = (current.ty + pan.y / size.height.coerceAtLeast(1)).coerceIn(-1f, 1f)
+                    onCropChanged(selectedSlot.id, CropTransform(nextScale, nextTx, nextTy))
                 }
             }
         } else {
@@ -287,6 +347,17 @@ private fun CleanPreviewViewport(
                 .border(1.dp, TenshiBorder, RoundedCornerShape(8.dp))
                 .then(gestureModifier),
         ) {
+            if (previewPlayer != null) {
+                AndroidView(
+                    factory = { ctx ->
+                        SurfaceView(ctx).also { surfaceView ->
+                            previewPlayer.attachSurface(surfaceView)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
             when (slotKind) {
                 is SlotKind.BoxSplit -> {
                     val box = project?.boxes?.firstOrNull { it.id == slotKind.boxId }
@@ -296,13 +367,13 @@ private fun CleanPreviewViewport(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
-                                    .background(TenshiAccent.copy(alpha = 0.20f))
+                                    .background(TenshiAccent.copy(alpha = 0.14f))
                             )
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
-                                    .background(TenshiAccentSecondary.copy(alpha = 0.20f))
+                                    .background(TenshiAccentSecondary.copy(alpha = 0.14f))
                             )
                         }
                     } else {
@@ -312,13 +383,13 @@ private fun CleanPreviewViewport(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
-                                    .background(TenshiAccent.copy(alpha = 0.20f))
+                                    .background(TenshiAccent.copy(alpha = 0.14f))
                             )
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
-                                    .background(TenshiAccentSecondary.copy(alpha = 0.20f))
+                                    .background(TenshiAccentSecondary.copy(alpha = 0.14f))
                             )
                         }
                     }
@@ -328,17 +399,17 @@ private fun CleanPreviewViewport(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .graphicsLayer(
-                                scaleX = slotKind.crop.scale,
-                                scaleY = slotKind.crop.scale,
-                                translationX = slotKind.crop.tx * 200f,
-                                translationY = slotKind.crop.ty * 200f,
-                            )
+                            .graphicsLayer {
+                                scaleX = slotKind.crop.scale
+                                scaleY = slotKind.crop.scale
+                                translationX = slotKind.crop.tx * size.width
+                                translationY = slotKind.crop.ty * size.height
+                            }
                             .background(
                                 if (slotKind.side == BoxSide.A) {
-                                    TenshiAccent.copy(alpha = 0.30f)
+                                    TenshiAccent.copy(alpha = 0.18f)
                                 } else {
-                                    TenshiAccentSecondary.copy(alpha = 0.30f)
+                                    TenshiAccentSecondary.copy(alpha = 0.18f)
                                 }
                             )
                     )

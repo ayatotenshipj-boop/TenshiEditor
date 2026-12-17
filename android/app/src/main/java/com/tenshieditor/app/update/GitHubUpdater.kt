@@ -19,6 +19,11 @@ interface HttpTransport {
 }
 
 class SecureHttpsTransport : HttpTransport {
+    companion object {
+        private const val MAX_TEXT_BYTES = 2L * 1024L * 1024L
+        private const val MAX_APK_BYTES = 128L * 1024L * 1024L
+    }
+
     override fun getText(url: String): String {
         requireHttpsUrl(url)
         val conn = openConnection(url)
@@ -27,7 +32,21 @@ class SecureHttpsTransport : HttpTransport {
             if (code !in 200..299) {
                 throw IOException("HTTP $code ao consultar atualização")
             }
-            conn.inputStream.bufferedReader().use { it.readText() }
+            conn.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_TEXT_BYTES) {
+                        throw SecurityException("Resposta HTTP excedeu limite de 2 MB")
+                    }
+                    out.write(buffer, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
         } finally {
             conn.disconnect()
         }
@@ -45,9 +64,14 @@ class SecureHttpsTransport : HttpTransport {
             conn.inputStream.use { input ->
                 FileOutputStream(destination).use { output ->
                     val buffer = ByteArray(64 * 1024)
+                    var total = 0L
                     while (true) {
                         val read = input.read(buffer)
                         if (read <= 0) break
+                        total += read
+                        if (total > MAX_APK_BYTES) {
+                            throw SecurityException("APK excedeu limite máximo permitido (128 MB)")
+                        }
                         output.write(buffer, 0, read)
                     }
                 }

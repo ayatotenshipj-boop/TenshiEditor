@@ -14,8 +14,11 @@ android {
         applicationId = "com.tenshieditor.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = (project.findProperty("TENSHI_VERSION_CODE") as? String)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("TENSHI_VERSION_NAME") as? String)
+            ?.removePrefix("v")
+            ?.ifBlank { "0.1.0" }
+            ?: "0.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -112,9 +115,9 @@ dependencies {
 
     implementation(libs.androidx.profileinstaller)
     implementation(libs.kotlinx.coroutines.android)
-    implementation("net.java.dev.jna:jna:5.16.0@aar")
+    implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
-    testImplementation("net.java.dev.jna:jna:5.16.0")
+    testImplementation(libs.jna)
 }

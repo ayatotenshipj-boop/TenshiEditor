@@ -36,10 +36,10 @@ class ExportViewModel(
 
     fun startExport(project: ProjectState, finalOutputFile: File) {
         val caps = codecDetector.detectCapabilities()
-        val profile = settingsRepository.settings.value.exportProfile
+        val currentSettings = settingsRepository.settings.value
 
         val plan = runCatching {
-            coreBridge.buildExportPlan(project, caps, profile)
+            coreBridge.buildExportPlan(project, caps, currentSettings.exportProfile)
         }.getOrElse { err ->
             _state.update {
                 it.copy(
@@ -61,22 +61,35 @@ class ExportViewModel(
         exportRunner.startExport(
             plan = plan,
             outputFile = tempFile,
+            hardwareCompatMode = currentSettings.hardwareCompatibilityMode,
             onProgress = { progress ->
                 _state.update { it.copy(progress = progress.coerceIn(0f, 1f)) }
             },
             onCompleted = { renderedFile ->
-                finalOutputFile.parentFile?.mkdirs()
-                val moved = renderedFile.renameTo(finalOutputFile)
-                val resolved = if (moved) finalOutputFile else renderedFile
+                val moveResult = runCatching { moveFileAcrossMountPoints(renderedFile, finalOutputFile) }
                 activeTempOutput = null
-                _state.update {
-                    it.copy(
-                        isExporting = false,
-                        progress = 1f,
-                        completedFilePath = resolved.absolutePath,
-                        errorMessage = null,
-                    )
-                }
+                moveResult
+                    .onSuccess { destination ->
+                        _state.update {
+                            it.copy(
+                                isExporting = false,
+                                progress = 1f,
+                                completedFilePath = destination.absolutePath,
+                                errorMessage = null,
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        if (renderedFile.exists()) renderedFile.delete()
+                        _state.update {
+                            it.copy(
+                                isExporting = false,
+                                progress = 0f,
+                                completedFilePath = null,
+                                errorMessage = "Falha ao salvar MP4 final: ${err.message}",
+                            )
+                        }
+                    }
             },
             onFailed = { error ->
                 cleanupTempFile()
@@ -93,8 +106,9 @@ class ExportViewModel(
     }
 
     fun cancelExport() {
+        // Runner cancels Transformer and deletes partial temp file on its owning thread.
         exportRunner.cancel()
-        cleanupTempFile()
+        activeTempOutput = null
         _state.update {
             ExportUiState(isExporting = false, progress = 0f, completedFilePath = null, errorMessage = null)
         }
@@ -102,6 +116,20 @@ class ExportViewModel(
 
     fun clearStatus() {
         _state.update { it.copy(completedFilePath = null, errorMessage = null) }
+    }
+
+    private fun moveFileAcrossMountPoints(source: File, destination: File): File {
+        destination.parentFile?.mkdirs()
+        if (destination.exists()) {
+            destination.delete()
+        }
+        if (source.renameTo(destination)) {
+            return destination
+        }
+        // Fallback for cross-filesystem moves (internal cacheDir -> external Movies dir).
+        source.copyTo(destination, overwrite = true)
+        source.delete()
+        return destination
     }
 
     private fun cleanupTempFile() {

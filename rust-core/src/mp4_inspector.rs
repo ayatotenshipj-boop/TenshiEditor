@@ -64,7 +64,7 @@ pub fn inspect_mp4_reader<R: Read + Seek>(reader: &mut R) -> Result<Mp4Metadata,
             });
         }
 
-        let remaining = (file_len - required.position) as usize;
+        let remaining = usize::try_from(file_len - required.position).unwrap_or(usize::MAX);
         let to_read = required.size.unwrap_or(remaining).min(remaining);
         if to_read == 0 {
             return Err(CoreError::Mp4Inspect {
@@ -190,7 +190,7 @@ pub fn inspect_mp4_reader<R: Read + Seek>(reader: &mut R) -> Result<Mp4Metadata,
 
     let rotation_deg = moov_bytes
         .as_deref()
-        .and_then(extract_tkhd_rotation_deg)
+        .and_then(|moov| extract_tkhd_rotation_deg(moov, video_id))
         .unwrap_or(0);
 
     Ok(Mp4Metadata {
@@ -228,9 +228,9 @@ fn codec_name_from_entry(entry: &SampleEntry) -> &'static str {
     }
 }
 
-/// Scans `moov` -> `trak` -> `tkhd` transformation matrix to determine display rotation
-/// (0, 90, 180, or 270 degrees clockwise per ISO/IEC 14496-12).
-fn extract_tkhd_rotation_deg(moov: &[u8]) -> Option<u16> {
+/// Scans `moov` -> `trak` -> `tkhd` transformation matrix for the matching `target_track_id`
+/// to determine display rotation (0, 90, 180, or 270 degrees clockwise per ISO/IEC 14496-12).
+fn extract_tkhd_rotation_deg(moov: &[u8], target_track_id: u32) -> Option<u16> {
     let mut offset = 8usize;
     while offset + 8 <= moov.len() {
         let size = u32::from_be_bytes(moov[offset..offset + 4].try_into().ok()?) as usize;
@@ -239,7 +239,9 @@ fn extract_tkhd_rotation_deg(moov: &[u8]) -> Option<u16> {
             break;
         }
         if kind == b"trak" {
-            if let Some(deg) = scan_trak_for_tkhd_rotation(&moov[offset + 8..offset + size]) {
+            if let Some(deg) =
+                scan_trak_for_tkhd_rotation(&moov[offset + 8..offset + size], target_track_id)
+            {
                 return Some(deg);
             }
         }
@@ -248,7 +250,7 @@ fn extract_tkhd_rotation_deg(moov: &[u8]) -> Option<u16> {
     None
 }
 
-fn scan_trak_for_tkhd_rotation(trak_payload: &[u8]) -> Option<u16> {
+fn scan_trak_for_tkhd_rotation(trak_payload: &[u8], target_track_id: u32) -> Option<u16> {
     let mut offset = 0usize;
     while offset + 8 <= trak_payload.len() {
         let size = u32::from_be_bytes(trak_payload[offset..offset + 4].try_into().ok()?) as usize;
@@ -262,6 +264,19 @@ fn scan_trak_for_tkhd_rotation(trak_payload: &[u8]) -> Option<u16> {
                 return None;
             }
             let version = body[0];
+            // track_id offset inside tkhd fullbox payload:
+            // v0: 4 (ver/flags) + 4 (creation) + 4 (modification) = 12
+            // v1: 4 (ver/flags) + 8 (creation) + 8 (modification) = 20
+            let track_id_offset = if version == 1 { 20 } else { 12 };
+            if track_id_offset + 4 > body.len() {
+                return None;
+            }
+            let track_id =
+                u32::from_be_bytes(body[track_id_offset..track_id_offset + 4].try_into().ok()?);
+            if track_id != target_track_id {
+                return None;
+            }
+
             // Offset of 3x3 matrix inside tkhd fullbox payload:
             // v0: 4 (ver/flags) + 4+4+4+4+4 (times/id/res/dur) + 8+2+2+2+2 = 40
             // v1: 4 + 8+8+4+4+8 + 8+2+2+2+2 = 52
@@ -398,5 +413,38 @@ mod tests {
             inspect_mp4_reader(&mut truncated),
             Err(CoreError::Mp4Inspect { .. })
         ));
+    }
+
+    #[test]
+    fn extracts_rotation_from_matching_video_track_when_audio_precedes_video() {
+        fn build_trak_box(track_id: u32, matrix_a: i32, matrix_b: i32, matrix_c: i32) -> Vec<u8> {
+            let mut tkhd_body = vec![0u8; 84];
+            tkhd_body[12..16].copy_from_slice(&track_id.to_be_bytes());
+            tkhd_body[40..44].copy_from_slice(&matrix_a.to_be_bytes());
+            tkhd_body[44..48].copy_from_slice(&matrix_b.to_be_bytes());
+            tkhd_body[52..56].copy_from_slice(&matrix_c.to_be_bytes());
+
+            let tkhd_size = (8 + tkhd_body.len()) as u32;
+            let mut trak = Vec::new();
+            let trak_size = 8 + tkhd_size;
+            trak.extend_from_slice(&trak_size.to_be_bytes());
+            trak.extend_from_slice(b"trak");
+            trak.extend_from_slice(&tkhd_size.to_be_bytes());
+            trak.extend_from_slice(b"tkhd");
+            trak.extend_from_slice(&tkhd_body);
+            trak
+        }
+
+        let audio_trak = build_trak_box(1, 0x0001_0000, 0, 0); // identity 0 deg
+        let video_trak = build_trak_box(2, 0, 0x0001_0000, -0x0001_0000); // 90 deg
+        let moov_size = (8 + audio_trak.len() + video_trak.len()) as u32;
+        let mut moov = Vec::new();
+        moov.extend_from_slice(&moov_size.to_be_bytes());
+        moov.extend_from_slice(b"moov");
+        moov.extend_from_slice(&audio_trak);
+        moov.extend_from_slice(&video_trak);
+
+        assert_eq!(extract_tkhd_rotation_deg(&moov, 2), Some(90));
+        assert_eq!(extract_tkhd_rotation_deg(&moov, 1), Some(0));
     }
 }

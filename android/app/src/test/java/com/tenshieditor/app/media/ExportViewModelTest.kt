@@ -20,8 +20,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -31,6 +33,22 @@ class ExportViewModelTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    private fun sampleProject(): ProjectState {
+        val clip = ClipRef("c1", "content://video/1", 5_000_000L, 1920u, 1080u, 0u, listOf(0L))
+        return ProjectState(
+            id = "p1",
+            name = "Test",
+            aspectRatio = AspectRatio.RATIO3X4,
+            fps = Fps.FPS60,
+            codec = VideoCodec.H264,
+            audioUri = null,
+            audioIsAacCompatible = false,
+            updatedAtEpochMs = 0L,
+            boxes = listOf(ClipBox("b1", "Caixa 1", clip, clip, SplitAxis.TOP_BOTTOM)),
+            slots = listOf(TimelineSlot("s0", 0L, 60L, SlotKind.BoxSplit("b1"))),
+        )
+    }
 
     @Test
     fun export_cancel_or_error_deletes_partial_output_file_and_resets_state() {
@@ -50,6 +68,7 @@ class ExportViewModelTest {
             override fun startExport(
                 plan: ExportPlan,
                 outputFile: File,
+                hardwareCompatMode: Boolean,
                 onProgress: (Float) -> Unit,
                 onCompleted: (File) -> Unit,
                 onFailed: (String) -> Unit,
@@ -64,25 +83,52 @@ class ExportViewModelTest {
         }
 
         val vm = ExportViewModel(FakeCoreBridge(), detector, settingsRepo, cacheManager, runner)
-        val clip = ClipRef("c1", "content://video/1", 5_000_000L, 1920u, 1080u, 0u, listOf(0L))
-        val project = ProjectState(
-            id = "p1",
-            name = "Test",
-            aspectRatio = AspectRatio.RATIO3X4,
-            fps = Fps.FPS60,
-            codec = VideoCodec.H264,
-            audioUri = null,
-            audioIsAacCompatible = false,
-            updatedAtEpochMs = 0L,
-            boxes = listOf(ClipBox("b1", "Caixa 1", clip, clip, SplitAxis.TOP_BOTTOM)),
-            slots = listOf(TimelineSlot("s0", 0L, 60L, SlotKind.BoxSplit("b1"))),
-        )
-
-        vm.startExport(project, File(tempFolder.root, "final.mp4"))
+        vm.startExport(sampleProject(), File(tempFolder.root, "final.mp4"))
 
         val temp = requireNotNull(writtenTempFile)
         assertFalse("partial output file must be deleted on error", temp.exists())
         assertFalse(vm.state.value.isExporting)
         assertNotNull(vm.state.value.errorMessage)
+    }
+
+    @Test
+    fun export_completion_moves_file_out_of_disposable_cache_to_final_output() {
+        val cacheManager = CacheManager(tempFolder.newFolder("export_cache_ok"))
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val detector = object : HardwareCodecDetector {
+            override fun detectCapabilities() = DeviceCapabilities(true, true, false)
+            override fun diagnosticSummary() = "test"
+        }
+
+        var renderedTemp: File? = null
+        val runner = object : VideoExportRunner {
+            override fun startExport(
+                plan: ExportPlan,
+                outputFile: File,
+                hardwareCompatMode: Boolean,
+                onProgress: (Float) -> Unit,
+                onCompleted: (File) -> Unit,
+                onFailed: (String) -> Unit,
+            ) {
+                outputFile.writeBytes(byteArrayOf(9, 8, 7, 6))
+                renderedTemp = outputFile
+                onProgress(1f)
+                onCompleted(outputFile)
+            }
+
+            override fun cancel() {}
+        }
+
+        val vm = ExportViewModel(FakeCoreBridge(), detector, settingsRepo, cacheManager, runner)
+        val destination = File(tempFolder.newFolder("movies"), "exported.mp4")
+        vm.startExport(sampleProject(), destination)
+
+        assertTrue("final file must exist outside cache", destination.exists())
+        assertEquals(destination.absolutePath, vm.state.value.completedFilePath)
+        assertFalse("temp file in cache must be removed after move", requireNotNull(renderedTemp).exists())
     }
 }

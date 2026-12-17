@@ -6,6 +6,8 @@ import com.tenshieditor.core.Fps
 import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.VideoCodec
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -30,6 +32,8 @@ class FileProjectRepository(
     private val coreBridge: CoreBridge,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : ProjectRepository {
+
+    private val writeMutex = Mutex()
 
     init {
         projectsDir.mkdirs()
@@ -114,14 +118,19 @@ class FileProjectRepository(
         return File(projectsDir, "$safeId.json")
     }
 
-    private fun writeProjectAtomic(project: ProjectState) {
+    private suspend fun writeProjectAtomic(project: ProjectState) = writeMutex.withLock {
         val json = coreBridge.serializeProjectJson(project)
         val target = projectFile(project.id)
-        val temp = File(projectsDir, "${target.name}.tmp")
-        temp.writeText(json)
-        if (!temp.renameTo(target)) {
-            target.writeText(json)
+        val temp = File(projectsDir, "${target.name}.${UUID.randomUUID()}.tmp")
+        try {
+            temp.writeText(json)
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+        } catch (err: Throwable) {
             temp.delete()
+            throw err
         }
     }
 }

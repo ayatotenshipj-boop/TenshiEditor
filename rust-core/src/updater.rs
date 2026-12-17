@@ -134,9 +134,9 @@ pub fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     }
     let mut diff: u8 = 0;
     for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+        diff |= std::hint::black_box(x ^ y);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 pub fn sha256_hex_bytes(data: &[u8]) -> String {
@@ -175,6 +175,9 @@ fn validate_github_release_url(url: &str, expected_repo: &str) -> Result<(), Cor
     if url.contains("..")
         || url.contains('@')
         || url.contains('\\')
+        || url.contains('?')
+        || url.contains('#')
+        || url.contains('%')
         || url.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return Err(CoreError::UpdateValidation {
@@ -306,6 +309,8 @@ mod tests {
             "https://github.com.evil.com/andrey/TenshiEditor/releases/download/v0.2.0/a.apk",
             "https://github.com/attacker/TenshiEditor/releases/download/v0.2.0/a.apk",
             "https://github.com/andrey/TenshiEditor/releases/download/v0.2.0/../../evil.apk",
+            "https://github.com/andrey/TenshiEditor/releases/download/v0.2.0/%2e%2e/evil.apk",
+            "https://github.com/andrey/TenshiEditor/releases/download/v0.2.0/a.apk?redirect=evil",
         ];
 
         for bad in bad_urls {

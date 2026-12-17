@@ -13,6 +13,18 @@ jobs:
     name: Build Signed APK + SHA-256 Release
     runs-on: ubuntu-latest
     steps:
+      - name: Validate required signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "${KEYSTORE_BASE64}" ] || [ -z "${KEYSTORE_PASSWORD}" ] || [ -z "${KEY_ALIAS}" ] || [ -z "${KEY_PASSWORD}" ]; then
+            echo "::error::Missing Android signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD). Refusing to publish an unsigned release APK."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -25,7 +37,7 @@ jobs:
       - name: Install Android NDK r28c
         uses: android-actions/setup-android@v3
         with:
-          packages: 'ndk;28.0.13004108'
+          packages: 'ndk;28.2.13676358'
 
       - name: Install pinned Rust toolchain + aarch64-linux-android
         working-directory: rust-core
@@ -37,40 +49,55 @@ jobs:
       - name: Build 16 KB aligned arm64-v8a Rust native library
         working-directory: rust-core
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.0.13004108
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.2.13676358
         run: |
           cargo test --locked
           cargo ndk --target arm64-v8a --platform 26 -o ../android/app/src/main/jniLibs build --locked --release
-          LLVM_OBJDUMP="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
-          "${LLVM_OBJDUMP}" -p ../android/app/src/main/jniLibs/arm64-v8a/libtenshi_core.so | grep -E "LOAD.*align 2\*\*14"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
 
-      - name: Decode release signing keystore (if configured)
+      - name: Decode release signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -n "${KEYSTORE_BASE64}" ]; then
-            printf '%s' "${KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/release.jks"
-            echo "TENSHI_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "${GITHUB_ENV}"
-          fi
+          printf '%s' "${KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/release.jks"
+          echo "TENSHI_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "${GITHUB_ENV}"
 
-      - name: Build release APK
+      - name: Build signed release APK
         working-directory: android
         env:
           TENSHI_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           TENSHI_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           TENSHI_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           REPO_SLUG: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RUN_NUM: ${{ github.run_number }}
         run: |
-          gradle :app:assembleRelease "-PTENSHI_GITHUB_REPO=${REPO_SLUG}" --stacktrace
+          gradle :app:assembleRelease \
+            "-PTENSHI_GITHUB_REPO=${REPO_SLUG}" \
+            "-PTENSHI_VERSION_NAME=${RELEASE_TAG}" \
+            "-PTENSHI_VERSION_CODE=${RUN_NUM}" \
+            --stacktrace
 
       - name: Shred temporary keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/release.jks"
+
+      - name: Verify 16 KB ELF alignment for ALL .so libraries inside release APK
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.2.13676358
+        run: |
+          LLVM_OBJDUMP="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
+          APK_SRC=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          mkdir -p /tmp/apk-release-so-check
+          unzip -o "${APK_SRC}" "lib/arm64-v8a/*.so" -d /tmp/apk-release-so-check
+          for so in /tmp/apk-release-so-check/lib/arm64-v8a/*.so; do
+            echo "Checking 16 KB alignment: ${so}"
+            "${LLVM_OBJDUMP}" -p "${so}" | grep -E "LOAD.*align 2\*\*14"
+          done
 
       - name: Prepare release artifacts + SHA-256 checksum
         env:

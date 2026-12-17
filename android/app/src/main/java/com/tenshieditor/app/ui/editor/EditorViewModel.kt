@@ -86,7 +86,15 @@ sealed interface EditorUiEvent {
         val durationUs: Long,
     ) : EditorUiEvent
     data class UpdateBeatSensitivity(val sensitivity: Float) : EditorUiEvent
-    data class ImportBeatBytes(val fileName: String, val bytes: ByteArray) : EditorUiEvent
+    data class ImportBeatBytes(val fileName: String, val bytes: ByteArray) : EditorUiEvent {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is ImportBeatBytes) return false
+            return fileName == other.fileName && bytes.contentEquals(other.bytes)
+        }
+
+        override fun hashCode(): Int = 31 * fileName.hashCode() + bytes.contentHashCode()
+    }
     data object TapSyncAtCurrentFrame : EditorUiEvent
     data object UndoLastTapSync : EditorUiEvent
 
@@ -116,6 +124,7 @@ class EditorViewModel(
     private val projectRepository: ProjectRepository,
     private val settingsRepository: SettingsRepository,
     private val coreBridge: CoreBridge,
+    private val waveformBucketCount: Int = 240,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -202,7 +211,7 @@ class EditorViewModel(
         viewModelScope.launch {
             val analysis = withContext(Dispatchers.Default) {
                 val beats = coreBridge.detectBeatsPcm(event.monoSamples, event.sampleRate)
-                val peaks = coreBridge.computeWaveformPeaks(event.monoSamples, 240)
+                val peaks = coreBridge.computeWaveformPeaks(event.monoSamples, waveformBucketCount)
                 val totalFrames = coreBridge.snapUsToFrame(event.durationUs, fps).coerceAtLeast(fps.toLong())
                 Triple(beats, peaks, totalFrames)
             }

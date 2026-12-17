@@ -15,7 +15,8 @@ import java.io.File
 
 /**
  * ForegroundService keeping 60 fps hardware exports alive when the screen turns off
- * or the user switches apps.
+ * or the user switches apps. Always calls [startForeground] before stopping to comply
+ * with Android 12+ foreground service timing rules.
  */
 class ExportService : Service() {
 
@@ -25,30 +26,29 @@ class ExportService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         ensureChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Always satisfy startForegroundService() contract immediately on Android 12+.
+        promoteToForeground(progressPercent = 0)
+
         when (intent?.action) {
-            ACTION_CANCEL -> {
-                exporter?.cancel()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return START_NOT_STICKY
-            }
             ACTION_START -> {
                 val request = pendingRequest
                 pendingRequest = null
                 if (request == null) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                promoteToForeground(progressPercent = 0)
                 val runner = Media3VideoExporter(applicationContext)
                 exporter = runner
                 runner.startExport(
                     plan = request.plan,
                     outputFile = request.outputFile,
+                    hardwareCompatMode = request.hardwareCompatMode,
                     onProgress = { progress ->
                         val pct = (progress * 100f).toInt().coerceIn(0, 100)
                         updateNotification(pct)
@@ -66,11 +66,25 @@ class ExportService : Service() {
                     },
                 )
             }
+            else -> {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
         }
         return START_NOT_STICKY
     }
 
+    private fun cancelActiveExport() {
+        exporter?.cancel()
+        exporter = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         exporter?.cancel()
         exporter = null
         super.onDestroy()
@@ -117,6 +131,7 @@ class ExportService : Service() {
     data class PendingExportRequest(
         val plan: ExportPlan,
         val outputFile: File,
+        val hardwareCompatMode: Boolean,
         val onProgress: (Float) -> Unit,
         val onCompleted: (File) -> Unit,
         val onFailed: (String) -> Unit,
@@ -126,10 +141,12 @@ class ExportService : Service() {
         private const val CHANNEL_ID = "tenshi_export_channel"
         private const val NOTIFICATION_ID = 4101
         private const val ACTION_START = "com.tenshieditor.app.action.START_EXPORT"
-        private const val ACTION_CANCEL = "com.tenshieditor.app.action.CANCEL_EXPORT"
 
         @Volatile
         private var pendingRequest: PendingExportRequest? = null
+
+        @Volatile
+        private var activeInstance: ExportService? = null
 
         fun start(context: Context, request: PendingExportRequest) {
             pendingRequest = request
@@ -140,10 +157,13 @@ class ExportService : Service() {
         }
 
         fun cancel(context: Context) {
-            val intent = Intent(context, ExportService::class.java).apply {
-                action = ACTION_CANCEL
+            pendingRequest = null
+            val instance = activeInstance
+            if (instance != null) {
+                instance.cancelActiveExport()
+            } else {
+                context.stopService(Intent(context, ExportService::class.java))
             }
-            context.startService(intent)
         }
     }
 }
