@@ -383,6 +383,7 @@ fun EditorScreenContent(
     modifier: Modifier = Modifier,
 ) {
     val project = state.project
+    val latestProject by rememberUpdatedState(project)
     val motion = LocalTenshiMotion.current
     var quickAddMenuOpen by remember { mutableStateOf(false) }
     var audioMenuOpen by remember { mutableStateOf(false) }
@@ -390,7 +391,7 @@ fun EditorScreenContent(
     val handleWinnerCropCommit = remember(previewPlayer, onEvent) {
         { slotId: String, crop: CropTransform ->
             previewPlayer?.updateWinnerCropLive(crop)
-            val isFreeClip = project?.slots?.firstOrNull { it.id == slotId }?.kind is SlotKind.Clip
+            val isFreeClip = latestProject?.slots?.firstOrNull { it.id == slotId }?.kind is SlotKind.Clip
             if (isFreeClip) {
                 onEvent(EditorUiEvent.UpdateClipCrop(slotId, crop))
             } else {
@@ -401,7 +402,7 @@ fun EditorScreenContent(
     val handleResetWinnerCrop = remember(previewPlayer, onEvent) {
         { slotId: String ->
             previewPlayer?.updateWinnerCropLive(CropTransform(1f, 0f, 0f))
-            val isFreeClip = project?.slots?.firstOrNull { it.id == slotId }?.kind is SlotKind.Clip
+            val isFreeClip = latestProject?.slots?.firstOrNull { it.id == slotId }?.kind is SlotKind.Clip
             if (isFreeClip) {
                 onEvent(EditorUiEvent.ResetClipCrop(slotId))
             } else {

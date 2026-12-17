@@ -31,6 +31,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import com.tenshieditor.app.core.MediaUriValidator
 import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.ExportPlan
 import com.tenshieditor.core.ExportSlotKind
@@ -127,14 +128,17 @@ class WinnerCropToCanvasEffect(
 }
 
 /**
- * Lightweight PCM16 linear gain processor (`0.0..1.5` = `0%..150%`) for Media3 Transformer export.
+ * Lightweight linear gain processor (`0.0..1.5` = `0%..150%`) supporting both `PCM_16BIT` and
+ * `PCM_FLOAT` for Media3 Transformer export (covers MP3/AAC/WAV/Opus sources safely).
  */
 @UnstableApi
 private class GainAudioProcessor(private val gain: Float) : BaseAudioProcessor() {
     private val clampedGain = gain.takeIf { it.isFinite() }?.coerceIn(0f, 1.5f) ?: 1f
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
+            inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
+        ) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
         return if (abs(clampedGain - 1f) < 0.005f) {
@@ -148,11 +152,21 @@ private class GainAudioProcessor(private val gain: Float) : BaseAudioProcessor()
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
         val out = replaceOutputBuffer(remaining)
-        while (inputBuffer.remaining() >= 2) {
-            val sample = inputBuffer.short.toInt()
-            val scaled = (sample * clampedGain).roundToInt()
-                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-            out.putShort(scaled.toShort())
+        when (inputAudioFormat.encoding) {
+            C.ENCODING_PCM_FLOAT -> {
+                while (inputBuffer.remaining() >= 4) {
+                    val scaled = (inputBuffer.float * clampedGain).coerceIn(-1.0f, 1.0f)
+                    out.putFloat(scaled)
+                }
+            }
+            else -> {
+                while (inputBuffer.remaining() >= 2) {
+                    val sample = inputBuffer.short.toInt()
+                    val scaled = (sample * clampedGain).roundToInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    out.putShort(scaled.toShort())
+                }
+            }
         }
         out.flip()
     }
@@ -280,6 +294,24 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
     }
 
     private fun buildComposition(plan: ExportPlan): Composition {
+        val allowedRoots = listOf(context.cacheDir, File(context.filesDir, "projects"))
+        fun requireAllowedUri(uri: String) {
+            require(MediaUriValidator.isAllowedUri(uri, allowedRoots)) {
+                "URI de mídia não autorizada na exportação."
+            }
+        }
+        plan.audioUri?.let { requireAllowedUri(it) }
+        plan.slots.forEach { slot ->
+            when (val k = slot.kind) {
+                is ExportSlotKind.BoxSplit -> {
+                    requireAllowedUri(k.clipAUri)
+                    requireAllowedUri(k.clipBUri)
+                }
+                is ExportSlotKind.Winner -> requireAllowedUri(k.clipUri)
+                is ExportSlotKind.Clip -> requireAllowedUri(k.clipUri)
+            }
+        }
+
         val width = plan.width.toInt()
         val height = plan.height.toInt()
 

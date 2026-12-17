@@ -40,6 +40,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -233,30 +234,32 @@ fun BoxSheet(
                 }
             } else {
                 visibleBoxes.forEach { box ->
-                    BoxStudioCard(
-                        box = box,
-                        fps = safeFps,
-                        isActiveInSelectedSlot = activeSlotBoxId == box.id,
-                        usageCount = usageCounts[box.id] ?: 0,
-                        canAssignToSlot = selectedSlot != null,
-                        onUseInSlot = {
-                            selectedSlot?.let { slot ->
-                                onAssignBoxToSlot(slot.id, box.id)
-                                onDismiss()
-                            }
-                        },
-                        onToggleFavorite = { onToggleFavorite(box.id) },
-                        onRequestRename = {
-                            renameTarget = box
-                            renameDraft = box.name
-                        },
-                        onDuplicate = { onDuplicateBox(box.id) },
-                        onInvertSides = { onInvertBoxSides(box.id) },
-                        onRequestDelete = { deleteTarget = box },
-                        onReplaceClip = { side -> onReplaceBoxClip(box.id, side) },
-                        onAdjustClip = { side -> onAdjustBoxClip(box.id, side) },
-                        onToggleSideMute = { side -> onToggleBoxSideMute(box.id, side) },
-                    )
+                    key(box.id) {
+                        BoxStudioCard(
+                            box = box,
+                            fps = safeFps,
+                            isActiveInSelectedSlot = activeSlotBoxId == box.id,
+                            usageCount = usageCounts[box.id] ?: 0,
+                            canAssignToSlot = selectedSlot != null,
+                            onUseInSlot = {
+                                selectedSlot?.let { slot ->
+                                    onAssignBoxToSlot(slot.id, box.id)
+                                    onDismiss()
+                                }
+                            },
+                            onToggleFavorite = { onToggleFavorite(box.id) },
+                            onRequestRename = {
+                                renameTarget = box
+                                renameDraft = box.name
+                            },
+                            onDuplicate = { onDuplicateBox(box.id) },
+                            onInvertSides = { onInvertBoxSides(box.id) },
+                            onRequestDelete = { deleteTarget = box },
+                            onReplaceClip = { side -> onReplaceBoxClip(box.id, side) },
+                            onAdjustClip = { side -> onAdjustBoxClip(box.id, side) },
+                            onToggleSideMute = { side -> onToggleBoxSideMute(box.id, side) },
+                        )
+                    }
                 }
             }
 

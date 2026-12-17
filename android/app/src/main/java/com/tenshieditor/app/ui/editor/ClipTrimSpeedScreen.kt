@@ -84,6 +84,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
@@ -201,6 +202,7 @@ fun ClipTrimSpeedScreen(
     }
     var videoSize by remember { mutableStateOf(VideoSize.UNKNOWN) }
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
+    var activeUri by remember(clipUri, effectivePreviewUri) { mutableStateOf(effectivePreviewUri) }
 
     fun applyPreviewMatrix() {
         val tv = textureViewRef ?: return
@@ -216,6 +218,12 @@ fun ClipTrimSpeedScreen(
             override fun onVideoSizeChanged(size: VideoSize) {
                 videoSize = size
                 applyPreviewMatrix()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (activeUri != clipUri && clipUri.isNotBlank()) {
+                    activeUri = clipUri
+                }
             }
         }
         val lifecycleObserver = LifecycleEventObserver { _, event ->
@@ -234,9 +242,9 @@ fun ClipTrimSpeedScreen(
         }
     }
 
-    LaunchedEffect(effectivePreviewUri) {
+    LaunchedEffect(activeUri) {
         exoPlayer.setMediaItem(
-            MediaItem.fromUri(Uri.parse(effectivePreviewUri)),
+            MediaItem.fromUri(Uri.parse(activeUri)),
             (inPointSec * 1_000.0).roundToLong().coerceAtLeast(0L),
         )
         exoPlayer.prepare()

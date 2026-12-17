@@ -19,11 +19,14 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.inspector.frame.FrameExtractor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 @Immutable
 data class DeviceVideoItem(
@@ -312,6 +315,7 @@ object DeviceVideoRepository {
             try {
                 retriever.setDataSource(context, uri)
                 for (i in 0 until safeCount) {
+                    coroutineContext.ensureActive()
                     val timeUs = ((i.toDouble() + 0.5) / safeCount.toDouble() * safeDurUs).toLong()
                         .coerceIn(0L, safeDurUs)
                     val bmp = runCatching {
@@ -333,6 +337,8 @@ object DeviceVideoRepository {
                         frames += bmp.asImageBitmap()
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Throwable) {
                 // Best-effort filmstrip; fallback stripes render cleanly when unavailable.
             } finally {
@@ -359,13 +365,13 @@ object DeviceVideoRepository {
     }.getOrNull()
 
     @OptIn(UnstableApi::class)
-    private fun extractFilmstripWithMedia3(
+    private suspend fun extractFilmstripWithMedia3(
         context: Context,
         uri: Uri,
         durationUs: Long,
         count: Int,
         maxEdgePx: Int,
-    ): List<ImageBitmap> = runCatching {
+    ): List<ImageBitmap> = try {
         val targetHeight = maxEdgePx.coerceIn(64, 240)
         val durationMs = (durationUs / 1_000L).coerceAtLeast(100L)
         val out = ArrayList<ImageBitmap>(count)
@@ -375,6 +381,7 @@ object DeviceVideoRepository {
             .build()
             .use { extractor ->
                 for (i in 0 until count) {
+                    coroutineContext.ensureActive()
                     val timeMs = ((i.toDouble() + 0.5) / count.toDouble() * durationMs.toDouble())
                         .toLong()
                         .coerceIn(0L, durationMs)
@@ -387,7 +394,11 @@ object DeviceVideoRepository {
                 }
             }
         out
-    }.getOrDefault(emptyList())
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Throwable) {
+        emptyList()
+    }
 
     private fun resolveDurationFallbackUs(context: Context, uri: Uri): Long {
         val retriever = MediaMetadataRetriever()

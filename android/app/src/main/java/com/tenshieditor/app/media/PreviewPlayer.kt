@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import com.tenshieditor.app.core.MediaUriValidator
 import com.tenshieditor.core.BoxSide
 import com.tenshieditor.core.ClipRef
 import com.tenshieditor.core.CropTransform
@@ -83,6 +84,10 @@ class PreviewPlayer(
     private val onLifecyclePaused: () -> Unit = {},
     private val onProxyFailed: (String) -> Unit = {},
 ) : DefaultLifecycleObserver {
+
+    private val allowedMediaRoots: List<java.io.File> by lazy {
+        listOf(context.applicationContext.cacheDir, java.io.File(context.applicationContext.filesDir, "projects"))
+    }
 
     private var videoPlayerA: ExoPlayer? = null
     private var videoPlayerB: ExoPlayer? = null
@@ -383,6 +388,7 @@ class PreviewPlayer(
                 val clip = resolveWinnerClip(project, kind)
                 if (clip == null) {
                     clearVideoSlotA()
+                    clearVideoSlotB()
                     _renderState.update { it.copy(paneMode = ActivePreviewPaneMode.NONE) }
                     return
                 }
@@ -481,6 +487,7 @@ class PreviewPlayer(
                 val clip = kind.clip
                 if (clip.uri.isBlank()) {
                     clearVideoSlotA()
+                    clearVideoSlotB()
                     _renderState.update { it.copy(paneMode = ActivePreviewPaneMode.NONE) }
                     return
                 }
@@ -617,6 +624,7 @@ class PreviewPlayer(
     }
 
     fun prepareAudio(uriString: String, positionMs: Long = 0L) {
+        if (!MediaUriValidator.isAllowedUri(uriString, allowedMediaRoots)) return
         val player = ensureAudioPlayer()
         val safePos = positionMs.coerceAtLeast(0L)
         if (currentAudioUri != uriString) {
@@ -787,6 +795,9 @@ class PreviewPlayer(
         initialPositionMs: Long,
         isSlotA: Boolean,
     ): Boolean {
+        if (!MediaUriValidator.isAllowedUri(uriString, allowedMediaRoots)) {
+            return false
+        }
         val currentUri = if (isSlotA) currentVideoUriA else currentVideoUriB
         val prevOriginal = if (isSlotA) originalVideoUriA else originalVideoUriB
         if (currentUri == uriString && player.playbackState != Player.STATE_IDLE) {
