@@ -27,6 +27,8 @@ import com.tenshieditor.core.ffiComputeWaveformPeaksI16Bytes
 import com.tenshieditor.core.ffiDeserializeProjectJson
 import com.tenshieditor.core.ffiDetectBeatsPcm
 import com.tenshieditor.core.ffiDetectBeatsPcmI16Bytes
+import com.tenshieditor.core.ffiDetectBeatsPcmI16BytesWithOffset
+import com.tenshieditor.core.ffiDetectBeatsPcmWithOffset
 import com.tenshieditor.core.ffiFilterOnsetsBySensitivity
 import com.tenshieditor.core.ffiInspectMp4File
 import com.tenshieditor.core.ffiParseAmprojBytes
@@ -48,7 +50,17 @@ interface CoreBridge {
     fun parseBeatXml(xmlBytes: ByteArray, fps: Int): ParsedBeatSheet
     fun parseAmprojBytes(zipBytes: ByteArray, fps: Int): ParsedBeatSheet
     fun detectBeatsPcm(monoSamples: List<Float>, sampleRate: Int): BeatAnalysisResult
+    fun detectBeatsPcmWithOffset(
+        monoSamples: List<Float>,
+        sampleRate: Int,
+        startOffsetUs: Long,
+    ): BeatAnalysisResult = detectBeatsPcm(monoSamples, sampleRate)
     fun detectBeatsPcmI16Bytes(pcmI16Le: ByteArray, sampleRate: Int): BeatAnalysisResult
+    fun detectBeatsPcmI16BytesWithOffset(
+        pcmI16Le: ByteArray,
+        sampleRate: Int,
+        startOffsetUs: Long,
+    ): BeatAnalysisResult = detectBeatsPcmI16Bytes(pcmI16Le, sampleRate)
     fun filterOnsetsBySensitivity(onsets: List<BeatOnset>, sensitivity: Float, fps: Int): List<Long>
     fun computeWaveformPeaks(monoSamples: List<Float>, bucketCount: Int): List<Float>
     fun computeWaveformPeaksI16Bytes(pcmI16Le: ByteArray, bucketCount: Int): List<Float>
@@ -107,9 +119,27 @@ class UniFfiCoreBridge : CoreBridge {
         return ffiDetectBeatsPcm(monoSamples, sampleRate.toUInt())
     }
 
+    override fun detectBeatsPcmWithOffset(
+        monoSamples: List<Float>,
+        sampleRate: Int,
+        startOffsetUs: Long,
+    ): BeatAnalysisResult {
+        require(sampleRate > 0) { "sampleRate must be positive: $sampleRate" }
+        return ffiDetectBeatsPcmWithOffset(monoSamples, sampleRate.toUInt(), startOffsetUs.coerceAtLeast(0L))
+    }
+
     override fun detectBeatsPcmI16Bytes(pcmI16Le: ByteArray, sampleRate: Int): BeatAnalysisResult {
         require(sampleRate > 0) { "sampleRate must be positive: $sampleRate" }
         return ffiDetectBeatsPcmI16Bytes(pcmI16Le, sampleRate.toUInt())
+    }
+
+    override fun detectBeatsPcmI16BytesWithOffset(
+        pcmI16Le: ByteArray,
+        sampleRate: Int,
+        startOffsetUs: Long,
+    ): BeatAnalysisResult {
+        require(sampleRate > 0) { "sampleRate must be positive: $sampleRate" }
+        return ffiDetectBeatsPcmI16BytesWithOffset(pcmI16Le, sampleRate.toUInt(), startOffsetUs.coerceAtLeast(0L))
     }
 
     override fun filterOnsetsBySensitivity(

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::beat_detector::BeatOnset;
 use crate::error::CoreError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Enum)]
@@ -209,6 +210,8 @@ pub struct ProjectState {
     pub detected_bpm: f32,
     #[serde(default = "default_beat_sensitivity")]
     pub beat_sensitivity: f32,
+    #[serde(default)]
+    pub cached_onsets: Vec<BeatOnset>,
 }
 
 impl Default for ProjectState {
@@ -230,6 +233,7 @@ impl Default for ProjectState {
             waveform_peaks: Vec::new(),
             detected_bpm: 0.0,
             beat_sensitivity: default_beat_sensitivity(),
+            cached_onsets: Vec::new(),
         }
     }
 }
@@ -837,6 +841,7 @@ mod tests {
             waveform_peaks: vec![0.2, 0.8, 0.4],
             detected_bpm: 120.0,
             beat_sensitivity: 0.45,
+            cached_onsets: Vec::new(),
         }
     }
 

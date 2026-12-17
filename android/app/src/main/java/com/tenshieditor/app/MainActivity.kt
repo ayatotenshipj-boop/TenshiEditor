@@ -470,7 +470,11 @@ class MainActivity : ComponentActivity() {
                         ?.substringBeforeLast('.')
                         ?.ifBlank { null }
                     runCatching {
-                        AudioPcmDecoder.decodeMonoPcm(applicationContext, uri)
+                        AudioPcmDecoder.decodeMonoPcm(
+                            context = applicationContext,
+                            uri = uri,
+                            waveformBucketCount = deviceTier.waveformBuckets,
+                        )
                     }.onSuccess { decoded ->
                         editorViewModel.onEvent(
                             EditorUiEvent.AnalyzeAudioPcmBytes(
@@ -480,6 +484,8 @@ class MainActivity : ComponentActivity() {
                                 sampleRate = decoded.sampleRate,
                                 durationUs = decoded.durationUs,
                                 displayName = audioName,
+                                startOffsetUs = decoded.firstPtsUs,
+                                precomputedWaveformPeaks = decoded.waveformPeaks,
                             )
                         )
                     }.onFailure { err ->

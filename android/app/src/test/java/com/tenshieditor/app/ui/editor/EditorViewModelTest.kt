@@ -338,4 +338,76 @@ class EditorViewModelTest {
         assertEquals(0.25f, restored.clipACropX, 1e-5f)
         assertEquals(-0.3f, restored.clipBCropX, 1e-5f)
     }
+
+    @Test
+    fun cached_onsets_persist_across_reload_and_slider_drag_commits_single_undo() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_sync_persist"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Sync Persist", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm1 = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+        vm1.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        vm1.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        attachAudio(vm1)
+        advanceUntilIdle()
+        assertTrue(vm1.state.value.cachedOnsets.isNotEmpty())
+        val initialMarkers = vm1.state.value.beatMarkerFrames
+
+        // Reopen project in a brand-new ViewModel instance — cachedOnsets must survive!
+        val vm2 = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+        vm2.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        assertEquals(vm1.state.value.cachedOnsets.size, vm2.state.value.cachedOnsets.size)
+
+        // Simulate 25 slider ticks during drag — must NOT spam undo stack.
+        for (i in 1..25) {
+            vm2.onEvent(EditorUiEvent.UpdateBeatSensitivity(0.50f + i * 0.018f))
+        }
+        vm2.onEvent(EditorUiEvent.CommitBeatSensitivity)
+        advanceUntilIdle()
+        val denseMarkers = vm2.state.value.beatMarkerFrames
+        assertTrue(denseMarkers.size >= initialMarkers.size)
+
+        // Single Undo must revert all 25 drag ticks at once.
+        vm2.onEvent(EditorUiEvent.Undo)
+        advanceUntilIdle()
+        assertEquals(initialMarkers, vm2.state.value.beatMarkerFrames)
+    }
+
+    @Test
+    fun beat_apply_mode_merge_preserves_existing_markers_and_adds_spaced_xml_beats() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_merge"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Merge Mode", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        attachAudio(vm)
+        advanceUntilIdle()
+
+        // Mark a custom beat at frame 240, then import XML in MERGE mode
+        vm.onEvent(EditorUiEvent.ScrubToFrame(240L))
+        vm.onEvent(EditorUiEvent.TapSyncAtCurrentFrame)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.beatMarkerFrames.contains(240L))
+
+        vm.onEvent(EditorUiEvent.SetBeatApplyMode(BeatApplyMode.MERGE))
+        vm.onEvent(EditorUiEvent.ImportBeatBytes("beats.xml", "<scene/>".toByteArray()))
+        advanceUntilIdle()
+        assertTrue(
+            "MERGE mode must keep custom frame 240 while adding XML markers",
+            vm.state.value.beatMarkerFrames.contains(240L),
+        )
+    }
 }

@@ -53,11 +53,29 @@ pub fn ffi_detect_beats_pcm(
 }
 
 #[uniffi::export]
+pub fn ffi_detect_beats_pcm_with_offset(
+    mono_samples: Vec<f32>,
+    sample_rate: u32,
+    start_offset_us: i64,
+) -> Result<BeatAnalysisResult, CoreError> {
+    beat_detector::detect_beats_pcm_with_offset(&mono_samples, sample_rate, start_offset_us)
+}
+
+#[uniffi::export]
 pub fn ffi_detect_beats_pcm_i16_bytes(
     pcm_i16_le: Vec<u8>,
     sample_rate: u32,
 ) -> Result<BeatAnalysisResult, CoreError> {
     beat_detector::detect_beats_pcm_i16_bytes(&pcm_i16_le, sample_rate)
+}
+
+#[uniffi::export]
+pub fn ffi_detect_beats_pcm_i16_bytes_with_offset(
+    pcm_i16_le: Vec<u8>,
+    sample_rate: u32,
+    start_offset_us: i64,
+) -> Result<BeatAnalysisResult, CoreError> {
+    beat_detector::detect_beats_pcm_i16_bytes_with_offset(&pcm_i16_le, sample_rate, start_offset_us)
 }
 
 #[uniffi::export]

@@ -73,7 +73,8 @@ class ExportViewModelTest {
             beatMarkerFrames = emptyList(),
             waveformPeaks = emptyList(),
             detectedBpm = 0f,
-            beatSensitivity = 0.45f,
+            beatSensitivity = 0.50f,
+            cachedOnsets = emptyList(),
         )
     }
 

@@ -761,6 +761,10 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -805,6 +809,10 @@ fun uniffi_tenshi_core_checksum_func_ffi_deserialize_project_json(
 fun uniffi_tenshi_core_checksum_func_ffi_detect_beats_pcm(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_detect_beats_pcm_i16_bytes(
+): Short
+fun uniffi_tenshi_core_checksum_func_ffi_detect_beats_pcm_i16_bytes_with_offset(
+): Short
+fun uniffi_tenshi_core_checksum_func_ffi_detect_beats_pcm_with_offset(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_filter_onsets_by_sensitivity(
 ): Short
@@ -900,6 +908,10 @@ fun uniffi_tenshi_core_fn_func_ffi_deserialize_project_json(`json`: RustBuffer.B
 fun uniffi_tenshi_core_fn_func_ffi_detect_beats_pcm(`monoSamples`: RustBuffer.ByValue,`sampleRate`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_detect_beats_pcm_i16_bytes(`pcmI16Le`: RustBuffer.ByValue,`sampleRate`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_tenshi_core_fn_func_ffi_detect_beats_pcm_i16_bytes_with_offset(`pcmI16Le`: RustBuffer.ByValue,`sampleRate`: Int,`startOffsetUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_tenshi_core_fn_func_ffi_detect_beats_pcm_with_offset(`monoSamples`: RustBuffer.ByValue,`sampleRate`: Int,`startOffsetUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_filter_onsets_by_sensitivity(`onsets`: RustBuffer.ByValue,`sensitivity`: Float,`fps`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1090,6 +1102,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_detect_beats_pcm_i16_bytes() != 47049.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_detect_beats_pcm_i16_bytes_with_offset() != 64601.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_detect_beats_pcm_with_offset() != 38477.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_filter_onsets_by_sensitivity() != 441.toShort()) {
@@ -1954,7 +1972,8 @@ data class ProjectState (
     var `beatMarkerFrames`: List<kotlin.Long>, 
     var `waveformPeaks`: List<kotlin.Float>, 
     var `detectedBpm`: kotlin.Float, 
-    var `beatSensitivity`: kotlin.Float
+    var `beatSensitivity`: kotlin.Float, 
+    var `cachedOnsets`: List<BeatOnset>
 ) {
     
     companion object
@@ -1982,6 +2001,7 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterSequenceFloat.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
+            FfiConverterSequenceTypeBeatOnset.read(buf),
         )
     }
 
@@ -2001,7 +2021,8 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterSequenceLong.allocationSize(value.`beatMarkerFrames`) +
             FfiConverterSequenceFloat.allocationSize(value.`waveformPeaks`) +
             FfiConverterFloat.allocationSize(value.`detectedBpm`) +
-            FfiConverterFloat.allocationSize(value.`beatSensitivity`)
+            FfiConverterFloat.allocationSize(value.`beatSensitivity`) +
+            FfiConverterSequenceTypeBeatOnset.allocationSize(value.`cachedOnsets`)
     )
 
     override fun write(value: ProjectState, buf: ByteBuffer) {
@@ -2021,6 +2042,7 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterSequenceFloat.write(value.`waveformPeaks`, buf)
             FfiConverterFloat.write(value.`detectedBpm`, buf)
             FfiConverterFloat.write(value.`beatSensitivity`, buf)
+            FfiConverterSequenceTypeBeatOnset.write(value.`cachedOnsets`, buf)
     }
 }
 
@@ -3217,6 +3239,26 @@ public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<
     uniffiRustCallWithError(CoreException) { _status ->
     UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_detect_beats_pcm_i16_bytes(
         FfiConverterByteArray.lower(`pcmI16Le`),FfiConverterUInt.lower(`sampleRate`),_status)
+}
+    )
+    }
+    
+
+    @Throws(CoreException::class) fun `ffiDetectBeatsPcmI16BytesWithOffset`(`pcmI16Le`: kotlin.ByteArray, `sampleRate`: kotlin.UInt, `startOffsetUs`: kotlin.Long): BeatAnalysisResult {
+            return FfiConverterTypeBeatAnalysisResult.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_detect_beats_pcm_i16_bytes_with_offset(
+        FfiConverterByteArray.lower(`pcmI16Le`),FfiConverterUInt.lower(`sampleRate`),FfiConverterLong.lower(`startOffsetUs`),_status)
+}
+    )
+    }
+    
+
+    @Throws(CoreException::class) fun `ffiDetectBeatsPcmWithOffset`(`monoSamples`: List<kotlin.Float>, `sampleRate`: kotlin.UInt, `startOffsetUs`: kotlin.Long): BeatAnalysisResult {
+            return FfiConverterTypeBeatAnalysisResult.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_detect_beats_pcm_with_offset(
+        FfiConverterSequenceFloat.lower(`monoSamples`),FfiConverterUInt.lower(`sampleRate`),FfiConverterLong.lower(`startOffsetUs`),_status)
 }
     )
     }

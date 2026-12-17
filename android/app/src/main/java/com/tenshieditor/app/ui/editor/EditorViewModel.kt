@@ -39,6 +39,12 @@ enum class EditorActiveSheet {
     BOXES,
 }
 
+enum class BeatApplyMode(val label: String) {
+    REPLACE("Substituir"),
+    MERGE("Mesclar"),
+    RANGE("Intervalo"),
+}
+
 @Immutable
 data class EditorUiState(
     val project: ProjectState? = null,
@@ -58,7 +64,10 @@ data class EditorUiState(
     val activeSheet: EditorActiveSheet = EditorActiveSheet.NONE,
     val detectedBpm: Float = 0f,
     val cachedOnsets: List<BeatOnset> = emptyList(),
-    val beatSensitivity: Float = 0.45f,
+    val beatSensitivity: Float = 0.50f,
+    val beatApplyMode: BeatApplyMode = BeatApplyMode.REPLACE,
+    val beatRangeStartFrame: Long? = null,
+    val beatRangeEndFrame: Long? = null,
     val beatMarkerFrames: List<Long> = emptyList(),
     val tapSyncHistory: List<Long> = emptyList(),
     val waveformPeaks: List<Float> = emptyList(),
@@ -179,6 +188,8 @@ sealed interface EditorUiEvent {
         val sampleRate: Int,
         val durationUs: Long,
         val displayName: String? = null,
+        val startOffsetUs: Long = 0L,
+        val precomputedWaveformPeaks: List<Float> = emptyList(),
     ) : EditorUiEvent {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -188,7 +199,9 @@ sealed interface EditorUiEvent {
                 pcmI16Le.contentEquals(other.pcmI16Le) &&
                 sampleRate == other.sampleRate &&
                 durationUs == other.durationUs &&
-                displayName == other.displayName
+                displayName == other.displayName &&
+                startOffsetUs == other.startOffsetUs &&
+                precomputedWaveformPeaks == other.precomputedWaveformPeaks
         }
 
         override fun hashCode(): Int {
@@ -198,11 +211,16 @@ sealed interface EditorUiEvent {
             result = 31 * result + sampleRate
             result = 31 * result + durationUs.hashCode()
             result = 31 * result + (displayName?.hashCode() ?: 0)
+            result = 31 * result + startOffsetUs.hashCode()
+            result = 31 * result + precomputedWaveformPeaks.hashCode()
             return result
         }
     }
 
     data class UpdateBeatSensitivity(val sensitivity: Float) : EditorUiEvent
+    data object CommitBeatSensitivity : EditorUiEvent
+    data class SetBeatApplyMode(val mode: BeatApplyMode) : EditorUiEvent
+    data class SetBeatRange(val startFrame: Long?, val endFrame: Long?) : EditorUiEvent
     data class ImportBeatBytes(val fileName: String, val bytes: ByteArray) : EditorUiEvent {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -276,6 +294,7 @@ class EditorViewModel(
     val effects: Flow<EditorUiEffect> = _effects.receiveAsFlow()
 
     private val undoStack = ArrayDeque<ProjectState>()
+    private var sensitivityDragStartProject: ProjectState? = null
     private var loadProjectJob: Job? = null
     private var audioAnalysisJob: Job? = null
     private var beatImportJob: Job? = null
@@ -337,6 +356,14 @@ class EditorViewModel(
             is EditorUiEvent.AnalyzeAudioPcm -> analyzeAudioFloats(event)
             is EditorUiEvent.AnalyzeAudioPcmBytes -> analyzeAudioBytes(event)
             is EditorUiEvent.UpdateBeatSensitivity -> updateBeatSensitivity(event.sensitivity)
+            EditorUiEvent.CommitBeatSensitivity -> commitBeatSensitivity()
+            is EditorUiEvent.SetBeatApplyMode -> _state.update { it.copy(beatApplyMode = event.mode) }
+            is EditorUiEvent.SetBeatRange -> _state.update {
+                it.copy(
+                    beatRangeStartFrame = event.startFrame,
+                    beatRangeEndFrame = event.endFrame,
+                )
+            }
             is EditorUiEvent.ImportBeatBytes -> importBeatFile(event.fileName, event.bytes)
             EditorUiEvent.TapSyncAtCurrentFrame -> tapSyncAtCurrentFrame()
             EditorUiEvent.UndoLastTapSync -> undoLastTapSync()
@@ -410,6 +437,7 @@ class EditorViewModel(
         beatImportJob?.cancel()
         saveJob?.cancel()
         undoStack.clear()
+        sensitivityDragStartProject = null
         loadProjectJob = viewModelScope.launch {
             _state.update {
                 EditorUiState(
@@ -447,8 +475,11 @@ class EditorViewModel(
                     canUndo = false,
                     activeSheet = EditorActiveSheet.NONE,
                     detectedBpm = loaded.detectedBpm,
-                    cachedOnsets = emptyList(),
+                    cachedOnsets = loaded.cachedOnsets,
                     beatSensitivity = loaded.beatSensitivity.coerceIn(0f, 1f),
+                    beatApplyMode = BeatApplyMode.REPLACE,
+                    beatRangeStartFrame = null,
+                    beatRangeEndFrame = null,
                     beatMarkerFrames = markers,
                     tapSyncHistory = emptyList(),
                     waveformPeaks = loaded.waveformPeaks,
@@ -625,8 +656,16 @@ class EditorViewModel(
         audioAnalysisJob = viewModelScope.launch {
             runCatching {
                 withContext(defaultDispatcher) {
-                    val beats = coreBridge.detectBeatsPcmI16Bytes(event.pcmI16Le, event.sampleRate)
-                    val peaks = coreBridge.computeWaveformPeaksI16Bytes(event.pcmI16Le, waveformBucketCount)
+                    val beats = coreBridge.detectBeatsPcmI16BytesWithOffset(
+                        pcmI16Le = event.pcmI16Le,
+                        sampleRate = event.sampleRate,
+                        startOffsetUs = event.startOffsetUs,
+                    )
+                    val peaks = if (event.precomputedWaveformPeaks.isNotEmpty()) {
+                        event.precomputedWaveformPeaks
+                    } else {
+                        coreBridge.computeWaveformPeaksI16Bytes(event.pcmI16Le, waveformBucketCount)
+                    }
                     val totalFrames = coreBridge.snapUsToFrame(event.durationUs, fps).coerceAtLeast(fps.toLong())
                     Triple(beats, peaks, totalFrames)
                 }
@@ -659,12 +698,25 @@ class EditorViewModel(
         totalFrames: Long,
         fps: Int,
     ) {
-        val sensitivity = _state.value.beatSensitivity
-        val markers = coreBridge.filterOnsetsBySensitivity(
+        val currentState = _state.value
+        val sensitivity = currentState.beatSensitivity
+        val detectedMarkers = coreBridge.filterOnsetsBySensitivity(
             onsets = beats.onsets,
             sensitivity = sensitivity,
             fps = fps,
         )
+        val markers = if (currentState.hasAudio && currentProject.audioUri == audioUri) {
+            combineBeatMarkers(
+                existing = currentState.beatMarkerFrames,
+                incoming = detectedMarkers,
+                mode = currentState.beatApplyMode,
+                rangeStart = currentState.beatRangeStartFrame,
+                rangeEnd = currentState.beatRangeEndFrame,
+                fps = fps,
+            )
+        } else {
+            detectedMarkers
+        }
         val baseProject = currentProject.copy(
             audioUri = audioUri,
             audioIsAacCompatible = isAacCompatible,
@@ -672,6 +724,7 @@ class EditorViewModel(
             waveformPeaks = peaks,
             detectedBpm = beats.bpm,
             beatSensitivity = sensitivity,
+            cachedOnsets = beats.onsets,
         )
         val updatedProject = rebuildProjectSlots(
             project = baseProject,
@@ -703,13 +756,17 @@ class EditorViewModel(
         val clamped = sensitivity.coerceIn(0f, 1f)
         val current = _state.value
         val project = current.project ?: return
-        if (current.cachedOnsets.isEmpty()) {
+        val onsets = current.cachedOnsets.ifEmpty { project.cachedOnsets }
+        if (onsets.isEmpty()) {
             _state.update { it.copy(beatSensitivity = clamped) }
             return
         }
-        val markers = runCatching {
+        if (sensitivityDragStartProject == null) {
+            sensitivityDragStartProject = project
+        }
+        val filtered = runCatching {
             coreBridge.filterOnsetsBySensitivity(
-                onsets = current.cachedOnsets,
+                onsets = onsets,
                 sensitivity = clamped,
                 fps = current.fpsInt,
             )
@@ -717,16 +774,75 @@ class EditorViewModel(
             emitEffect(EditorUiEffect.ShowMessage("Falha ao filtrar batidas: ${it.message}"))
             return
         }
+        val baseExisting = sensitivityDragStartProject?.beatMarkerFrames ?: current.beatMarkerFrames
+        val markers = combineBeatMarkers(
+            existing = baseExisting,
+            incoming = filtered,
+            mode = current.beatApplyMode,
+            rangeStart = current.beatRangeStartFrame,
+            rangeEnd = current.beatRangeEndFrame,
+            fps = current.fpsInt,
+        )
         val updatedProject = rebuildProjectSlots(
-            project = project.copy(beatMarkerFrames = markers, beatSensitivity = clamped),
+            project = project.copy(
+                beatMarkerFrames = markers,
+                beatSensitivity = clamped,
+                cachedOnsets = onsets,
+            ),
             beatFrames = markers,
             totalFrames = current.totalFrames,
         )
-        persistAndPublish(updatedProject, debounce = true) { s ->
+        // Do not spam undoStack while dragging; CommitBeatSensitivity records one atomic undo step.
+        persistAndPublish(updatedProject, debounce = true, recordUndo = false) { s ->
             s.copy(
                 beatSensitivity = clamped,
+                cachedOnsets = onsets,
                 beatMarkerFrames = markers,
             )
+        }
+    }
+
+    private fun commitBeatSensitivity() {
+        val before = sensitivityDragStartProject ?: return
+        sensitivityDragStartProject = null
+        val after = _state.value.project ?: return
+        if (before != after) {
+            pushUndoSnapshot(before)
+            _state.update { it.copy(canUndo = undoStack.isNotEmpty()) }
+            saveJob?.cancel()
+            saveJob = viewModelScope.launch {
+                runCatching { projectRepository.saveProject(after) }
+            }
+        }
+    }
+
+    private fun combineBeatMarkers(
+        existing: List<Long>,
+        incoming: List<Long>,
+        mode: BeatApplyMode,
+        rangeStart: Long?,
+        rangeEnd: Long?,
+        fps: Int,
+    ): List<Long> {
+        val minGapFrames = kotlin.math.ceil(0.13 * fps.coerceAtLeast(1)).toLong().coerceAtLeast(2L)
+        return when (mode) {
+            BeatApplyMode.REPLACE -> incoming.distinct().sorted()
+            BeatApplyMode.MERGE -> {
+                val merged = existing.toMutableList()
+                for (frame in incoming) {
+                    if (merged.all { abs(it - frame) >= minGapFrames }) {
+                        merged.add(frame)
+                    }
+                }
+                merged.distinct().sorted()
+            }
+            BeatApplyMode.RANGE -> {
+                val lo = minOf(rangeStart ?: 0L, rangeEnd ?: Long.MAX_VALUE)
+                val hi = maxOf(rangeStart ?: 0L, rangeEnd ?: Long.MAX_VALUE)
+                val outside = existing.filter { it < lo || it > hi }
+                val inside = incoming.filter { it in lo..hi }
+                (outside + inside).distinct().sorted()
+            }
         }
     }
 
@@ -748,23 +864,32 @@ class EditorViewModel(
                     }
                 }
             }.onSuccess { sheet ->
-                val latestProject = _state.value.project
+                val currentState = _state.value
+                val latestProject = currentState.project
                 if (latestProject == null || latestProject.id != targetProjectId) return@onSuccess
-                val maxFrame = (sheet.snappedFrames.maxOrNull() ?: 0L) + fps.toLong()
-                val totalFrames = maxOf(_state.value.totalFrames, maxFrame)
+                val combined = combineBeatMarkers(
+                    existing = currentState.beatMarkerFrames,
+                    incoming = sheet.snappedFrames,
+                    mode = currentState.beatApplyMode,
+                    rangeStart = currentState.beatRangeStartFrame,
+                    rangeEnd = currentState.beatRangeEndFrame,
+                    fps = currentState.fpsInt,
+                )
+                val maxFrame = (combined.maxOrNull() ?: 0L) + currentState.fpsInt.toLong()
+                val totalFrames = maxOf(currentState.totalFrames, maxFrame)
                 val updatedProject = rebuildProjectSlots(
-                    project = latestProject.copy(beatMarkerFrames = sheet.snappedFrames),
-                    beatFrames = sheet.snappedFrames,
+                    project = latestProject.copy(beatMarkerFrames = combined),
+                    beatFrames = combined,
                     totalFrames = totalFrames,
                 )
                 persistAndPublish(updatedProject, debounce = false) { s ->
                     s.copy(
-                        beatMarkerFrames = sheet.snappedFrames,
+                        beatMarkerFrames = combined,
                         totalFrames = totalFrames,
                         activeSheet = EditorActiveSheet.NONE,
                     )
                 }
-                emitEffect(EditorUiEffect.ShowMessage("${sheet.snappedFrames.size} batidas importadas."))
+                emitEffect(EditorUiEffect.ShowMessage("${combined.size} batidas na timeline."))
             }.onFailure { err ->
                 emitEffect(EditorUiEffect.ShowMessage("Arquivo rejeitado: ${err.message}"))
             }

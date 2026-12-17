@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -91,6 +93,9 @@ fun SyncSheet(
     audioDisplayName: String?,
     detectedBpm: Float,
     sensitivity: Float,
+    applyMode: BeatApplyMode = BeatApplyMode.REPLACE,
+    rangeStartFrame: Long? = null,
+    rangeEndFrame: Long? = null,
     beatMarkerFrames: List<Long>,
     waveformPeaks: List<Float>,
     currentFrame: Long,
@@ -100,6 +105,9 @@ fun SyncSheet(
     canUndoTap: Boolean,
     onPickAudioForAutoSync: () -> Unit,
     onSensitivityChange: (Float) -> Unit,
+    onSensitivityCommit: () -> Unit = {},
+    onApplyModeChange: (BeatApplyMode) -> Unit = {},
+    onRangeChange: (startFrame: Long?, endFrame: Long?) -> Unit = { _, _ -> },
     onImportXmlOrAmproj: () -> Unit,
     onTogglePlayback: () -> Unit,
     onOpenLiveTapSync: () -> Unit,
@@ -244,6 +252,66 @@ fun SyncSheet(
                 }
             }
 
+            if (hasAudio && activeTab != SyncTab.MANUAL) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BeatApplyMode.entries.forEach { mode ->
+                        val selected = mode == applyMode
+                        Surface(
+                            color = if (selected) TenshiAccent.copy(alpha = 0.16f) else TenshiSurfaceElevated,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp)
+                                .border(
+                                    1.dp,
+                                    if (selected) TenshiAccent.copy(alpha = 0.6f) else TenshiBorder,
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onApplyModeChange(mode) },
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = if (selected) TenshiAccent else TenshiTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (applyMode == BeatApplyMode.RANGE) {
+                    val startLabel = rangeStartFrame?.let { "%.1fs".format(it.toDouble() / safeFps) } ?: "0.0s"
+                    val endLabel = rangeEndFrame?.let { "%.1fs".format(it.toDouble() / safeFps) }
+                        ?: "%.1fs".format(totalFrames.toDouble() / safeFps)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MiniActionChip("In: $startLabel", highlighted = rangeStartFrame != null) {
+                            onRangeChange(currentFrame, rangeEndFrame)
+                        }
+                        MiniActionChip("Out: $endLabel", highlighted = rangeEndFrame != null) {
+                            onRangeChange(rangeStartFrame, currentFrame)
+                        }
+                        if (rangeStartFrame != null || rangeEndFrame != null) {
+                            MiniActionChip("Limpar", highlighted = false) {
+                                onRangeChange(null, null)
+                            }
+                        }
+                    }
+                }
+            }
+
             when (activeTab) {
                 SyncTab.AUTO -> {
                     SyncOverviewCanvas(
@@ -272,8 +340,8 @@ fun SyncSheet(
 
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val densityLabel = when {
-                            sensitivity <= 0.30f -> "Só Kicks fortes"
-                            sensitivity <= 0.62f -> "Kicks principais"
+                            sensitivity <= 0.33f -> "Só Kicks fortes"
+                            sensitivity <= 0.66f -> "Kicks principais"
                             else -> "Kicks + Snares"
                         }
                         Row(
@@ -286,6 +354,7 @@ fun SyncSheet(
                         Slider(
                             value = sensitivity,
                             onValueChange = onSensitivityChange,
+                            onValueChangeFinished = onSensitivityCommit,
                             enabled = hasAudio,
                             valueRange = 0f..1f,
                             colors = SliderDefaults.colors(
@@ -442,11 +511,16 @@ fun SyncSheet(
                                 .padding(vertical = 8.dp),
                         )
                     } else {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 64.dp, max = 260.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            beatMarkerFrames.take(24).forEachIndexed { idx, frame ->
+                            itemsIndexed(
+                                items = beatMarkerFrames,
+                                key = { _, frame -> frame },
+                            ) { idx, frame ->
                                 val sec = frame.toDouble() / safeFps.toDouble()
                                 Row(
                                     modifier = Modifier
@@ -466,7 +540,7 @@ fun SyncSheet(
                                             .clickable { onJumpToFrame(frame) },
                                     ) {
                                         Text(
-                                            text = "◆${idx + 1} · %.2fs".format(sec),
+                                            text = "◆${idx + 1} · %.2fs (f$frame)".format(sec),
                                             style = TenshiMonoStyle.copy(fontSize = 11.sp),
                                             color = TenshiAccent,
                                             maxLines = 1,
@@ -551,6 +625,7 @@ private fun SyncOverviewCanvas(
     modifier: Modifier = Modifier,
 ) {
     val safeTotal = totalFrames.coerceAtLeast(1L).toFloat()
+    val diamondPath = remember { Path() }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
@@ -586,14 +661,13 @@ private fun SyncOverviewCanvas(
                     end = Offset(x, size.height),
                     strokeWidth = beatStroke,
                 )
-                val d = Path().apply {
-                    moveTo(x, dTop)
-                    lineTo(x + dHalf, dTop + dHalf)
-                    lineTo(x, dTop + dHalf * 2f)
-                    lineTo(x - dHalf, dTop + dHalf)
-                    close()
-                }
-                drawPath(path = d, color = TenshiAccent)
+                diamondPath.reset()
+                diamondPath.moveTo(x, dTop)
+                diamondPath.lineTo(x + dHalf, dTop + dHalf)
+                diamondPath.lineTo(x, dTop + dHalf * 2f)
+                diamondPath.lineTo(x - dHalf, dTop + dHalf)
+                diamondPath.close()
+                drawPath(path = diamondPath, color = TenshiAccent)
             }
         }
     }
@@ -609,6 +683,7 @@ private fun ManualScrollingWaveBox(
     tapWaveProgress: Float,
     modifier: Modifier = Modifier,
 ) {
+    val diamondPath = remember { Path() }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
@@ -651,14 +726,13 @@ private fun ManualScrollingWaveBox(
                         end = Offset(x, size.height),
                         strokeWidth = beatStroke,
                     )
-                    val d = Path().apply {
-                        moveTo(x, dTop)
-                        lineTo(x + dHalf, dTop + dHalf)
-                        lineTo(x, dTop + dHalf * 2f)
-                        lineTo(x - dHalf, dTop + dHalf)
-                        close()
-                    }
-                    drawPath(path = d, color = TenshiAccent)
+                    diamondPath.reset()
+                    diamondPath.moveTo(x, dTop)
+                    diamondPath.lineTo(x + dHalf, dTop + dHalf)
+                    diamondPath.lineTo(x, dTop + dHalf * 2f)
+                    diamondPath.lineTo(x - dHalf, dTop + dHalf)
+                    diamondPath.close()
+                    drawPath(path = diamondPath, color = TenshiAccent)
                 }
             }
 

@@ -4,7 +4,7 @@ import android.app.Application
 import com.tenshieditor.app.core.AndroidHardwareCodecDetector
 import com.tenshieditor.app.core.CacheManager
 import com.tenshieditor.app.core.CoreBridge
-import com.tenshieditor.app.core.DeviceTierConfig
+import com.tenshieditor.app.core.DeviceTier
 import com.tenshieditor.app.core.HardwareCodecDetector
 import com.tenshieditor.app.core.UniFfiCoreBridge
 import com.tenshieditor.app.core.detectDeviceTier
@@ -39,7 +39,7 @@ class AppContainer(application: Application) {
         )
     }
     val codecDetector: HardwareCodecDetector by lazy { AndroidHardwareCodecDetector() }
-    val deviceTier: DeviceTierConfig by lazy { detectDeviceTier(application.applicationContext) }
+    val deviceTier: DeviceTier by lazy { detectDeviceTier(application.applicationContext) }
     val updater: GitHubUpdater by lazy {
         GitHubUpdater(
             coreBridge = coreBridge,
