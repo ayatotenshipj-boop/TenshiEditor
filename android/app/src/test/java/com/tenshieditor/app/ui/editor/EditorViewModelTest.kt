@@ -579,8 +579,8 @@ class EditorViewModelTest {
         vm.onEvent(EditorUiEvent.InvertBoxSides(box1.id))
         advanceUntilIdle()
         val inverted = vm.state.value.project!!.boxes.first()
-        assertEquals("content://clip/vegeta", inverted.clipA.uri)
-        assertEquals("content://clip/goku", inverted.clipB.uri)
+        assertEquals("content://video/vegeta", inverted.clipA.uri)
+        assertEquals("content://video/goku", inverted.clipB.uri)
         assertEquals(1.75f, inverted.clipBScale, 1e-5f)
         assertEquals(1.0f, inverted.clipAScale, 1e-5f)
 
@@ -601,7 +601,7 @@ class EditorViewModelTest {
         vm.onEvent(EditorUiEvent.OverrideWinnerClip(slotId, clip("custom_win")))
         advanceUntilIdle()
         val overridden = vm.state.value.project!!.slots.first().kind as SlotKind.Winner
-        assertEquals("content://clip/custom_win", overridden.overrideClip?.uri)
+        assertEquals("content://video/custom_win", overridden.overrideClip?.uri)
         assertFalse(overridden.inheritTiming)
 
         vm.onEvent(EditorUiEvent.ClearWinnerOverride(slotId))
