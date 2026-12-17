@@ -4,12 +4,10 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -58,7 +56,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.tenshieditor.app.core.CacheManager
 import com.tenshieditor.app.core.CoreBridge
-import com.tenshieditor.app.core.MediaUriValidator
 import com.tenshieditor.app.media.AudioPcmDecoder
 import com.tenshieditor.app.media.ExportResolutionPreset
 import com.tenshieditor.app.media.ExportService
@@ -89,21 +86,16 @@ import com.tenshieditor.app.ui.theme.TenshiTheme
 import com.tenshieditor.app.update.GitHubUpdater
 import com.tenshieditor.core.AspectRatio
 import com.tenshieditor.core.BoxSide
-import com.tenshieditor.core.ClipRef
 import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.ExportPlan
 import com.tenshieditor.core.Fps
 import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.SlotKind
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
 
 private const val MAX_BEAT_IMPORT_BYTES = 16 * 1024 * 1024
 
@@ -156,6 +148,7 @@ class MainActivity : ComponentActivity() {
     private val codecDetector get() = appContainer.codecDetector
     private val deviceTier get() = appContainer.deviceTier
     private val updater: GitHubUpdater get() = appContainer.updater
+    private val mediaImportCoordinator get() = appContainer.mediaImportCoordinator
 
     private val viewModelFactory by lazy {
         object : ViewModelProvider.Factory {
@@ -407,12 +400,12 @@ class MainActivity : ComponentActivity() {
         }
 
         fun loadAndAnalyzeAudioUri(uri: Uri, audioName: String?) {
-            if (!isAllowedMediaUri(uri)) {
+            if (!mediaImportCoordinator.isAllowedMediaUri(uri)) {
                 editorViewModel.onEvent(EditorUiEvent.ReportError("URI de áudio não permitida."))
                 return
             }
             lifecycleScope.launch {
-                val resolvedName = audioName ?: resolveDisplayNameOffMainThread(uri)
+                val resolvedName = audioName ?: mediaImportCoordinator.resolveDisplayName(uri)
                     ?.substringBeforeLast('.')
                     ?.ifBlank { null }
                 runCatching {
@@ -435,7 +428,7 @@ class MainActivity : ComponentActivity() {
                         )
                     )
                 }.onFailure { err ->
-                    val durationUs = readMediaDurationUsOffMainThread(uri)
+                    val durationUs = mediaImportCoordinator.readMediaDurationUs(uri)
                     editorViewModel.onEvent(
                         EditorUiEvent.AnalyzeAudioPcmBytes(
                             audioUri = uri.toString(),
@@ -456,7 +449,7 @@ class MainActivity : ComponentActivity() {
         }
 
         fun handlePickedVideo(uri: Uri, explicitName: String?) {
-            if (!isAllowedMediaUri(uri)) {
+            if (!mediaImportCoordinator.isAllowedMediaUri(uri)) {
                 editorViewModel.onEvent(EditorUiEvent.ReportError("URI de vídeo inválida."))
                 return
             }
@@ -476,8 +469,8 @@ class MainActivity : ComponentActivity() {
                     routeKind = ROUTE_EDITOR
                     if (clipAUriStr != null) {
                         lifecycleScope.launch {
-                            val clipA = inspectContentUriClipOffMainThread(Uri.parse(clipAUriStr), clipAName)
-                            val clipB = inspectContentUriClipOffMainThread(uri, explicitName)
+                            val clipA = mediaImportCoordinator.inspectVideoClip(Uri.parse(clipAUriStr), clipAName)
+                            val clipB = mediaImportCoordinator.inspectVideoClip(uri, explicitName)
                             if (clipA != null && clipB != null) {
                                 editorViewModel.onEvent(
                                     EditorUiEvent.CreateBox(name = "", clipA = clipA, clipB = clipB)
@@ -497,7 +490,7 @@ class MainActivity : ComponentActivity() {
                     routeKind = ROUTE_EDITOR
                     if (boxId != null) {
                         lifecycleScope.launch {
-                            val clip = inspectContentUriClipOffMainThread(uri, explicitName)
+                            val clip = mediaImportCoordinator.inspectVideoClip(uri, explicitName)
                             if (clip != null) {
                                 editorViewModel.onEvent(EditorUiEvent.ReplaceBoxClip(boxId, side, clip))
                                 openBoxClipTrim(boxId, side)
@@ -515,7 +508,7 @@ class MainActivity : ComponentActivity() {
                     routeKind = ROUTE_EDITOR
                     if (slotId != null) {
                         lifecycleScope.launch {
-                            val clip = inspectContentUriClipOffMainThread(uri, explicitName)
+                            val clip = mediaImportCoordinator.inspectVideoClip(uri, explicitName)
                             if (clip != null) {
                                 editorViewModel.onEvent(EditorUiEvent.OverrideWinnerClip(slotId, clip))
                                 openSelectedSlotTrim()
@@ -531,7 +524,7 @@ class MainActivity : ComponentActivity() {
                 PICKER_ADD_FREE_CLIP -> {
                     routeKind = ROUTE_EDITOR
                     lifecycleScope.launch {
-                        val clip = inspectContentUriClipOffMainThread(uri, explicitName)
+                        val clip = mediaImportCoordinator.inspectVideoClip(uri, explicitName)
                         if (clip != null) {
                             editorViewModel.onEvent(EditorUiEvent.AddFreeClip(clip))
                         } else {
@@ -547,7 +540,7 @@ class MainActivity : ComponentActivity() {
                     routeKind = ROUTE_EDITOR
                     if (slotId != null) {
                         lifecycleScope.launch {
-                            val clip = inspectContentUriClipOffMainThread(uri, explicitName)
+                            val clip = mediaImportCoordinator.inspectVideoClip(uri, explicitName)
                             if (clip != null) {
                                 editorViewModel.onEvent(EditorUiEvent.ReplaceFreeClip(slotId, clip))
                             } else {
@@ -564,7 +557,7 @@ class MainActivity : ComponentActivity() {
                     routeKind = ROUTE_EDITOR
                     if (projectId == null) return
                     lifecycleScope.launch {
-                        val videoName = (explicitName ?: resolveDisplayNameOffMainThread(uri))
+                        val videoName = (explicitName ?: mediaImportCoordinator.resolveDisplayName(uri))
                             ?.substringBeforeLast('.')
                             ?.ifBlank { null }
                         val validationError = VideoAudioExtractor.prevalidateVideoAudio(applicationContext, uri)
@@ -628,9 +621,9 @@ class MainActivity : ComponentActivity() {
             if (uri != null) {
                 takeReadPermission(uri)
                 lifecycleScope.launch {
-                    val bytes = readBoundedBytesOffMainThread(uri, MAX_BEAT_IMPORT_BYTES + 1)
+                    val bytes = mediaImportCoordinator.readBoundedBytes(uri, MAX_BEAT_IMPORT_BYTES + 1)
                     if (bytes != null) {
-                        val fileName = resolveDisplayNameOffMainThread(uri) ?: "beats.xml"
+                        val fileName = mediaImportCoordinator.resolveDisplayName(uri) ?: "beats.xml"
                         editorViewModel.onEvent(EditorUiEvent.ImportBeatBytes(fileName, bytes))
                     } else {
                         editorViewModel.onEvent(
@@ -961,141 +954,11 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun isAllowedMediaUri(uri: Uri): Boolean =
-        MediaUriValidator.isAllowedUri(
-            uriString = uri.toString(),
-            allowedRootDirs = listOf(cacheDir, appContainer.projectsRootDir),
-        )
-
     private fun takeReadPermission(uri: Uri) {
         runCatching {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
-
-    private suspend fun resolveDisplayNameOffMainThread(uri: Uri): String? =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                contentResolver.query(
-                    uri,
-                    arrayOf(OpenableColumns.DISPLAY_NAME),
-                    null,
-                    null,
-                    null,
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) cursor.getString(idx) else null
-                    } else {
-                        null
-                    }
-                }
-            }.getOrNull() ?: uri.lastPathSegment
-        }
-
-    private suspend fun readBoundedBytesOffMainThread(uri: Uri, maxBytes: Int): ByteArray? =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                contentResolver.openInputStream(uri)?.use { input ->
-                    val out = ByteArrayOutputStream()
-                    val buf = ByteArray(16 * 1024)
-                    var total = 0
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        val allowed = (maxBytes - total).coerceAtLeast(0)
-                        if (allowed == 0) break
-                        val toWrite = minOf(read, allowed)
-                        out.write(buf, 0, toWrite)
-                        total += toWrite
-                    }
-                    out.toByteArray()
-                }
-            }.getOrNull()
-        }
-
-    private suspend fun inspectContentUriClipOffMainThread(
-        uri: Uri,
-        explicitName: String? = null,
-    ): ClipRef? = withContext(Dispatchers.IO) {
-        if (!isAllowedMediaUri(uri)) return@withContext null
-        val resolvedName = (explicitName ?: resolveDisplayNameOffMainThread(uri))
-            ?.substringBeforeLast('.')
-            ?.ifBlank { explicitName }
-            ?: "Clipe"
-
-        val rustMeta = runCatching {
-            contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                coreBridge.inspectMp4File("/proc/self/fd/${pfd.fd}")
-            }
-        }.getOrNull()
-
-        if (rustMeta != null && rustMeta.durationUs > 0L && rustMeta.width > 0u && rustMeta.height > 0u) {
-            return@withContext ClipRef(
-                id = UUID.randomUUID().toString().take(8),
-                uri = uri.toString(),
-                displayName = resolvedName,
-                durationUs = rustMeta.durationUs,
-                width = rustMeta.width,
-                height = rustMeta.height,
-                rotationDeg = rustMeta.rotationDeg,
-                keyframesUs = rustMeta.keyframesUs.ifEmpty { listOf(0L) },
-            )
-        }
-
-        runCatching {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(this@MainActivity, uri)
-                val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
-                if (!hasVideo.equals("yes", ignoreCase = true)) {
-                    return@runCatching null
-                }
-                val durationMs =
-                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-                        ?: return@runCatching null
-                val width =
-                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toUIntOrNull()
-                        ?: return@runCatching null
-                val height =
-                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toUIntOrNull()
-                        ?: return@runCatching null
-                if (durationMs <= 0L || width == 0u || height == 0u) {
-                    return@runCatching null
-                }
-                val rotation =
-                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toUShortOrNull()
-                        ?: 0u.toUShort()
-                ClipRef(
-                    id = UUID.randomUUID().toString().take(8),
-                    uri = uri.toString(),
-                    displayName = resolvedName,
-                    durationUs = durationMs * 1_000L,
-                    width = width,
-                    height = height,
-                    rotationDeg = rotation,
-                    keyframesUs = listOf(0L),
-                )
-            } finally {
-                retriever.release()
-            }
-        }.getOrNull()
-    }
-
-    private suspend fun readMediaDurationUsOffMainThread(uri: Uri): Long =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(this@MainActivity, uri)
-                    val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                        ?.toLongOrNull() ?: 10_000L
-                    ms * 1_000L
-                } finally {
-                    retriever.release()
-                }
-            }.getOrDefault(10_000_000L)
-        }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

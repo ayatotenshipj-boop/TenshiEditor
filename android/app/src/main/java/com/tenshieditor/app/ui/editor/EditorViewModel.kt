@@ -86,6 +86,7 @@ data class EditorUiState(
     val beatMarkerFrames: List<Long> = emptyList(),
     val tapSyncHistory: List<Long> = emptyList(),
     val waveformPeaks: List<Float> = emptyList(),
+    val importedClips: List<ClipRef> = emptyList(),
     val hapticsEnabled: Boolean = true,
     val errorMessage: String? = null,
 ) {
@@ -142,36 +143,35 @@ data class EditorUiState(
             return activeRepeatBox
         }
 
-    val importedClips: List<ClipRef>
-        get() {
-            val proj = project ?: return emptyList()
-            val byUri = LinkedHashMap<String, ClipRef>()
-            proj.importedClips.forEach { clip ->
-                if (clip.uri.isNotBlank()) byUri.putIfAbsent(clip.uri, clip)
-            }
-            proj.boxes.asReversed().forEach { box ->
-                if (box.clipA.uri.isNotBlank()) byUri.putIfAbsent(box.clipA.uri, box.clipA)
-                if (box.clipB.uri.isNotBlank()) byUri.putIfAbsent(box.clipB.uri, box.clipB)
-            }
-            proj.slots.asReversed().forEach { slot ->
-                when (val k = slot.kind) {
-                    is SlotKind.Winner -> {
-                        val override = k.overrideClip
-                        if (override != null && override.uri.isNotBlank()) {
-                            byUri.putIfAbsent(override.uri, override)
-                        }
-                    }
-                    is SlotKind.Clip -> {
-                        if (k.clip.uri.isNotBlank()) byUri.putIfAbsent(k.clip.uri, k.clip)
-                    }
-                    is SlotKind.BoxSplit -> Unit
-                }
-            }
-            return byUri.values.toList()
-        }
-
     val isPlayheadOnBeat: Boolean
         get() = hasAudio && beatMarkerFrames.any { abs(it - currentFrame) <= 3L }
+}
+
+private fun computeImportedClips(project: ProjectState?): List<ClipRef> {
+    val proj = project ?: return emptyList()
+    val byUri = LinkedHashMap<String, ClipRef>()
+    proj.importedClips.forEach { clip ->
+        if (clip.uri.isNotBlank()) byUri.putIfAbsent(clip.uri, clip)
+    }
+    proj.boxes.asReversed().forEach { box ->
+        if (box.clipA.uri.isNotBlank()) byUri.putIfAbsent(box.clipA.uri, box.clipA)
+        if (box.clipB.uri.isNotBlank()) byUri.putIfAbsent(box.clipB.uri, box.clipB)
+    }
+    proj.slots.asReversed().forEach { slot ->
+        when (val k = slot.kind) {
+            is SlotKind.Winner -> {
+                val override = k.overrideClip
+                if (override != null && override.uri.isNotBlank()) {
+                    byUri.putIfAbsent(override.uri, override)
+                }
+            }
+            is SlotKind.Clip -> {
+                if (k.clip.uri.isNotBlank()) byUri.putIfAbsent(k.clip.uri, k.clip)
+            }
+            is SlotKind.BoxSplit -> Unit
+        }
+    }
+    return byUri.values.toList()
 }
 
 sealed interface EditorUiEvent {
@@ -638,6 +638,7 @@ class EditorViewModel(
                     beatMarkerFrames = markers,
                     tapSyncHistory = emptyList(),
                     waveformPeaks = loaded.waveformPeaks,
+                    importedClips = computeImportedClips(loaded),
                     selectedSlotId = loaded.slots.firstOrNull()?.id,
                     lastActiveBoxId = loaded.boxes.lastOrNull()?.id,
                     audioDisplayName = loaded.audioUri?.substringAfterLast('/')?.takeIf { it.isNotBlank() },
@@ -2094,6 +2095,7 @@ class EditorViewModel(
             extraState(
                 current.copy(
                     project = updatedProject,
+                    importedClips = computeImportedClips(updatedProject),
                     canUndo = undoStack.isNotEmpty(),
                     canRedo = redoStack.isNotEmpty(),
                 )

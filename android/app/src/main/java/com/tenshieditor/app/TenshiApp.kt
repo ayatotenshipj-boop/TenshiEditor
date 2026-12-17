@@ -1,6 +1,7 @@
 package com.tenshieditor.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import com.tenshieditor.app.core.AndroidHardwareCodecDetector
 import com.tenshieditor.app.core.CacheManager
 import com.tenshieditor.app.core.CoreBridge
@@ -12,6 +13,8 @@ import com.tenshieditor.app.data.FileProjectRepository
 import com.tenshieditor.app.data.ProjectRepository
 import com.tenshieditor.app.data.SettingsRepository
 import com.tenshieditor.app.data.SharedPrefsSettingsRepository
+import com.tenshieditor.app.media.DeviceVideoRepository
+import com.tenshieditor.app.media.MediaImportCoordinator
 import com.tenshieditor.app.media.PreviewProxyManager
 import com.tenshieditor.app.media.VideoAudioExtractor
 import com.tenshieditor.app.update.GitHubUpdater
@@ -46,6 +49,13 @@ class AppContainer(application: Application) {
             projectsRootDir = projectsRootDir,
         )
     }
+    val mediaImportCoordinator: MediaImportCoordinator by lazy {
+        MediaImportCoordinator(
+            context = application.applicationContext,
+            coreBridge = coreBridge,
+            allowedRootDirs = listOf(application.cacheDir, projectsRootDir),
+        )
+    }
     val codecDetector: HardwareCodecDetector by lazy { AndroidHardwareCodecDetector() }
     val deviceTier: DeviceTier by lazy { detectDeviceTier(application.applicationContext) }
     val updater: GitHubUpdater by lazy {
@@ -71,5 +81,16 @@ class TenshiApp : Application() {
                 exec.shutdown()
             }
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        DeviceVideoRepository.evictMemoryCache(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        @Suppress("DEPRECATION")
+        DeviceVideoRepository.evictMemoryCache(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
     }
 }
