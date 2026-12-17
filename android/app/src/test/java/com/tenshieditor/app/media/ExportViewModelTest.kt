@@ -1,0 +1,88 @@
+package com.tenshieditor.app.media
+
+import com.tenshieditor.app.core.CacheManager
+import com.tenshieditor.app.core.HardwareCodecDetector
+import com.tenshieditor.app.data.AppSettings
+import com.tenshieditor.app.data.SettingsRepository
+import com.tenshieditor.app.testing.FakeCoreBridge
+import com.tenshieditor.core.AspectRatio
+import com.tenshieditor.core.ClipBox
+import com.tenshieditor.core.ClipRef
+import com.tenshieditor.core.DeviceCapabilities
+import com.tenshieditor.core.ExportPlan
+import com.tenshieditor.core.Fps
+import com.tenshieditor.core.ProjectState
+import com.tenshieditor.core.SlotKind
+import com.tenshieditor.core.SplitAxis
+import com.tenshieditor.core.TimelineSlot
+import com.tenshieditor.core.VideoCodec
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class ExportViewModelTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun export_cancel_or_error_deletes_partial_output_file_and_resets_state() {
+        val cacheManager = CacheManager(tempFolder.newFolder("export_cache"))
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val detector = object : HardwareCodecDetector {
+            override fun detectCapabilities() = DeviceCapabilities(true, true, false)
+            override fun diagnosticSummary() = "test"
+        }
+
+        var writtenTempFile: File? = null
+        val runner = object : VideoExportRunner {
+            override fun startExport(
+                plan: ExportPlan,
+                outputFile: File,
+                onProgress: (Float) -> Unit,
+                onCompleted: (File) -> Unit,
+                onFailed: (String) -> Unit,
+            ) {
+                outputFile.writeBytes(byteArrayOf(0, 1, 2, 3))
+                writtenTempFile = outputFile
+                onProgress(0.4f)
+                onFailed("encoder interrupted")
+            }
+
+            override fun cancel() {}
+        }
+
+        val vm = ExportViewModel(FakeCoreBridge(), detector, settingsRepo, cacheManager, runner)
+        val clip = ClipRef("c1", "content://video/1", 5_000_000L, 1920u, 1080u, 0u, listOf(0L))
+        val project = ProjectState(
+            id = "p1",
+            name = "Test",
+            aspectRatio = AspectRatio.RATIO3X4,
+            fps = Fps.FPS60,
+            codec = VideoCodec.H264,
+            audioUri = null,
+            audioIsAacCompatible = false,
+            updatedAtEpochMs = 0L,
+            boxes = listOf(ClipBox("b1", "Caixa 1", clip, clip, SplitAxis.TOP_BOTTOM)),
+            slots = listOf(TimelineSlot("s0", 0L, 60L, SlotKind.BoxSplit("b1"))),
+        )
+
+        vm.startExport(project, File(tempFolder.root, "final.mp4"))
+
+        val temp = requireNotNull(writtenTempFile)
+        assertFalse("partial output file must be deleted on error", temp.exists())
+        assertFalse(vm.state.value.isExporting)
+        assertNotNull(vm.state.value.errorMessage)
+    }
+}

@@ -1,0 +1,140 @@
+package com.tenshieditor.app.core
+
+import com.tenshieditor.core.BeatAnalysisResult
+import com.tenshieditor.core.BeatOnset
+import com.tenshieditor.core.BoxSplitGeometry
+import com.tenshieditor.core.DeviceCapabilities
+import com.tenshieditor.core.ExportPlan
+import com.tenshieditor.core.ExportProfile
+import com.tenshieditor.core.Mp4Metadata
+import com.tenshieditor.core.ParsedBeatSheet
+import com.tenshieditor.core.ProjectState
+import com.tenshieditor.core.SplitAxis
+import com.tenshieditor.core.TimelineSlot
+import com.tenshieditor.core.UpdateInfo
+import com.tenshieditor.core.coreVersion
+import com.tenshieditor.core.ffiBuildContiguousSlotsFromBeats
+import com.tenshieditor.core.ffiBuildExportPlan
+import com.tenshieditor.core.ffiClampSlipFrame
+import com.tenshieditor.core.ffiComputeBoxSplitRects
+import com.tenshieditor.core.ffiComputeWaveformPeaks
+import com.tenshieditor.core.ffiDeserializeProjectJson
+import com.tenshieditor.core.ffiDetectBeatsPcm
+import com.tenshieditor.core.ffiFilterOnsetsBySensitivity
+import com.tenshieditor.core.ffiInspectMp4File
+import com.tenshieditor.core.ffiParseAmprojBytes
+import com.tenshieditor.core.ffiParseBeatXml
+import com.tenshieditor.core.ffiParseGithubRelease
+import com.tenshieditor.core.ffiParseSha256ChecksumFile
+import com.tenshieditor.core.ffiSerializeProjectJson
+import com.tenshieditor.core.ffiSnapUsToFrame
+import com.tenshieditor.core.ffiValidateTimeline
+import com.tenshieditor.core.ffiVerifyFileSha256
+
+/**
+ * Abstraction over the Mozilla UniFFI Rust core (`com.tenshieditor.core`).
+ * Allows JVM unit tests to run deterministically without loading Android `.so` binaries.
+ */
+interface CoreBridge {
+    fun version(): String
+    fun snapUsToFrame(timestampUs: Long, fps: Int): Long
+    fun parseBeatXml(xmlBytes: ByteArray, fps: Int): ParsedBeatSheet
+    fun parseAmprojBytes(zipBytes: ByteArray, fps: Int): ParsedBeatSheet
+    fun detectBeatsPcm(monoSamples: List<Float>, sampleRate: Int): BeatAnalysisResult
+    fun filterOnsetsBySensitivity(onsets: List<BeatOnset>, sensitivity: Float, fps: Int): List<Long>
+    fun computeWaveformPeaks(monoSamples: List<Float>, bucketCount: Int): List<Float>
+    fun inspectMp4File(path: String): Mp4Metadata
+    fun computeBoxSplitRects(canvasW: Int, canvasH: Int, axis: SplitAxis): BoxSplitGeometry
+    fun clampSlipFrame(requestedSlip: Long, clipDurationUs: Long, slotFrames: Long, fps: Int): Long
+    fun buildContiguousSlotsFromBeats(
+        beatFrames: List<Long>,
+        totalFrames: Long,
+        defaultBoxId: String,
+    ): List<TimelineSlot>
+    fun validateTimeline(project: ProjectState)
+    fun buildExportPlan(
+        project: ProjectState,
+        caps: DeviceCapabilities,
+        profile: ExportProfile,
+    ): ExportPlan
+    fun serializeProjectJson(project: ProjectState): String
+    fun deserializeProjectJson(json: String): ProjectState
+    fun parseGitHubRelease(json: String, currentVersion: String, expectedRepo: String): UpdateInfo?
+    fun parseSha256ChecksumFile(text: String): String
+    fun verifyFileSha256(filePath: String, expectedHex: String): Boolean
+}
+
+class UniFfiCoreBridge : CoreBridge {
+    override fun version(): String = coreVersion()
+
+    override fun snapUsToFrame(timestampUs: Long, fps: Int): Long =
+        ffiSnapUsToFrame(timestampUs, fps.toUInt())
+
+    override fun parseBeatXml(xmlBytes: ByteArray, fps: Int): ParsedBeatSheet =
+        ffiParseBeatXml(xmlBytes, fps.toUInt())
+
+    override fun parseAmprojBytes(zipBytes: ByteArray, fps: Int): ParsedBeatSheet =
+        ffiParseAmprojBytes(zipBytes, fps.toUInt())
+
+    override fun detectBeatsPcm(monoSamples: List<Float>, sampleRate: Int): BeatAnalysisResult =
+        ffiDetectBeatsPcm(monoSamples, sampleRate.toUInt())
+
+    override fun filterOnsetsBySensitivity(
+        onsets: List<BeatOnset>,
+        sensitivity: Float,
+        fps: Int,
+    ): List<Long> = ffiFilterOnsetsBySensitivity(onsets, sensitivity, fps.toUInt())
+
+    override fun computeWaveformPeaks(monoSamples: List<Float>, bucketCount: Int): List<Float> =
+        ffiComputeWaveformPeaks(monoSamples, bucketCount.toUInt())
+
+    override fun inspectMp4File(path: String): Mp4Metadata =
+        ffiInspectMp4File(path)
+
+    override fun computeBoxSplitRects(
+        canvasW: Int,
+        canvasH: Int,
+        axis: SplitAxis,
+    ): BoxSplitGeometry = ffiComputeBoxSplitRects(canvasW.toUInt(), canvasH.toUInt(), axis)
+
+    override fun clampSlipFrame(
+        requestedSlip: Long,
+        clipDurationUs: Long,
+        slotFrames: Long,
+        fps: Int,
+    ): Long = ffiClampSlipFrame(requestedSlip, clipDurationUs, slotFrames, fps.toUInt())
+
+    override fun buildContiguousSlotsFromBeats(
+        beatFrames: List<Long>,
+        totalFrames: Long,
+        defaultBoxId: String,
+    ): List<TimelineSlot> =
+        ffiBuildContiguousSlotsFromBeats(beatFrames, totalFrames, defaultBoxId)
+
+    override fun validateTimeline(project: ProjectState) =
+        ffiValidateTimeline(project)
+
+    override fun buildExportPlan(
+        project: ProjectState,
+        caps: DeviceCapabilities,
+        profile: ExportProfile,
+    ): ExportPlan = ffiBuildExportPlan(project, caps, profile)
+
+    override fun serializeProjectJson(project: ProjectState): String =
+        ffiSerializeProjectJson(project)
+
+    override fun deserializeProjectJson(json: String): ProjectState =
+        ffiDeserializeProjectJson(json)
+
+    override fun parseGitHubRelease(
+        json: String,
+        currentVersion: String,
+        expectedRepo: String,
+    ): UpdateInfo? = ffiParseGithubRelease(json, currentVersion, expectedRepo)
+
+    override fun parseSha256ChecksumFile(text: String): String =
+        ffiParseSha256ChecksumFile(text)
+
+    override fun verifyFileSha256(filePath: String, expectedHex: String): Boolean =
+        ffiVerifyFileSha256(filePath, expectedHex)
+}

@@ -1,0 +1,127 @@
+package com.tenshieditor.app.data
+
+import com.tenshieditor.app.core.CoreBridge
+import com.tenshieditor.core.AspectRatio
+import com.tenshieditor.core.Fps
+import com.tenshieditor.core.ProjectState
+import com.tenshieditor.core.VideoCodec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+interface ProjectRepository {
+    suspend fun listProjects(): List<ProjectState>
+    suspend fun getProject(id: String): ProjectState?
+    suspend fun createProject(
+        name: String,
+        aspectRatio: AspectRatio,
+        fps: Fps,
+        codec: VideoCodec,
+    ): ProjectState
+    suspend fun saveProject(project: ProjectState): ProjectState
+    suspend fun renameProject(id: String, newName: String): ProjectState?
+    suspend fun duplicateProject(id: String): ProjectState?
+    suspend fun deleteProject(id: String)
+}
+
+class FileProjectRepository(
+    private val projectsDir: File,
+    private val coreBridge: CoreBridge,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+) : ProjectRepository {
+
+    init {
+        projectsDir.mkdirs()
+    }
+
+    override suspend fun listProjects(): List<ProjectState> = withContext(Dispatchers.IO) {
+        val files = projectsDir.listFiles { file ->
+            file.isFile && file.extension.equals("json", ignoreCase = true)
+        } ?: return@withContext emptyList()
+
+        files.mapNotNull { file ->
+            runCatching { coreBridge.deserializeProjectJson(file.readText()) }.getOrNull()
+        }.sortedByDescending { it.updatedAtEpochMs }
+    }
+
+    override suspend fun getProject(id: String): ProjectState? = withContext(Dispatchers.IO) {
+        val file = projectFile(id)
+        if (!file.exists()) return@withContext null
+        runCatching { coreBridge.deserializeProjectJson(file.readText()) }.getOrNull()
+    }
+
+    override suspend fun createProject(
+        name: String,
+        aspectRatio: AspectRatio,
+        fps: Fps,
+        codec: VideoCodec,
+    ): ProjectState = withContext(Dispatchers.IO) {
+        val existingCount = listProjects().size
+        val resolvedName = name.trim().ifEmpty { "Projeto ${existingCount + 1}" }
+        val project = ProjectState(
+            id = UUID.randomUUID().toString(),
+            name = resolvedName,
+            aspectRatio = aspectRatio,
+            fps = fps,
+            codec = codec,
+            audioUri = null,
+            audioIsAacCompatible = false,
+            updatedAtEpochMs = clockMs(),
+            boxes = emptyList(),
+            slots = emptyList(),
+        )
+        writeProjectAtomic(project)
+        project
+    }
+
+    override suspend fun saveProject(project: ProjectState): ProjectState = withContext(Dispatchers.IO) {
+        val updated = project.copy(updatedAtEpochMs = clockMs())
+        writeProjectAtomic(updated)
+        updated
+    }
+
+    override suspend fun renameProject(id: String, newName: String): ProjectState? = withContext(Dispatchers.IO) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return@withContext null
+        val current = getProject(id) ?: return@withContext null
+        val renamed = current.copy(name = trimmed, updatedAtEpochMs = clockMs())
+        writeProjectAtomic(renamed)
+        renamed
+    }
+
+    override suspend fun duplicateProject(id: String): ProjectState? = withContext(Dispatchers.IO) {
+        val current = getProject(id) ?: return@withContext null
+        val duplicated = current.copy(
+            id = UUID.randomUUID().toString(),
+            name = "${current.name} (cópia)",
+            updatedAtEpochMs = clockMs(),
+        )
+        writeProjectAtomic(duplicated)
+        duplicated
+    }
+
+    override suspend fun deleteProject(id: String) = withContext(Dispatchers.IO) {
+        val file = projectFile(id)
+        if (file.exists()) {
+            file.delete()
+        }
+        Unit
+    }
+
+    private fun projectFile(id: String): File {
+        val safeId = id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        return File(projectsDir, "$safeId.json")
+    }
+
+    private fun writeProjectAtomic(project: ProjectState) {
+        val json = coreBridge.serializeProjectJson(project)
+        val target = projectFile(project.id)
+        val temp = File(projectsDir, "${target.name}.tmp")
+        temp.writeText(json)
+        if (!temp.renameTo(target)) {
+            target.writeText(json)
+            temp.delete()
+        }
+    }
+}
