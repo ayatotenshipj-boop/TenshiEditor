@@ -274,4 +274,41 @@ object TenshiIcons {
             }
         }.build()
     }
+
+    val MusicNote: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "MusicNote",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(9f, 18f)
+                verticalLineTo(5f)
+                lineTo(20f, 3f)
+                verticalLineTo(16f)
+            }
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(6f, 21f)
+                arcTo(3f, 3f, 0f, true, true, 6f, 15f)
+                arcTo(3f, 3f, 0f, true, true, 6f, 21f)
+                close()
+                moveTo(17f, 19f)
+                arcTo(3f, 3f, 0f, true, true, 17f, 13f)
+                arcTo(3f, 3f, 0f, true, true, 17f, 19f)
+                close()
+            }
+        }.build()
+    }
 }

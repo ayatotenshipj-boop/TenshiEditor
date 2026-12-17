@@ -371,14 +371,14 @@ fun ClipTrimSpeedScreen(
                                         )
                                     }
                                     Text(
-                                        text = "CIMA 50%",
+                                        text = "CIMA",
                                         style = TenshiMonoStyle.copy(fontSize = 9.sp),
                                         color = TenshiClipA,
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
                                             .padding(6.dp)
                                             .clip(RoundedCornerShape(4.dp))
-                                            .background(Color.Black.copy(alpha = 0.75f))
+                                            .background(Color.Black.copy(alpha = 0.72f))
                                             .padding(horizontal = 5.dp, vertical = 2.dp),
                                     )
                                 }
@@ -408,14 +408,14 @@ fun ClipTrimSpeedScreen(
                                         )
                                     }
                                     Text(
-                                        text = "BAIXO 50%",
+                                        text = "BAIXO",
                                         style = TenshiMonoStyle.copy(fontSize = 9.sp),
                                         color = TenshiClipB,
                                         modifier = Modifier
                                             .align(Alignment.BottomStart)
                                             .padding(6.dp)
                                             .clip(RoundedCornerShape(4.dp))
-                                            .background(Color.Black.copy(alpha = 0.75f))
+                                            .background(Color.Black.copy(alpha = 0.72f))
                                             .padding(horizontal = 5.dp, vertical = 2.dp),
                                     )
                                 }
@@ -528,8 +528,8 @@ fun ClipTrimSpeedScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = "INÍCIO (SLIP)",
-                                style = TenshiMonoStyle.copy(fontSize = 10.5.sp),
+                                text = "Início do clipe",
+                                style = MaterialTheme.typography.labelMedium,
                                 color = TenshiTextSecondary,
                                 modifier = Modifier.padding(top = 8.dp),
                             )
@@ -701,23 +701,6 @@ fun ClipTrimSpeedScreen(
                             }
                         }
 
-                        HorizontalDivider(color = TenshiBorder)
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "Áudio do clipe: Mudo (base limpa)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TenshiTextSecondary,
-                            )
-                            Text(
-                                text = if (isBoxMode) "Arraste o preview ↑↓" else "Sem distorção",
-                                style = TenshiMonoStyle.copy(fontSize = 10.sp),
-                                color = TenshiTextTertiary,
-                            )
-                        }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))

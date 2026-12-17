@@ -72,9 +72,9 @@ import com.tenshieditor.app.ui.theme.TenshiTextTertiary
 import kotlinx.coroutines.launch
 
 private enum class SyncTab(val label: String) {
-    AUTO("Auto (Kicks)"),
-    XML("XML / .amproj"),
-    MANUAL("Manual (Tap)"),
+    AUTO("Auto"),
+    XML("XML"),
+    MANUAL("Manual"),
 }
 
 /**
@@ -87,6 +87,8 @@ private enum class SyncTab(val label: String) {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SyncSheet(
+    hasAudio: Boolean,
+    audioDisplayName: String?,
     detectedBpm: Float,
     sensitivity: Float,
     beatMarkerFrames: List<Long>,
@@ -140,6 +142,68 @@ fun SyncSheet(
                 Text("Sincronia de Batidas", style = MaterialTheme.typography.titleMedium)
                 TextButton(onClick = onDismiss) {
                     Text("Fechar", color = TenshiTextSecondary)
+                }
+            }
+
+            // Audio status bar / Audio-first gate
+            if (!hasAudio) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(TenshiSurfaceElevated)
+                        .border(1.dp, TenshiAccent.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "Adicione um áudio primeiro",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TenshiTextPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = "As batidas só podem ser contabilizadas depois que uma música ou áudio for adicionado ao projeto.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TenshiTextSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(
+                        onClick = onPickAudioForAutoSync,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TenshiAccent,
+                            contentColor = TenshiOnAccent,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text("Adicionar Áudio", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(TenshiSurfaceElevated)
+                        .border(1.dp, TenshiBorder, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "♪ ${audioDisplayName?.ifBlank { "Áudio do projeto" } ?: "Áudio do projeto"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TenshiTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onPickAudioForAutoSync) {
+                        Text("Trocar áudio", color = TenshiAccent)
+                    }
                 }
             }
 
@@ -222,6 +286,7 @@ fun SyncSheet(
                         Slider(
                             value = sensitivity,
                             onValueChange = onSensitivityChange,
+                            enabled = hasAudio,
                             valueRange = 0f..1f,
                             colors = SliderDefaults.colors(
                                 thumbColor = TenshiAccent,
@@ -245,7 +310,10 @@ fun SyncSheet(
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
                     ) {
-                        Text("Escolher áudio (Auto Kicks)", color = TenshiAccent)
+                        Text(
+                            if (hasAudio) "Trocar áudio" else "Escolher áudio",
+                            color = TenshiAccent,
+                        )
                     }
                 }
 
@@ -259,17 +327,21 @@ fun SyncSheet(
                             .height(74.dp),
                     )
                     Text(
-                        text = "Importa marcadores de batida do Alight Motion (.xml ou .amproj) com validação segura em Rust.",
+                        text = "Importa marcadores de batida (.xml ou .amproj).",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TenshiTextSecondary,
                     )
                     OutlinedButton(
                         onClick = onImportXmlOrAmproj,
+                        enabled = hasAudio,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
                     ) {
-                        Text("Importar arquivo XML / .amproj", color = TenshiAccent)
+                        Text(
+                            "Importar XML / .amproj",
+                            color = if (hasAudio) TenshiAccent else TenshiTextTertiary,
+                        )
                     }
                 }
 
@@ -296,24 +368,25 @@ fun SyncSheet(
                             MiniActionChip(
                                 label = if (isPlaying) "Pause" else "Play",
                                 highlighted = isPlaying,
+                                enabled = hasAudio,
                                 onClick = onTogglePlayback,
                             )
                             MiniActionChip(
                                 label = "Zerar",
                                 highlighted = false,
-                                enabled = beatMarkerFrames.isNotEmpty(),
+                                enabled = hasAudio && beatMarkerFrames.isNotEmpty(),
                                 onClick = { confirmClearBeats = true },
                             )
                             MiniActionChip(
                                 label = "Desfazer",
                                 highlighted = false,
-                                enabled = canUndoTap,
+                                enabled = hasAudio && canUndoTap,
                                 onClick = onUndoTapSync,
                             )
                         }
                         val sec = currentFrame.toDouble() / safeFps.toDouble()
                         Text(
-                            text = "%02d:%05.2f".format((sec / 60).toInt(), sec % 60.0),
+                            text = "%02d:%04.1f".format((sec / 60).toInt(), sec % 60.0),
                             style = TenshiMonoStyle,
                             color = TenshiAccent,
                             modifier = Modifier.padding(top = 10.dp),
@@ -322,14 +395,18 @@ fun SyncSheet(
 
                     // Large MARCAR BATIDA ◆ button
                     Surface(
-                        color = TenshiAccent.copy(alpha = 0.14f),
+                        color = if (hasAudio) TenshiAccent.copy(alpha = 0.14f) else TenshiSurfaceElevated,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp)
-                            .border(2.dp, TenshiAccent, RoundedCornerShape(14.dp))
+                            .border(
+                                2.dp,
+                                if (hasAudio) TenshiAccent else TenshiBorder,
+                                RoundedCornerShape(14.dp),
+                            )
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable {
+                            .clickable(enabled = hasAudio) {
                                 onTapSync()
                                 if (motion.animationsEnabled && motion.durationMs > 0) {
                                     scope.launch {
@@ -344,7 +421,7 @@ fun SyncSheet(
                             Text(
                                 text = "MARCAR BATIDA ◆",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = TenshiAccent,
+                                color = if (hasAudio) TenshiAccent else TenshiTextTertiary,
                             )
                         }
                     }
@@ -352,7 +429,11 @@ fun SyncSheet(
                     // Pins list with -1f / +1f / ×
                     if (beatMarkerFrames.isEmpty()) {
                         Text(
-                            text = "Dê Play e toque em MARCAR BATIDA ◆ no ritmo do som.",
+                            text = if (hasAudio) {
+                                "Dê Play e toque em MARCAR BATIDA ◆ no ritmo."
+                            } else {
+                                "Adicione um áudio acima para liberar a marcação."
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = TenshiTextSecondary,
                             textAlign = TextAlign.Center,
@@ -385,8 +466,8 @@ fun SyncSheet(
                                             .clickable { onJumpToFrame(frame) },
                                     ) {
                                         Text(
-                                            text = "◆${idx + 1} · %.2fs (F$frame)".format(sec),
-                                            style = TenshiMonoStyle.copy(fontSize = 10.5.sp),
+                                            text = "◆${idx + 1} · %.2fs".format(sec),
+                                            style = TenshiMonoStyle.copy(fontSize = 11.sp),
                                             color = TenshiAccent,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -406,9 +487,13 @@ fun SyncSheet(
 
                     TextButton(
                         onClick = onOpenLiveTapSync,
+                        enabled = hasAudio,
                         modifier = Modifier.align(Alignment.CenterHorizontally),
                     ) {
-                        Text("Usar barra flutuante sobre o vídeo", color = TenshiTextSecondary)
+                        Text(
+                            "Marcar sobre o vídeo",
+                            color = if (hasAudio) TenshiTextSecondary else TenshiTextTertiary,
+                        )
                     }
                 }
             }

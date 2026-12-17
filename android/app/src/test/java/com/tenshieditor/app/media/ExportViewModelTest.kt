@@ -69,6 +69,7 @@ class ExportViewModelTest {
             updatedAtEpochMs = 0L,
             boxes = listOf(ClipBox("b1", "Caixa 1", clip, clip, 0L, 1.0f, 0.0f, 0L, 1.0f, 0.0f)),
             slots = listOf(TimelineSlot("s0", 0L, 60L, SlotKind.BoxSplit("b1"))),
+            importedClips = listOf(clip),
             beatMarkerFrames = emptyList(),
             waveformPeaks = emptyList(),
             detectedBpm = 0f,

@@ -83,16 +83,20 @@ data class TenshiMotionSpec(
 val LocalTenshiMotion = staticCompositionLocalOf { TenshiMotionSpec() }
 
 /**
- * Tabular monospace text style (`tnum`) for zero-jitter numeric readouts:
- * timecodes, frame indices (`F0`), BPM, clip speeds (`1.25x`), zoom (`1.0x`), durations.
+ * Clean modern tabular sans-serif (`tnum`) for zero-jitter numeric readouts:
+ * timecodes, BPM, clip speeds (`1.25x`), zoom (`1.0x`), durations.
+ * Replaces generic terminal monospace with sleek native editor typography.
  */
-val TenshiMonoStyle = TextStyle(
-    fontFamily = FontFamily.Monospace,
-    fontWeight = FontWeight.Medium,
+val TenshiNumericStyle = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = FontWeight.SemiBold,
     fontSize = 11.5.sp,
     lineHeight = 15.sp,
+    letterSpacing = 0.1.sp,
     fontFeatureSettings = "tnum",
 )
+
+val TenshiMonoStyle = TenshiNumericStyle
 
 private val TenshiDarkColors = darkColorScheme(
     primary = TenshiAccent,

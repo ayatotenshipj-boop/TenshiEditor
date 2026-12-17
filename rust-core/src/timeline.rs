@@ -194,6 +194,8 @@ pub struct ProjectState {
     pub updated_at_epoch_ms: i64,
     pub boxes: Vec<ClipBox>,
     pub slots: Vec<TimelineSlot>,
+    #[serde(default)]
+    pub imported_clips: Vec<ClipRef>,
     pub beat_marker_frames: Vec<i64>,
     pub waveform_peaks: Vec<f32>,
     pub detected_bpm: f32,
@@ -215,6 +217,7 @@ impl Default for ProjectState {
             updated_at_epoch_ms: 0,
             boxes: Vec::new(),
             slots: Vec::new(),
+            imported_clips: Vec::new(),
             beat_marker_frames: Vec::new(),
             waveform_peaks: Vec::new(),
             detected_bpm: 0.0,
@@ -376,18 +379,20 @@ pub fn clamp_slip_frame_with_speed(
     requested_slip.clamp(0, max_slip)
 }
 
-/// Clamps a `CropTransform` to mathematically valid bounds:
+/// Clamps a `CropTransform` to finite, safe bounds:
 /// - `scale` in `[1.0, 4.0]`
-/// - `tx`, `ty` in `[-(scale - 1.0) / 2.0, +(scale - 1.0) / 2.0]`
+/// - `tx`, `ty` in `[-(scale * 1.5), +(scale * 1.5)]`
 ///
-/// Guarantees zero black-void borders while allowing full pan to all zoomed corners.
+/// Exact per-axis zero-black-void clamping against source/canvas aspect ratio is enforced
+/// identically in both Preview (`PreviewPlayer`) and Export (`WinnerCropToCanvasEffect`)
+/// so 1-finger panning works even at `scale == 1.0` on cropped 16:9 / 9:16 clips.
 pub fn clamp_crop_transform(crop: CropTransform) -> CropTransform {
     let scale = if crop.scale.is_finite() {
         crop.scale.clamp(1.0, 4.0)
     } else {
         1.0
     };
-    let max_pan = (scale - 1.0) * 0.5;
+    let max_pan = scale * 1.5;
     let tx = if crop.tx.is_finite() {
         crop.tx.clamp(-max_pan, max_pan)
     } else {
@@ -791,6 +796,7 @@ mod tests {
                     },
                 },
             ],
+            imported_clips: vec![sample_clip("a1", 5_000_000), sample_clip("b1", 5_000_000)],
             beat_marker_frames: vec![60],
             waveform_peaks: vec![0.2, 0.8, 0.4],
             detected_bpm: 120.0,
@@ -969,32 +975,33 @@ mod tests {
     }
 
     #[test]
-    fn clamp_crop_transform_prevents_black_void_and_allows_full_zoom_corners() {
+    fn clamp_crop_transform_allows_1x_aspect_pan_and_clamps_extreme_or_nan_values() {
+        // At 1.0x scale, 1-finger pan on 16:9 / 9:16 cropped sources is permitted up to +/- 1.5
         let at_1x = clamp_crop_transform(CropTransform {
             scale: 1.0,
             tx: 0.5,
             ty: -0.5,
         });
         assert_eq!(at_1x.scale, 1.0);
-        assert_eq!(at_1x.tx, 0.0);
-        assert_eq!(at_1x.ty, 0.0);
+        assert!((at_1x.tx - 0.5).abs() < 1e-6);
+        assert!((at_1x.ty + 0.5).abs() < 1e-6);
 
-        let at_2x = clamp_crop_transform(CropTransform {
-            scale: 2.0,
-            tx: 0.9,
-            ty: -0.9,
+        let extreme_1x = clamp_crop_transform(CropTransform {
+            scale: 1.0,
+            tx: 9.0,
+            ty: -9.0,
         });
-        assert!((at_2x.tx - 0.5).abs() < 1e-6);
-        assert!((at_2x.ty + 0.5).abs() < 1e-6);
+        assert!((extreme_1x.tx - 1.5).abs() < 1e-6);
+        assert!((extreme_1x.ty + 1.5).abs() < 1e-6);
 
         let at_4x = clamp_crop_transform(CropTransform {
             scale: 5.0,
-            tx: 2.0,
-            ty: -2.0,
+            tx: 9.0,
+            ty: -9.0,
         });
         assert_eq!(at_4x.scale, 4.0);
-        assert!((at_4x.tx - 1.5).abs() < 1e-6);
-        assert!((at_4x.ty + 1.5).abs() < 1e-6);
+        assert!((at_4x.tx - 6.0).abs() < 1e-6);
+        assert!((at_4x.ty + 6.0).abs() < 1e-6);
 
         let nan_crop = clamp_crop_transform(CropTransform {
             scale: f32::NAN,

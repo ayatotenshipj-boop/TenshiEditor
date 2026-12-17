@@ -98,7 +98,7 @@ fun BoxSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Caixas (Cima / Baixo)", style = MaterialTheme.typography.titleMedium)
+                Text("Caixas", style = MaterialTheme.typography.titleMedium)
                 TextButton(onClick = onCreateNewBox) {
                     Text("+ Nova Caixa", color = TenshiAccent, fontWeight = FontWeight.SemiBold)
                 }
@@ -107,11 +107,6 @@ fun BoxSheet(
             HorizontalDivider(color = TenshiBorder)
 
             if (selectedSlot != null && boxes.isNotEmpty()) {
-                Text(
-                    text = "Bloco selecionado (F${selectedSlot.startFrame}..F${selectedSlot.endFrame})",
-                    style = TenshiMonoStyle,
-                    color = TenshiTextSecondary,
-                )
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -121,12 +116,12 @@ fun BoxSheet(
                     FilterChip(
                         selected = currentKind is SlotKind.Winner && currentKind.side == BoxSide.A,
                         onClick = { onAssignWinner(selectedSlot.id, BoxSide.A) },
-                        label = { Text("Vencedor A (Cima)") },
+                        label = { Text("Vencedor A") },
                     )
                     FilterChip(
                         selected = currentKind is SlotKind.Winner && currentKind.side == BoxSide.B,
                         onClick = { onAssignWinner(selectedSlot.id, BoxSide.B) },
-                        label = { Text("Vencedor B (Baixo)") },
+                        label = { Text("Vencedor B") },
                     )
                 }
             }
@@ -139,7 +134,7 @@ fun BoxSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Crie sua Caixa 1 escolhendo Clip A (Cima 50%) e Clip B (Baixo 50%).",
+                        text = "Escolha os clipes de cima (A) e de baixo (B) para montar sua primeira Caixa.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TenshiTextSecondary,
                     )
@@ -153,7 +148,7 @@ fun BoxSheet(
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
                     ) {
-                        Text("+ Criar Caixa 1 (Cima / Baixo)")
+                        Text("+ Criar Caixa 1")
                     }
                 }
             } else {
@@ -202,25 +197,13 @@ private fun BoxCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Text(
+                text = box.name,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    text = box.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Text(
-                    text = "· Cima / Baixo",
-                    style = TenshiMonoStyle.copy(fontSize = 10.sp),
-                    color = TenshiAccent,
-                    maxLines = 1,
-                )
-            }
+            )
             if (canAssignToSlot) {
                 Surface(
                     color = TenshiAccent,

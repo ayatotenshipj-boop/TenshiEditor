@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -42,6 +44,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,7 +61,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,10 +69,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -81,8 +85,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tenshieditor.app.media.ActivePreviewPaneMode
+import com.tenshieditor.app.media.DeviceVideoRepository
 import com.tenshieditor.app.media.PreviewPlayer
 import com.tenshieditor.app.media.PreviewRenderState
 import com.tenshieditor.app.ui.theme.LocalTenshiMotion
@@ -92,7 +99,7 @@ import com.tenshieditor.app.ui.theme.TenshiBorder
 import com.tenshieditor.app.ui.theme.TenshiClipA
 import com.tenshieditor.app.ui.theme.TenshiClipB
 import com.tenshieditor.app.ui.theme.TenshiIcons
-import com.tenshieditor.app.ui.theme.TenshiMonoStyle
+import com.tenshieditor.app.ui.theme.TenshiNumericStyle
 import com.tenshieditor.app.ui.theme.TenshiOnAccent
 import com.tenshieditor.app.ui.theme.TenshiSurface
 import com.tenshieditor.app.ui.theme.TenshiSurfaceElevated
@@ -105,7 +112,6 @@ import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.SlotKind
 import com.tenshieditor.core.TimelineSlot
-import com.tenshieditor.core.VideoCodec
 import kotlin.math.abs
 
 @Composable
@@ -136,6 +142,41 @@ fun EditorRoute(
         )
     }
     val renderState by previewPlayer.renderState.collectAsStateWithLifecycle()
+
+    // Extract & cache lightweight video filmstrip frames for all clips referenced in the project.
+    val referencedClips = remember(state.project?.boxes, state.project?.slots) {
+        val proj = state.project ?: return@remember emptyList<Pair<String, Long>>()
+        val map = LinkedHashMap<String, Long>()
+        proj.boxes.forEach { box ->
+            if (box.clipA.uri.isNotBlank()) map.putIfAbsent(box.clipA.uri, box.clipA.durationUs)
+            if (box.clipB.uri.isNotBlank()) map.putIfAbsent(box.clipB.uri, box.clipB.durationUs)
+        }
+        proj.slots.forEach { slot ->
+            val override = (slot.kind as? SlotKind.Winner)?.overrideClip
+            if (override != null && override.uri.isNotBlank()) {
+                map.putIfAbsent(override.uri, override.durationUs)
+            }
+        }
+        map.entries.map { it.key to it.value }
+    }
+    var clipThumbnails by remember { mutableStateOf<Map<String, List<ImageBitmap>>>(emptyMap()) }
+
+    LaunchedEffect(referencedClips) {
+        if (referencedClips.isEmpty()) {
+            clipThumbnails = emptyMap()
+            return@LaunchedEffect
+        }
+        val updated = LinkedHashMap(clipThumbnails)
+        for ((uri, durUs) in referencedClips) {
+            if (!updated.containsKey(uri)) {
+                val strip = DeviceVideoRepository.loadTimelineFilmstrip(context, uri, durUs, count = 8)
+                if (strip.isNotEmpty()) {
+                    updated[uri] = strip
+                    clipThumbnails = LinkedHashMap(updated)
+                }
+            }
+        }
+    }
 
     DisposableEffect(lifecycleOwner, previewPlayer) {
         lifecycleOwner.lifecycle.addObserver(previewPlayer)
@@ -183,7 +224,7 @@ fun EditorRoute(
                 withFrameNanos { }
                 if (!latestState.isPlaying) break
                 if (!audioUri.isNullOrBlank() && previewPlayer.isAudioEnded()) {
-                    viewModel.onEvent(EditorUiEvent.ScrubToFrame(0L))
+                    viewModel.onEvent(EditorUiEvent.AdvancePlaybackFrame(0L))
                     viewModel.onEvent(EditorUiEvent.PausePlayback)
                     break
                 }
@@ -194,11 +235,11 @@ fun EditorRoute(
                     startFrame + (elapsedNs * fps) / 1_000_000_000L
                 }
                 if (nextFrame >= latestState.totalFrames - 1L) {
-                    viewModel.onEvent(EditorUiEvent.ScrubToFrame(0L))
+                    viewModel.onEvent(EditorUiEvent.AdvancePlaybackFrame(0L))
                     viewModel.onEvent(EditorUiEvent.PausePlayback)
                     break
                 } else if (nextFrame != latestState.currentFrame) {
-                    viewModel.onEvent(EditorUiEvent.ScrubToFrame(nextFrame))
+                    viewModel.onEvent(EditorUiEvent.AdvancePlaybackFrame(nextFrame))
                 }
             }
         } else {
@@ -221,6 +262,7 @@ fun EditorRoute(
     EditorScreenContent(
         state = state,
         renderState = renderState,
+        clipThumbnails = clipThumbnails,
         previewPlayer = previewPlayer,
         snackbarHostState = snackbarHostState,
         onBack = onBack,
@@ -241,6 +283,7 @@ fun EditorRoute(
 fun EditorScreenContent(
     state: EditorUiState,
     renderState: PreviewRenderState,
+    clipThumbnails: Map<String, List<ImageBitmap>>,
     previewPlayer: PreviewPlayer?,
     snackbarHostState: SnackbarHostState,
     onBack: () -> Unit,
@@ -259,16 +302,22 @@ fun EditorScreenContent(
     val latestCurrentFrame by rememberUpdatedState(state.currentFrame)
     var quickAddMenuOpen by remember { mutableStateOf(false) }
 
-    val handleCropChanged = remember(previewPlayer, onEvent) {
+    val handleWinnerCropChanged = remember(previewPlayer, onEvent) {
         { slotId: String, crop: CropTransform ->
             previewPlayer?.updateWinnerCropLive(crop)
             onEvent(EditorUiEvent.UpdateWinnerCrop(slotId, crop))
         }
     }
-    val handleResetCrop = remember(previewPlayer, onEvent) {
+    val handleResetWinnerCrop = remember(previewPlayer, onEvent) {
         { slotId: String ->
             previewPlayer?.updateWinnerCropLive(CropTransform(1f, 0f, 0f))
             onEvent(EditorUiEvent.ResetWinnerCrop(slotId))
+        }
+    }
+    val handleBoxCropYChanged = remember(previewPlayer, onEvent) {
+        { boxId: String, side: BoxSide, cropY: Float ->
+            previewPlayer?.updateBoxCropYLive(side, cropY)
+            onEvent(EditorUiEvent.UpdateBoxCropY(boxId, side, cropY))
         }
     }
 
@@ -283,29 +332,12 @@ fun EditorScreenContent(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            text = project?.name ?: "Editor",
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (project != null) {
-                            val ratioText = if (project.aspectRatio == AspectRatio.RATIO4X5) "4:5" else "3:4"
-                            val codecText = when (project.codec) {
-                                VideoCodec.H264 -> "H.264"
-                                VideoCodec.HEVC -> "HEVC"
-                                VideoCodec.AV1 -> "AV1"
-                            }
-                            Text(
-                                text = "$ratioText · ${state.fpsInt}fps · $codecText",
-                                style = TenshiMonoStyle.copy(fontSize = 10.sp),
-                                color = TenshiTextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                    Text(
+                        text = project?.name ?: "Editor",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = TenshiBackground),
                 navigationIcon = {
@@ -365,20 +397,28 @@ fun EditorScreenContent(
             )
         },
         bottomBar = {
-            // Minimal Bottom Toolbar: Sincronia, Caixas, Ajustar, + Quick Add Menu
+            // Clean Bottom Toolbar: Áudio, Sincronia, Caixas, Ajustar, + Quick Add
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(TenshiSurface)
                     .border(0.5.dp, TenshiBorder)
                     .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 BottomToolAction(
+                    icon = TenshiIcons.MusicNote,
+                    label = "Áudio",
+                    accent = !state.hasAudio,
+                    enabled = project != null,
+                    onClick = onPickAudioForSync,
+                    modifier = Modifier.weight(1f),
+                )
+                BottomToolAction(
                     icon = TenshiIcons.SyncWaveform,
-                    label = "Sincronia",
+                    label = "Batidas",
                     accent = false,
                     enabled = project != null,
                     onClick = { onEvent(EditorUiEvent.OpenSheet(EditorActiveSheet.SYNC)) },
@@ -395,18 +435,18 @@ fun EditorScreenContent(
                 BottomToolAction(
                     icon = TenshiIcons.AdjustClock,
                     label = "Ajustar",
-                    accent = true,
+                    accent = state.hasAudio && project?.boxes?.isNotEmpty() == true,
                     enabled = project != null && project.boxes.isNotEmpty(),
                     onClick = onAdjustSelectedSlot,
                     modifier = Modifier.weight(1f),
                 )
 
-                Box(modifier = Modifier.padding(start = 6.dp)) {
+                Box(modifier = Modifier.padding(start = 4.dp)) {
                     Surface(
                         color = TenshiAccent,
                         shape = CircleShape,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(46.dp)
                             .clip(CircleShape)
                             .clickable(enabled = project != null) { quickAddMenuOpen = true },
                     ) {
@@ -422,37 +462,62 @@ fun EditorScreenContent(
                         expanded = quickAddMenuOpen,
                         onDismissRequest = { quickAddMenuOpen = false },
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Caixa (Cima / Baixo)") },
-                            onClick = {
-                                quickAddMenuOpen = false
-                                val slot = state.selectedSlot
-                                val firstBox = project?.boxes?.firstOrNull()
-                                if (slot != null && firstBox != null) {
-                                    onEvent(EditorUiEvent.AssignBoxToSlot(slot.id, firstBox.id))
-                                } else {
+                        val repeatBox = state.activeRepeatBox
+                        val winnerBox = state.activeWinnerSourceBox
+                        if (repeatBox != null) {
+                            DropdownMenuItem(
+                                text = { Text("Repetir ${repeatBox.name}") },
+                                onClick = {
+                                    quickAddMenuOpen = false
+                                    val slot = state.selectedSlot
+                                    if (slot != null) {
+                                        onEvent(EditorUiEvent.AssignBoxToSlot(slot.id, repeatBox.id))
+                                    } else {
+                                        onCreateNewBox()
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    val label = winnerBox?.let { "Vencedor A (${it.name})" } ?: "Vencedor A"
+                                    Text(label, color = TenshiClipA)
+                                },
+                                onClick = {
+                                    quickAddMenuOpen = false
+                                    state.selectedSlot?.let {
+                                        onEvent(EditorUiEvent.AssignWinnerToSlot(it.id, BoxSide.A))
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    val label = winnerBox?.let { "Vencedor B (${it.name})" } ?: "Vencedor B"
+                                    Text(label, color = TenshiClipB)
+                                },
+                                onClick = {
+                                    quickAddMenuOpen = false
+                                    state.selectedSlot?.let {
+                                        onEvent(EditorUiEvent.AssignWinnerToSlot(it.id, BoxSide.B))
+                                    }
+                                },
+                            )
+                            HorizontalDivider(color = TenshiBorder)
+                            DropdownMenuItem(
+                                text = { Text("+ Nova Caixa", color = TenshiAccent) },
+                                onClick = {
+                                    quickAddMenuOpen = false
                                     onCreateNewBox()
-                                }
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Vencedor A (Cima)", color = TenshiClipA) },
-                            onClick = {
-                                quickAddMenuOpen = false
-                                state.selectedSlot?.let {
-                                    onEvent(EditorUiEvent.AssignWinnerToSlot(it.id, BoxSide.A))
-                                }
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Vencedor B (Baixo)", color = TenshiClipB) },
-                            onClick = {
-                                quickAddMenuOpen = false
-                                state.selectedSlot?.let {
-                                    onEvent(EditorUiEvent.AssignWinnerToSlot(it.id, BoxSide.B))
-                                }
-                            },
-                        )
+                                },
+                            )
+                        } else {
+                            DropdownMenuItem(
+                                text = { Text("+ Criar Caixa 1", color = TenshiAccent) },
+                                onClick = {
+                                    quickAddMenuOpen = false
+                                    onCreateNewBox()
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -511,11 +576,10 @@ fun EditorScreenContent(
                         isLandscapeCompact -> (maxHeight * 0.56f).coerceIn(124.dp, 168.dp)
                         maxHeight < 480.dp -> if (state.isTapSyncBarOpen) 124.dp else 142.dp
                         maxHeight < 560.dp -> if (state.isTapSyncBarOpen) 144.dp else 166.dp
-                        else -> 198.dp
+                        else -> 190.dp
                     }
 
                     if (isLandscapeCompact) {
-                        // Landscape / split-screen 2-pane layout so Preview & Timeline never crush to 0dp
                         Row(
                             modifier = Modifier.fillMaxSize(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -526,8 +590,9 @@ fun EditorScreenContent(
                                 renderState = renderState,
                                 previewPlayer = previewPlayer,
                                 showGrid = state.showGrid,
-                                onCropChanged = handleCropChanged,
-                                onResetCrop = handleResetCrop,
+                                onWinnerCropChanged = handleWinnerCropChanged,
+                                onResetWinnerCrop = handleResetWinnerCrop,
+                                onBoxCropYChanged = handleBoxCropYChanged,
                                 modifier = Modifier
                                     .weight(0.38f)
                                     .fillMaxHeight()
@@ -556,9 +621,10 @@ fun EditorScreenContent(
                                 }
                                 EditorTransportBar(
                                     currentFrame = state.currentFrame,
-                                    totalFrames = state.totalFrames,
                                     fps = state.fpsInt,
                                     isPlaying = state.isPlaying,
+                                    hasAudio = state.hasAudio,
+                                    hasBeats = state.beatMarkerFrames.isNotEmpty(),
                                     isOnBeat = state.isPlayheadOnBeat,
                                     showGrid = state.showGrid,
                                     onJumpPrevKick = { onEvent(EditorUiEvent.JumpKick(-1)) },
@@ -584,8 +650,10 @@ fun EditorScreenContent(
                                 TimelineCanvas(
                                     slots = project?.slots.orEmpty(),
                                     boxes = project?.boxes.orEmpty(),
-                                    beatMarkerFrames = state.beatMarkerFrames,
-                                    waveformPeaks = state.waveformPeaks,
+                                    clipThumbnails = clipThumbnails,
+                                    hasAudio = state.hasAudio,
+                                    beatMarkerFrames = if (state.hasAudio) state.beatMarkerFrames else emptyList(),
+                                    waveformPeaks = if (state.hasAudio) state.waveformPeaks else emptyList(),
                                     currentFrameProvider = { latestCurrentFrame },
                                     totalFrames = state.totalFrames,
                                     fps = state.fpsInt,
@@ -598,6 +666,7 @@ fun EditorScreenContent(
                                     onToggleSnap = { onEvent(EditorUiEvent.ToggleSnap) },
                                     onZoomChange = { delta -> onEvent(EditorUiEvent.ChangeTimelineZoom(delta)) },
                                     onScrubStateChanged = { scrubbing -> onEvent(EditorUiEvent.SetScrubbing(scrubbing)) },
+                                    onAddAudio = onPickAudioForSync,
                                     timelineHeight = adaptiveTimelineHeight,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -608,21 +677,20 @@ fun EditorScreenContent(
                             modifier = Modifier.fillMaxSize(),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            // 1. Clean Preview (3:4 or 4:5 — zero text burned on video) + micro-legend OUTSIDE video
                             CleanPreviewViewport(
                                 project = project,
                                 selectedSlot = selectedSlot,
                                 renderState = renderState,
                                 previewPlayer = previewPlayer,
                                 showGrid = state.showGrid,
-                                onCropChanged = handleCropChanged,
-                                onResetCrop = handleResetCrop,
+                                onWinnerCropChanged = handleWinnerCropChanged,
+                                onResetWinnerCrop = handleResetWinnerCrop,
+                                onBoxCropYChanged = handleBoxCropYChanged,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
                             )
 
-                            // 2. Contextual Winner Bar (visible ONLY when a Winner A/B block is selected)
                             AnimatedVisibility(
                                 visible = selectedSlot != null && winnerSlotKind != null,
                                 enter = fadeIn(tween(motion.durationMs)) + expandVertically(tween(motion.durationMs)),
@@ -640,12 +708,12 @@ fun EditorScreenContent(
                                 }
                             }
 
-                            // 3. Transport Bar (timecode + F0, prev/play/next kick, +◆/◆ bookmark, Grid toggle)
                             EditorTransportBar(
                                 currentFrame = state.currentFrame,
-                                totalFrames = state.totalFrames,
                                 fps = state.fpsInt,
                                 isPlaying = state.isPlaying,
+                                hasAudio = state.hasAudio,
+                                hasBeats = state.beatMarkerFrames.isNotEmpty(),
                                 isOnBeat = state.isPlayheadOnBeat,
                                 showGrid = state.showGrid,
                                 onJumpPrevKick = { onEvent(EditorUiEvent.JumpKick(-1)) },
@@ -655,7 +723,6 @@ fun EditorScreenContent(
                                 onToggleGrid = { onEvent(EditorUiEvent.ToggleGrid) },
                             )
 
-                            // 4. Optional non-modal live Tap-to-Sync strip
                             AnimatedVisibility(
                                 visible = state.isTapSyncBarOpen,
                                 enter = fadeIn(tween(motion.durationMs)) + expandVertically(tween(motion.durationMs)),
@@ -671,12 +738,13 @@ fun EditorScreenContent(
                                 )
                             }
 
-                            // 5. Inertial Alight-Motion Timeline (adaptive height for 640dp..915dp screens)
                             TimelineCanvas(
                                 slots = project?.slots.orEmpty(),
                                 boxes = project?.boxes.orEmpty(),
-                                beatMarkerFrames = state.beatMarkerFrames,
-                                waveformPeaks = state.waveformPeaks,
+                                clipThumbnails = clipThumbnails,
+                                hasAudio = state.hasAudio,
+                                beatMarkerFrames = if (state.hasAudio) state.beatMarkerFrames else emptyList(),
+                                waveformPeaks = if (state.hasAudio) state.waveformPeaks else emptyList(),
                                 currentFrameProvider = { latestCurrentFrame },
                                 totalFrames = state.totalFrames,
                                 fps = state.fpsInt,
@@ -689,6 +757,7 @@ fun EditorScreenContent(
                                 onToggleSnap = { onEvent(EditorUiEvent.ToggleSnap) },
                                 onZoomChange = { delta -> onEvent(EditorUiEvent.ChangeTimelineZoom(delta)) },
                                 onScrubStateChanged = { scrubbing -> onEvent(EditorUiEvent.SetScrubbing(scrubbing)) },
+                                onAddAudio = onPickAudioForSync,
                                 timelineHeight = adaptiveTimelineHeight,
                             )
                         }
@@ -700,10 +769,12 @@ fun EditorScreenContent(
 
     when (state.activeSheet) {
         EditorActiveSheet.SYNC -> SyncSheet(
+            hasAudio = state.hasAudio,
+            audioDisplayName = state.audioDisplayName,
             detectedBpm = state.detectedBpm,
             sensitivity = state.beatSensitivity,
-            beatMarkerFrames = state.beatMarkerFrames,
-            waveformPeaks = state.waveformPeaks,
+            beatMarkerFrames = if (state.hasAudio) state.beatMarkerFrames else emptyList(),
+            waveformPeaks = if (state.hasAudio) state.waveformPeaks else emptyList(),
             currentFrame = state.currentFrame,
             totalFrames = state.totalFrames,
             fps = state.fpsInt,
@@ -786,7 +857,7 @@ private fun WinnerContextBar(
         ) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
                 Text(
-                    text = "Ajustar mom./vel.",
+                    text = "Momento / Vel.",
                     style = MaterialTheme.typography.labelSmall,
                     color = TenshiTextPrimary,
                     maxLines = 1,
@@ -808,7 +879,7 @@ private fun WinnerContextBar(
         ) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
                 Text(
-                    text = "Trocar só este",
+                    text = "Trocar clipe",
                     style = MaterialTheme.typography.labelSmall,
                     color = TenshiAccent,
                     maxLines = 1,
@@ -840,7 +911,7 @@ private fun SidePill(
         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
             Text(
                 text = label,
-                style = TenshiMonoStyle.copy(fontWeight = FontWeight.Bold),
+                style = TenshiNumericStyle.copy(fontWeight = FontWeight.Bold),
                 color = color,
                 maxLines = 1,
             )
@@ -851,9 +922,10 @@ private fun SidePill(
 @Composable
 private fun EditorTransportBar(
     currentFrame: Long,
-    totalFrames: Long,
     fps: Int,
     isPlaying: Boolean,
+    hasAudio: Boolean,
+    hasBeats: Boolean,
     isOnBeat: Boolean,
     showGrid: Boolean,
     onJumpPrevKick: () -> Unit,
@@ -864,52 +936,39 @@ private fun EditorTransportBar(
 ) {
     val safeFps = fps.coerceAtLeast(30)
     val curSec = currentFrame.toDouble() / safeFps.toDouble()
-    val totSec = totalFrames.toDouble() / safeFps.toDouble()
-    val curText = "%02d:%05.2f".format((curSec / 60).toInt(), curSec % 60.0)
-    val totText = "/ %02d:%05.2f".format((totSec / 60).toInt(), totSec % 60.0)
+    val curText = "%02d:%04.1f".format((curSec / 60).toInt(), curSec % 60.0)
+    val canJumpKick = hasAudio && hasBeats
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(TenshiSurface)
             .border(0.5.dp, TenshiBorder)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column(modifier = Modifier.weight(1f, fill = false)) {
-            Text(
-                text = curText,
-                style = TenshiMonoStyle.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp),
-                color = TenshiTextPrimary,
-                maxLines = 1,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "F$currentFrame",
-                    style = TenshiMonoStyle.copy(fontSize = 9.5.sp),
-                    color = TenshiAccent,
-                    maxLines = 1,
-                )
-                Text(
-                    text = totText,
-                    style = TenshiMonoStyle.copy(fontSize = 9.sp),
-                    color = TenshiTextTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        Text(
+            text = curText,
+            style = TenshiNumericStyle.copy(fontSize = 12.5.sp),
+            color = TenshiTextPrimary,
+            maxLines = 1,
+            modifier = Modifier.weight(1f, fill = false),
+        )
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            IconButton(onClick = onJumpPrevKick, modifier = Modifier.size(44.dp)) {
+            IconButton(
+                onClick = onJumpPrevKick,
+                enabled = canJumpKick,
+                modifier = Modifier.size(44.dp),
+            ) {
                 Icon(
                     imageVector = TenshiIcons.SkipPrevKick,
-                    contentDescription = "Kick anterior",
-                    tint = TenshiTextSecondary,
+                    contentDescription = "Batida anterior",
+                    tint = if (canJumpKick) TenshiTextSecondary else TenshiTextTertiary,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -918,7 +977,7 @@ private fun EditorTransportBar(
                 shape = CircleShape,
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .size(42.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onTogglePlay),
             ) {
@@ -931,11 +990,15 @@ private fun EditorTransportBar(
                     )
                 }
             }
-            IconButton(onClick = onJumpNextKick, modifier = Modifier.size(44.dp)) {
+            IconButton(
+                onClick = onJumpNextKick,
+                enabled = canJumpKick,
+                modifier = Modifier.size(44.dp),
+            ) {
                 Icon(
                     imageVector = TenshiIcons.SkipNextKick,
-                    contentDescription = "Próximo kick",
-                    tint = TenshiTextSecondary,
+                    contentDescription = "Próxima batida",
+                    tint = if (canJumpKick) TenshiTextSecondary else TenshiTextTertiary,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -946,28 +1009,40 @@ private fun EditorTransportBar(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Surface(
-                color = if (isOnBeat) TenshiAccent else TenshiAccent.copy(alpha = 0.12f),
+                color = when {
+                    !hasAudio -> TenshiSurfaceElevated
+                    isOnBeat -> TenshiAccent
+                    else -> TenshiAccent.copy(alpha = 0.14f)
+                },
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
-                    .border(1.dp, TenshiAccent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                    .defaultMinSize(minWidth = 38.dp, minHeight = 38.dp)
+                    .border(
+                        width = 1.dp,
+                        color = if (hasAudio) TenshiAccent.copy(alpha = 0.5f) else TenshiBorder,
+                        shape = RoundedCornerShape(8.dp),
+                    )
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onToggleBeatAtPlayhead),
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 9.dp)) {
                     Text(
                         text = if (isOnBeat) "◆" else "+◆",
-                        style = TenshiMonoStyle.copy(fontWeight = FontWeight.Bold),
-                        color = if (isOnBeat) TenshiOnAccent else TenshiAccent,
+                        style = TenshiNumericStyle.copy(fontWeight = FontWeight.Bold),
+                        color = when {
+                            !hasAudio -> TenshiTextTertiary
+                            isOnBeat -> TenshiOnAccent
+                            else -> TenshiAccent
+                        },
                         maxLines = 1,
                     )
                 }
             }
-            IconButton(onClick = onToggleGrid, modifier = Modifier.size(44.dp)) {
+            IconButton(onClick = onToggleGrid, modifier = Modifier.size(42.dp)) {
                 Icon(
                     imageVector = TenshiIcons.GridThirds,
-                    contentDescription = "Grade de terços",
+                    contentDescription = "Grade",
                     tint = if (showGrid) TenshiAccent else TenshiTextSecondary,
                     modifier = Modifier.size(18.dp),
                 )
@@ -1003,7 +1078,7 @@ private fun BottomToolAction(
             imageVector = icon,
             contentDescription = label,
             tint = tint,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(19.dp),
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
@@ -1011,6 +1086,7 @@ private fun BottomToolAction(
             style = MaterialTheme.typography.labelSmall,
             color = tint,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1082,8 +1158,9 @@ private fun LiveTapSyncBar(
 }
 
 /**
- * Clean 3:4 or 4:5 WIS frame viewport (exclusively Top 50% / Bottom 50% on BoxSplit).
- * Zero text is ever burned onto the video frame; micro-legend renders cleanly OUTSIDE the video.
+ * Clean 3:4 or 4:5 WIS frame viewport with persistent dual-TextureViews (zero detach/recreate
+ * across `BoxSplit <-> Winner A / Winner B` beat cuts) and direct finger-drag framing on BOTH
+ * Winner full-frame clips (1-finger pan + 2-finger pinch) and BoxSplit halves (direct vertical drag).
  */
 @Composable
 private fun CleanPreviewViewport(
@@ -1092,28 +1169,37 @@ private fun CleanPreviewViewport(
     renderState: PreviewRenderState,
     previewPlayer: PreviewPlayer?,
     showGrid: Boolean,
-    onCropChanged: (slotId: String, CropTransform) -> Unit,
-    onResetCrop: (slotId: String) -> Unit,
+    onWinnerCropChanged: (slotId: String, CropTransform) -> Unit,
+    onResetWinnerCrop: (slotId: String) -> Unit,
+    onBoxCropYChanged: (boxId: String, side: BoxSide, cropY: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ratio = if (project?.aspectRatio == AspectRatio.RATIO4X5) 0.8f else 0.75f
     val slotKind = selectedSlot?.kind
-    val latestCrop by rememberUpdatedState(
+    val activeBox = remember(project?.boxes, slotKind) {
+        if (slotKind is SlotKind.BoxSplit) {
+            project?.boxes?.firstOrNull { it.id == slotKind.boxId }
+        } else {
+            null
+        }
+    }
+
+    val latestWinnerCrop by rememberUpdatedState(
         if (slotKind is SlotKind.Winner) slotKind.crop else CropTransform(1f, 0f, 0f)
     )
-    val latestOnCropChanged by rememberUpdatedState(onCropChanged)
+    val latestBoxCropYA by rememberUpdatedState(activeBox?.clipACropY ?: 0f)
+    val latestBoxCropYB by rememberUpdatedState(activeBox?.clipBCropY ?: 0f)
+    val latestOnWinnerCropChanged by rememberUpdatedState(onWinnerCropChanged)
+    val latestOnBoxCropYChanged by rememberUpdatedState(onBoxCropYChanged)
     var cropResetToken by remember(selectedSlot?.id) { mutableIntStateOf(0) }
 
-    val paneA = remember(previewPlayer) {
-        movableContentOf { paneModifier: Modifier, isReady: Boolean, placeholder: Color ->
-            PreviewVideoPane(
-                previewPlayer = previewPlayer,
-                isSlotA = true,
-                isFrameReady = isReady,
-                placeholderColor = placeholder,
-                modifier = paneModifier,
-            )
+    val effectivePaneMode = when (renderState.paneMode) {
+        ActivePreviewPaneMode.NONE -> when (slotKind) {
+            is SlotKind.BoxSplit -> ActivePreviewPaneMode.BOX_SPLIT
+            is SlotKind.Winner -> ActivePreviewPaneMode.WINNER_ON_A
+            null -> ActivePreviewPaneMode.NONE
         }
+        else -> renderState.paneMode
     }
 
     Column(
@@ -1130,22 +1216,35 @@ private fun CleanPreviewViewport(
             val availH = maxHeight
             val fittedW = minOf(availW, availH * ratio)
             val fittedH = fittedW / ratio
+            val halfH = fittedH / 2f
 
-            val gestureModifier = if (selectedSlot != null && slotKind is SlotKind.Winner) {
-                Modifier.pointerInput(selectedSlot.id, cropResetToken) {
-                    var gestureCrop = latestCrop
+            val winnerGestureModifier = if (selectedSlot != null && slotKind is SlotKind.Winner) {
+                Modifier.pointerInput(
+                    selectedSlot.id,
+                    slotKind.side,
+                    slotKind.overrideClip?.uri,
+                    cropResetToken,
+                    effectivePaneMode,
+                ) {
+                    var gestureCrop = latestWinnerCrop
+                    var lastEmittedCrop: CropTransform? = null
                     detectTransformGestures { centroid, pan, zoom, _ ->
+                        if (lastEmittedCrop != null && latestWinnerCrop != lastEmittedCrop) {
+                            gestureCrop = latestWinnerCrop
+                        }
                         val w = size.width.coerceAtLeast(1).toFloat()
                         val h = size.height.coerceAtLeast(1).toFloat()
                         val nextScale = (gestureCrop.scale * zoom).coerceIn(1.0f, 4.0f)
                         val k = nextScale / gestureCrop.scale.coerceAtLeast(1.0f)
                         val cx = centroid.x / w - 0.5f
                         val cy = centroid.y / h - 0.5f
-                        val maxPan = (nextScale - 1.0f) * 0.5f
-                        val nextTx = (cx - k * (cx - gestureCrop.tx) + pan.x / w).coerceIn(-maxPan, maxPan)
-                        val nextTy = (cy - k * (cy - gestureCrop.ty) + pan.y / h).coerceIn(-maxPan, maxPan)
+                        val (maxPanX, maxPanY) = previewPlayer?.currentWinnerPanBounds(nextScale)
+                            ?: (((nextScale - 1f) * 0.5f) to ((nextScale - 1f) * 0.5f))
+                        val nextTx = (cx - k * (cx - gestureCrop.tx) + pan.x / w).coerceIn(-maxPanX, maxPanX)
+                        val nextTy = (cy - k * (cy - gestureCrop.ty) + pan.y / h).coerceIn(-maxPanY, maxPanY)
                         gestureCrop = CropTransform(nextScale, nextTx, nextTy)
-                        latestOnCropChanged(selectedSlot.id, gestureCrop)
+                        lastEmittedCrop = gestureCrop
+                        latestOnWinnerCropChanged(selectedSlot.id, gestureCrop)
                     }
                 }
             } else {
@@ -1155,64 +1254,172 @@ private fun CleanPreviewViewport(
             Box(
                 modifier = Modifier
                     .size(width = fittedW, height = fittedH)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(Color.Black)
-                    .border(1.dp, TenshiBorder, RoundedCornerShape(6.dp))
-                    .then(gestureModifier),
+                    .border(1.dp, TenshiBorder, RoundedCornerShape(8.dp))
+                    .then(winnerGestureModifier),
             ) {
-                when (slotKind) {
-                    is SlotKind.BoxSplit -> {
-                        // Exclusively Top (50% Clip A) / Bottom (50% Clip B), zero seam
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            paneA(
-                                Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                                renderState.isSlotAReady,
-                                TenshiClipA.copy(alpha = 0.16f),
+                if (slotKind == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(TenshiSurfaceElevated),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(16.dp),
+                        ) {
+                            Text(
+                                text = "Adicione uma Caixa",
+                                style = MaterialTheme.typography.titleMedium,
+                                textAlign = TextAlign.Center,
                             )
-                            PreviewVideoPane(
-                                previewPlayer = previewPlayer,
-                                isSlotA = false,
-                                isFrameReady = renderState.isSlotBReady,
-                                placeholderColor = TenshiClipB.copy(alpha = 0.16f),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Toque em Caixas abaixo para escolher os clipes.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TenshiTextSecondary,
+                                textAlign = TextAlign.Center,
                             )
                         }
                     }
+                } else {
+                    // Persistent dual TextureViews: never torn down on BoxSplit <-> Winner transitions.
+                    val paneAModifier = when (effectivePaneMode) {
+                        ActivePreviewPaneMode.WINNER_ON_A -> Modifier
+                            .fillMaxSize()
+                            .zIndex(2f)
+                            .alpha(1f)
+                        ActivePreviewPaneMode.WINNER_ON_B -> Modifier
+                            .fillMaxWidth()
+                            .height(halfH)
+                            .offset(y = 0.dp)
+                            .zIndex(0f)
+                            .alpha(0f)
+                        else -> Modifier
+                            .fillMaxWidth()
+                            .height(halfH)
+                            .offset(y = 0.dp)
+                            .zIndex(1f)
+                            .alpha(1f)
+                    }
+                    val paneBModifier = when (effectivePaneMode) {
+                        ActivePreviewPaneMode.WINNER_ON_B -> Modifier
+                            .fillMaxSize()
+                            .zIndex(2f)
+                            .alpha(1f)
+                        ActivePreviewPaneMode.WINNER_ON_A -> Modifier
+                            .fillMaxWidth()
+                            .height(fittedH - halfH)
+                            .offset(y = halfH)
+                            .zIndex(0f)
+                            .alpha(0f)
+                        else -> Modifier
+                            .fillMaxWidth()
+                            .height(fittedH - halfH)
+                            .offset(y = halfH)
+                            .zIndex(1f)
+                            .alpha(1f)
+                    }
 
-                    is SlotKind.Winner -> {
-                        paneA(
-                            Modifier.fillMaxSize(),
-                            renderState.isSlotAReady,
-                            if (slotKind.side == BoxSide.A) {
-                                TenshiClipA.copy(alpha = 0.20f)
-                            } else {
-                                TenshiClipB.copy(alpha = 0.20f)
-                            },
-                        )
+                    val boxDragAModifier = if (activeBox != null && slotKind is SlotKind.BoxSplit) {
+                        Modifier.pointerInput(activeBox.id, cropResetToken) {
+                            var curY = latestBoxCropYA
+                            detectVerticalDragGestures(
+                                onDragStart = { curY = latestBoxCropYA },
+                            ) { change, dragAmount ->
+                                change.consume()
+                                val delta = dragAmount / size.height.coerceAtLeast(1).toFloat()
+                                curY = (curY + delta).coerceIn(-0.5f, 0.5f)
+                                latestOnBoxCropYChanged(activeBox.id, BoxSide.A, curY)
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
 
+                    val boxDragBModifier = if (activeBox != null && slotKind is SlotKind.BoxSplit) {
+                        Modifier.pointerInput(activeBox.id, cropResetToken) {
+                            var curY = latestBoxCropYB
+                            detectVerticalDragGestures(
+                                onDragStart = { curY = latestBoxCropYB },
+                            ) { change, dragAmount ->
+                                change.consume()
+                                val delta = dragAmount / size.height.coerceAtLeast(1).toFloat()
+                                curY = (curY + delta).coerceIn(-0.5f, 0.5f)
+                                latestOnBoxCropYChanged(activeBox.id, BoxSide.B, curY)
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+
+                    PreviewVideoPane(
+                        previewPlayer = previewPlayer,
+                        isSlotA = true,
+                        isFrameReady = renderState.isSlotAReady,
+                        placeholderColor = TenshiSurfaceElevated,
+                        modifier = paneAModifier.then(boxDragAModifier),
+                    )
+                    PreviewVideoPane(
+                        previewPlayer = previewPlayer,
+                        isSlotA = false,
+                        isFrameReady = renderState.isSlotBReady,
+                        placeholderColor = TenshiSurface,
+                        modifier = paneBModifier.then(boxDragBModifier),
+                    )
+
+                    // Reset framing button ONLY when reframed
+                    if (slotKind is SlotKind.Winner && selectedSlot != null) {
                         val isCropped = slotKind.crop.scale > 1.01f ||
                             abs(slotKind.crop.tx) > 0.01f ||
                             abs(slotKind.crop.ty) > 0.01f
-                        if (isCropped && selectedSlot != null) {
+                        if (isCropped) {
                             Surface(
-                                color = Color.Black.copy(alpha = 0.65f),
+                                color = Color.Black.copy(alpha = 0.7f),
                                 shape = RoundedCornerShape(20.dp),
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
+                                    .zIndex(4f)
                                     .padding(8.dp),
                             ) {
                                 TextButton(
                                     onClick = {
                                         cropResetToken++
-                                        onResetCrop(selectedSlot.id)
+                                        onResetWinnerCrop(selectedSlot.id)
                                     },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                 ) {
                                     Text(
-                                        text = "Resetar enquadramento",
+                                        text = "Centralizar",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TenshiAccent,
+                                    )
+                                }
+                            }
+                        }
+                    } else if (activeBox != null) {
+                        val isShifted = abs(activeBox.clipACropY) > 0.02f || abs(activeBox.clipBCropY) > 0.02f
+                        if (isShifted) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .zIndex(4f)
+                                    .padding(8.dp),
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        cropResetToken++
+                                        onBoxCropYChanged(activeBox.id, BoxSide.A, 0f)
+                                        onBoxCropYChanged(activeBox.id, BoxSide.B, 0f)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "Centralizar",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = TenshiAccent,
                                     )
@@ -1220,38 +1427,15 @@ private fun CleanPreviewViewport(
                             }
                         }
                     }
-
-                    null -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(TenshiSurfaceElevated),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(16.dp),
-                            ) {
-                                Text(
-                                    text = "Adicione uma Caixa",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Toque em Caixas abaixo para selecionar Clip A (Cima) e Clip B (Baixo).",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = TenshiTextSecondary,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                        }
-                    }
                 }
 
                 // Optional Rule-of-Thirds Grid overlay (never exported)
                 if (showGrid) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(3f),
+                    ) {
                         val gridColor = Color.White.copy(alpha = 0.22f)
                         val thirdW = size.width / 3f
                         val thirdH = size.height / 3f
@@ -1264,41 +1448,30 @@ private fun CleanPreviewViewport(
             }
         }
 
-        // Micro-legend OUTSIDE video frame
-        Spacer(modifier = Modifier.height(4.dp))
-        val (dotColor, badgeText, rightHint) = when (slotKind) {
-            is SlotKind.BoxSplit -> {
-                val boxName = project?.boxes?.firstOrNull { it.id == slotKind.boxId }?.name?.uppercase()
-                    ?: "CAIXA 1"
-                Triple(TenshiAccent, "$boxName · CIMA / BAIXO", "50% / 50% · 90°")
+        // Single clean minimal chip outside video (zero noisy technical clutter)
+        if (slotKind != null) {
+            Spacer(modifier = Modifier.height(4.dp))
+            val (dotColor, badgeText) = when (slotKind) {
+                is SlotKind.BoxSplit -> {
+                    val boxName = project?.boxes?.firstOrNull { it.id == slotKind.boxId }?.name ?: "Caixa 1"
+                    TenshiAccent to boxName
+                }
+                is SlotKind.Winner -> {
+                    val side = if (slotKind.side == BoxSide.A) "Vencedor A" else "Vencedor B"
+                    val color = if (slotKind.side == BoxSide.A) TenshiClipA else TenshiClipB
+                    val speedText = if (abs(slotKind.speed - 1f) > 0.02f) " · %.2fx".format(slotKind.speed) else ""
+                    color to "$side$speedText"
+                }
             }
-            is SlotKind.Winner -> {
-                val side = if (slotKind.side == BoxSide.A) "A (CIMA)" else "B (BAIXO)"
-                val color = if (slotKind.side == BoxSide.A) TenshiClipA else TenshiClipB
-                val speedText = if (abs(slotKind.speed - 1f) > 0.02f) " · %.2fx".format(slotKind.speed) else ""
-                Triple(color, "VENCEDOR $side$speedText", "Pince p/ enquadrar")
-            }
-            null -> Triple(TenshiTextTertiary, "SEM CAIXA ATIVA", "3:4 / 4:5")
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
             Surface(
                 color = TenshiSurface,
-                shape = RoundedCornerShape(6.dp),
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .border(1.dp, TenshiBorder, RoundedCornerShape(6.dp)),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.border(1.dp, TenshiBorder, RoundedCornerShape(999.dp)),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -1308,21 +1481,13 @@ private fun CleanPreviewViewport(
                     )
                     Text(
                         text = badgeText,
-                        style = TenshiMonoStyle.copy(fontSize = 10.sp),
+                        style = MaterialTheme.typography.labelSmall,
                         color = TenshiTextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            Spacer(modifier = Modifier.weight(0.01f))
-            Text(
-                text = rightHint,
-                style = TenshiMonoStyle.copy(fontSize = 9.5.sp),
-                color = TenshiTextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

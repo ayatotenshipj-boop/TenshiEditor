@@ -1,5 +1,6 @@
 package com.tenshieditor.app.ui.projects
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +34,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,23 +50,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tenshieditor.app.media.DeviceVideoRepository
 import com.tenshieditor.app.ui.create.NewProjectSheet
 import com.tenshieditor.app.ui.theme.TenshiAccent
 import com.tenshieditor.app.ui.theme.TenshiBackground
 import com.tenshieditor.app.ui.theme.TenshiBorder
 import com.tenshieditor.app.ui.theme.TenshiClipA
 import com.tenshieditor.app.ui.theme.TenshiClipB
-import com.tenshieditor.app.ui.theme.TenshiMonoStyle
+import com.tenshieditor.app.ui.theme.TenshiNumericStyle
 import com.tenshieditor.app.ui.theme.TenshiSurface
 import com.tenshieditor.app.ui.theme.TenshiSurfaceElevated
 import com.tenshieditor.app.ui.theme.TenshiTextSecondary
@@ -308,9 +317,18 @@ private fun ProjectCard(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
     val dateLabel = remember(project.updatedAtEpochMs) {
         SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(project.updatedAtEpochMs))
+    }
+    val thumbA by produceState<ImageBitmap?>(initialValue = null, key1 = project.previewClipAUri) {
+        val uri = project.previewClipAUri
+        value = if (uri != null) DeviceVideoRepository.loadThumbnailForUri(context, uri, maxEdgePx = 280) else null
+    }
+    val thumbB by produceState<ImageBitmap?>(initialValue = null, key1 = project.previewClipBUri) {
+        val uri = project.previewClipBUri
+        value = if (uri != null) DeviceVideoRepository.loadThumbnailForUri(context, uri, maxEdgePx = 280) else null
     }
 
     Column(
@@ -329,24 +347,104 @@ private fun ProjectCard(
                 .background(TenshiSurfaceElevated),
             contentAlignment = Alignment.Center,
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(8.dp),
-            ) {
+            val a = thumbA
+            val b = thumbB
+            when {
+                a != null && b != null && !project.previewIsSingleClip -> {
+                    // Real Top 50% / Bottom 50% video clip preview
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Image(
+                            bitmap = a,
+                            contentDescription = "Clip A",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        )
+                        HorizontalDivider(thickness = 1.dp, color = Color.Black.copy(alpha = 0.85f))
+                        Image(
+                            bitmap = b,
+                            contentDescription = "Clip B",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        )
+                    }
+                }
+
+                (a ?: b) != null -> {
+                    Image(
+                        bitmap = (a ?: b)!!,
+                        contentDescription = project.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                else -> {
+                    // Clean minimal placeholder when project has no clips yet
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(12.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .size(width = 36.dp, height = 46.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(1.dp, TenshiBorder, RoundedCornerShape(8.dp))
+                                .padding(3.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(TenshiClipA.copy(alpha = 0.25f)),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(TenshiClipB.copy(alpha = 0.25f)),
+                            )
+                        }
+                        Text(
+                            text = "Sem clipes",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TenshiTextSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            // Subtle corner badges only (format top-left, duration bottom-right)
+            Text(
+                text = project.aspectLabel,
+                style = TenshiNumericStyle.copy(fontSize = 9.5.sp),
+                color = Color.White.copy(alpha = 0.9f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+            if (project.durationLabel != "0:00") {
                 Text(
-                    text = "${project.aspectLabel} • ${project.fpsLabel}",
-                    style = TenshiMonoStyle,
-                    color = TenshiAccent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "${project.boxCount} Caixas • ${project.durationLabel}",
-                    style = TenshiMonoStyle,
-                    color = TenshiTextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    text = project.durationLabel,
+                    style = TenshiNumericStyle.copy(fontSize = 9.5.sp),
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
                 )
             }
         }

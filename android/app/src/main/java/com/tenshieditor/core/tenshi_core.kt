@@ -1942,6 +1942,7 @@ data class ProjectState (
     var `updatedAtEpochMs`: kotlin.Long, 
     var `boxes`: List<ClipBox>, 
     var `slots`: List<TimelineSlot>, 
+    var `importedClips`: List<ClipRef>, 
     var `beatMarkerFrames`: List<kotlin.Long>, 
     var `waveformPeaks`: List<kotlin.Float>, 
     var `detectedBpm`: kotlin.Float, 
@@ -1968,6 +1969,7 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterLong.read(buf),
             FfiConverterSequenceTypeClipBox.read(buf),
             FfiConverterSequenceTypeTimelineSlot.read(buf),
+            FfiConverterSequenceTypeClipRef.read(buf),
             FfiConverterSequenceLong.read(buf),
             FfiConverterSequenceFloat.read(buf),
             FfiConverterFloat.read(buf),
@@ -1987,6 +1989,7 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterLong.allocationSize(value.`updatedAtEpochMs`) +
             FfiConverterSequenceTypeClipBox.allocationSize(value.`boxes`) +
             FfiConverterSequenceTypeTimelineSlot.allocationSize(value.`slots`) +
+            FfiConverterSequenceTypeClipRef.allocationSize(value.`importedClips`) +
             FfiConverterSequenceLong.allocationSize(value.`beatMarkerFrames`) +
             FfiConverterSequenceFloat.allocationSize(value.`waveformPeaks`) +
             FfiConverterFloat.allocationSize(value.`detectedBpm`) +
@@ -2005,6 +2008,7 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterLong.write(value.`updatedAtEpochMs`, buf)
             FfiConverterSequenceTypeClipBox.write(value.`boxes`, buf)
             FfiConverterSequenceTypeTimelineSlot.write(value.`slots`, buf)
+            FfiConverterSequenceTypeClipRef.write(value.`importedClips`, buf)
             FfiConverterSequenceLong.write(value.`beatMarkerFrames`, buf)
             FfiConverterSequenceFloat.write(value.`waveformPeaks`, buf)
             FfiConverterFloat.write(value.`detectedBpm`, buf)
@@ -2974,6 +2978,34 @@ public object FfiConverterSequenceTypeClipBox: FfiConverterRustBuffer<List<ClipB
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeClipBox.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeClipRef: FfiConverterRustBuffer<List<ClipRef>> {
+    override fun read(buf: ByteBuffer): List<ClipRef> {
+        val len = buf.getInt()
+        return List<ClipRef>(len) {
+            FfiConverterTypeClipRef.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<ClipRef>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeClipRef.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<ClipRef>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeClipRef.write(it, buf)
         }
     }
 }

@@ -56,6 +56,8 @@ data class DeviceVideoItem(
 object DeviceVideoRepository {
     private const val MAX_QUERY_ITEMS = 400
     private val thumbCache = LruCache<Long, ImageBitmap>(64)
+    private val uriThumbCache = LruCache<String, ImageBitmap>(96)
+    private val timelineStripCache = LruCache<String, List<ImageBitmap>>(24)
 
     suspend fun queryDeviceVideos(context: Context): List<DeviceVideoItem> = withContext(Dispatchers.IO) {
         val out = mutableListOf<DeviceVideoItem>()
@@ -142,11 +144,83 @@ object DeviceVideoRepository {
         }
     }
 
+    /**
+     * Loads and caches a crisp video thumbnail directly from any `content://` URI
+     * (used by Project cards and the "Importados" quick-reuse region).
+     */
+    suspend fun loadThumbnailForUri(
+        context: Context,
+        uriString: String,
+        maxEdgePx: Int = 240,
+    ): ImageBitmap? {
+        if (uriString.isBlank()) return null
+        uriThumbCache.get(uriString)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            val uri = Uri.parse(uriString)
+            var bitmap: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching {
+                    context.contentResolver.loadThumbnail(uri, Size(maxEdgePx, maxEdgePx), null)
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (bitmap == null) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, uri)
+                    bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            0L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            maxEdgePx,
+                            maxEdgePx,
+                        )
+                    } else {
+                        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                } catch (_: Throwable) {
+                    bitmap = null
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }
+            bitmap?.asImageBitmap()?.also { uriThumbCache.put(uriString, it) }
+        }
+    }
+
+    /**
+     * Loads and caches lightweight (`96x96`) filmstrip frames for rendering real video frames
+     * directly inside `TimelineCanvas` at 60fps with minimal RAM footprint.
+     */
+    suspend fun loadTimelineFilmstrip(
+        context: Context,
+        uriString: String,
+        durationUs: Long,
+        count: Int = 8,
+    ): List<ImageBitmap> {
+        if (uriString.isBlank()) return emptyList()
+        val safeCount = count.coerceIn(4, 12)
+        val cacheKey = "$uriString|$safeCount"
+        timelineStripCache.get(cacheKey)?.let { return it }
+        val frames = extractFilmstripFrames(
+            context = context,
+            uriString = uriString,
+            durationUs = durationUs,
+            count = safeCount,
+            maxEdgePx = 96,
+        )
+        if (frames.isNotEmpty()) {
+            timelineStripCache.put(cacheKey, frames)
+        }
+        return frames
+    }
+
     suspend fun extractFilmstripFrames(
         context: Context,
         uriString: String,
         durationUs: Long,
         count: Int = 8,
+        maxEdgePx: Int = 140,
     ): List<ImageBitmap> = withContext(Dispatchers.IO) {
         val safeCount = count.coerceIn(4, 12)
         val retriever = MediaMetadataRetriever()
@@ -167,8 +241,8 @@ object DeviceVideoRepository {
                         retriever.getScaledFrameAtTime(
                             timeUs,
                             MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                            140,
-                            140,
+                            maxEdgePx,
+                            maxEdgePx,
                         )
                     } else {
                         retriever.getFrameAtTime(

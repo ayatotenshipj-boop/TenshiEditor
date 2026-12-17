@@ -54,4 +54,28 @@ class GeometryTransformMapperTest {
         assertTrue(landscape.scaleY > 1.3f)
         assertTrue(abs(landscape.translateYFraction) <= (landscape.scaleY - 1f) * 0.5f + 1e-4f)
     }
+
+    @Test
+    fun winner_framing_allows_one_finger_pan_along_cropped_axis_at_1x_without_black_borders() {
+        // 16:9 clip inside 3:4 canvas at 1.0x scale has horizontal crop headroom for 1-finger panning
+        val wide = GeometryTransformMapper.computeWinnerFraming(
+            sourceAspect = 16f / 9f,
+            canvasAspect = 3f / 4f,
+            crop = com.tenshieditor.core.CropTransform(scale = 1.0f, tx = 0.5f, ty = 0.5f),
+        )
+        assertTrue("16:9 in 3:4 must allow horizontal pan at 1x", wide.maxPanX > 0.6f)
+        assertEquals(0.5f, wide.translateXFraction, 1e-4f)
+        assertEquals("16:9 in 3:4 at 1x has no vertical headroom", 0.0f, wide.translateYFraction, 1e-4f)
+        assertTrue(abs(wide.translateXFraction) <= (wide.scaleX - 1f) * 0.5f + 1e-4f)
+
+        // 9:16 clip inside 3:4 canvas at 1.0x scale has vertical crop headroom
+        val tall = GeometryTransformMapper.computeWinnerFraming(
+            sourceAspect = 9f / 16f,
+            canvasAspect = 3f / 4f,
+            crop = com.tenshieditor.core.CropTransform(scale = 1.0f, tx = 0.5f, ty = -0.15f),
+        )
+        assertEquals(0.0f, tall.translateXFraction, 1e-4f)
+        assertEquals(-0.15f, tall.translateYFraction, 1e-4f)
+        assertTrue(abs(tall.translateYFraction) <= (tall.scaleY - 1f) * 0.5f + 1e-4f)
+    }
 }

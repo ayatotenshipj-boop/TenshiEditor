@@ -16,7 +16,6 @@ import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.MatrixTransformation
-import androidx.media3.effect.Presentation
 import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.transformer.Composition
@@ -78,6 +77,39 @@ class SlotCenterCropToCanvasEffect(
         // Android Y-down fraction -> OpenGL NDC Y-up span (2.0).
         if (abs(framing.translateYFraction) > 0.0001f) {
             matrix.postTranslate(0f, -framing.translateYFraction * 2f)
+        }
+        return Size(canvasWidth, canvasHeight)
+    }
+
+    override fun getMatrix(presentationTimeUs: Long): Matrix = matrix
+}
+
+/**
+ * Single-pass OpenGL center-crop + pan/zoom effect for full-frame Winner slots, sharing
+ * [GeometryTransformMapper.computeWinnerFraming] 1:1 with [PreviewPlayer.applySlotVideoTransform].
+ * Preserves aspect-cropped headroom so 1-finger panning at `scale == 1.0` exports identically.
+ */
+@UnstableApi
+class WinnerCropToCanvasEffect(
+    private val canvasWidth: Int,
+    private val canvasHeight: Int,
+    private val crop: CropTransform,
+) : MatrixTransformation {
+    private val matrix = Matrix()
+
+    override fun configure(inputWidth: Int, inputHeight: Int): Size {
+        val inAspect = inputWidth.toFloat() / inputHeight.coerceAtLeast(1).toFloat()
+        val canvasAspect = canvasWidth.toFloat() / canvasHeight.coerceAtLeast(1).toFloat()
+        val framing = GeometryTransformMapper.computeWinnerFraming(
+            sourceAspect = inAspect,
+            canvasAspect = canvasAspect,
+            crop = crop,
+        )
+        matrix.reset()
+        matrix.setScale(framing.scaleX, framing.scaleY)
+        // Normalized screen fraction -> OpenGL NDC span (2.0); invert Y for OpenGL Y-up.
+        if (abs(framing.translateXFraction) > 0.0001f || abs(framing.translateYFraction) > 0.0001f) {
+            matrix.postTranslate(framing.translateXFraction * 2f, -framing.translateYFraction * 2f)
         }
         return Size(canvasWidth, canvasHeight)
     }
@@ -198,11 +230,6 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
     private fun buildComposition(plan: ExportPlan): Composition {
         val width = plan.width.toInt()
         val height = plan.height.toInt()
-        val fullCanvasPresentation = Presentation.createForWidthAndHeight(
-            width,
-            height,
-            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP,
-        )
 
         val hasAnySplit = plan.slots.any { it.kind is ExportSlotKind.BoxSplit }
         val removeClipAudio = plan.audioUri != null
@@ -218,10 +245,11 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
             val slotDurationUs = slot.durationUs.coerceAtLeast(16_667L)
             when (val kind = slot.kind) {
                 is ExportSlotKind.Winner -> {
-                    val effects = mutableListOf<Effect>(fullCanvasPresentation)
-                    if (kind.crop.scale != 1.0f || kind.crop.tx != 0.0f || kind.crop.ty != 0.0f) {
-                        effects += buildCropMatrixEffect(kind.crop)
-                    }
+                    val winnerEffect = WinnerCropToCanvasEffect(
+                        canvasWidth = width,
+                        canvasHeight = height,
+                        crop = kind.crop,
+                    )
 
                     primaryTrackItems += buildExactDurationClipItems(
                         uri = kind.clipUri,
@@ -230,7 +258,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         clipDurationUs = kind.clipDurationUs,
                         speed = kind.speed,
                         removeAudio = removeClipAudio,
-                        effects = effects,
+                        effects = listOf(winnerEffect),
                     )
 
                     // Zero duplicate HW decoder: insert an exact microsecond gap on the secondary track.
@@ -389,24 +417,6 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
             cursorStartUs = 0L
         }
         return items
-    }
-
-    /**
-     * Applies identical normalized pan (`tx`, `ty`) and zoom (`scale`) in OpenGL NDC (`[-1, 1]`, Y-up)
-     * matching `PreviewPlayer.applySlotVideoTransform` 1:1.
-     */
-    private fun buildCropMatrixEffect(crop: CropTransform): MatrixTransformation {
-        val safeScale = if (crop.scale.isFinite()) crop.scale.coerceIn(1.0f, 4.0f) else 1.0f
-        val maxPan = (safeScale - 1.0f) * 0.5f
-        val safeTx = if (crop.tx.isFinite()) crop.tx.coerceIn(-maxPan, maxPan) else 0f
-        val safeTy = if (crop.ty.isFinite()) crop.ty.coerceIn(-maxPan, maxPan) else 0f
-        return MatrixTransformation { _ ->
-            Matrix().apply {
-                postScale(safeScale, safeScale)
-                // Normalized screen fraction -> NDC span (2.0); invert Y for OpenGL Y-up.
-                postTranslate(safeTx * 2f, -safeTy * 2f)
-            }
-        }
     }
 
     private fun buildSplitCompositorSettings(

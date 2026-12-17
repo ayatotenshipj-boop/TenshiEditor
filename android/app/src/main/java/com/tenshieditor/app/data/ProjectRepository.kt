@@ -81,6 +81,7 @@ class FileProjectRepository(
             updatedAtEpochMs = clockMs(),
             boxes = emptyList(),
             slots = emptyList(),
+            importedClips = emptyList(),
             beatMarkerFrames = emptyList(),
             waveformPeaks = emptyList(),
             detectedBpm = 0f,

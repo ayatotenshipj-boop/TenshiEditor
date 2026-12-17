@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -53,17 +54,60 @@ class EditorViewModelTest {
         id = id,
         uri = "content://video/$id",
         displayName = "Clip $id",
-        durationUs = 5_000_000L,
+        durationUs = 10_000_000L,
         width = 1920u,
         height = 1080u,
         rotationDeg = 0u,
         keyframesUs = listOf(0L),
     )
 
+    private fun attachAudio(vm: EditorViewModel, durationUs: Long = 10_000_000L) {
+        vm.onEvent(
+            EditorUiEvent.AnalyzeAudioPcm(
+                audioUri = "content://audio/track1",
+                isAacCompatible = true,
+                monoSamples = listOf(0.1f, 0.9f, -0.8f),
+                sampleRate = 44_100,
+                durationUs = durationUs,
+                displayName = "Track 1",
+            )
+        )
+    }
+
     @Test
-    fun box_supports_speed_slip_crop_y_inheritance_isolated_override_and_undo() = runTest(testDispatcher) {
+    fun beats_cannot_be_marked_until_audio_is_added() = runTest(testDispatcher) {
         val bridge = FakeCoreBridge()
-        val repo = FileProjectRepository(tempFolder.newFolder("proj_editor"), bridge, ioDispatcher = testDispatcher)
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_gate"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Audio Gate", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.hasAudio)
+        vm.onEvent(EditorUiEvent.ScrubToFrame(60L))
+        vm.onEvent(EditorUiEvent.TapSyncAtCurrentFrame)
+        vm.onEvent(EditorUiEvent.ToggleBeatAtPlayhead)
+        advanceUntilIdle()
+        assertTrue("No beats may be recorded without audio", vm.state.value.beatMarkerFrames.isEmpty())
+
+        attachAudio(vm)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.hasAudio)
+        assertTrue("Audio analysis unlocks beats", vm.state.value.beatMarkerFrames.isNotEmpty())
+    }
+
+    @Test
+    fun winner_inherits_defined_moment_and_speed_from_preceding_box_and_cascades_on_box_change() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_inherit"), bridge, ioDispatcher = testDispatcher)
         val settingsRepo = object : SettingsRepository {
             private val flow = MutableStateFlow(AppSettings())
             override val settings: StateFlow<AppSettings> = flow.asStateFlow()
@@ -77,57 +121,67 @@ class EditorViewModelTest {
 
         vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
         advanceUntilIdle()
-
-        val box = vm.state.value.project!!.boxes.first()
-        assertEquals(1.0f, box.clipASpeed, 1e-5f)
-
-        // Update Clip A slip, speed (1.5x), and vertical cropY (-0.25)
-        vm.onEvent(EditorUiEvent.UpdateBoxClipTrimSpeed(box.id, BoxSide.A, 15L, 1.5f, -0.25f))
+        attachAudio(vm)
         advanceUntilIdle()
-        val tunedBox = vm.state.value.project!!.boxes.first()
-        assertEquals(1.5f, tunedBox.clipASpeed, 1e-5f)
-        assertEquals(-0.25f, tunedBox.clipACropY, 1e-5f)
+        vm.onEvent(EditorUiEvent.ClearBeatMarkers)
+        advanceUntilIdle()
 
-        // Add beat via tap-to-sync at frame 60 -> creates 2 contiguous slots (0..60, 60..600)
+        val box1 = vm.state.value.project!!.boxes.first()
+        // Define moment (slip=45f) & speed (1.5x) on Caixa 1 Clip A
+        vm.onEvent(EditorUiEvent.UpdateBoxClipTrimSpeed(box1.id, BoxSide.A, 45L, 1.5f, -0.2f))
+        advanceUntilIdle()
+
+        // Mark beat at frame 60 -> slots [0..60, 60..600]
         vm.onEvent(EditorUiEvent.ScrubToFrame(60L))
         vm.onEvent(EditorUiEvent.TapSyncAtCurrentFrame)
         advanceUntilIdle()
         assertEquals(2, vm.state.value.project!!.slots.size)
 
-        // Assign Winner A to second slot -> inherits from Caixa 1 without duplicating clip
-        val secondSlotId = vm.state.value.project!!.slots[1].id
-        vm.onEvent(EditorUiEvent.AssignWinnerToSlot(secondSlotId, BoxSide.A))
+        // Assign Winner A to second slot -> MUST inherit slipFrame=45 and speed=1.5 from Caixa 1!
+        val slot0Id = vm.state.value.project!!.slots[0].id
+        val slot1Id = vm.state.value.project!!.slots[1].id
+        vm.onEvent(EditorUiEvent.AssignWinnerToSlot(slot1Id, BoxSide.A))
         advanceUntilIdle()
         val winner = vm.state.value.project!!.slots[1].kind as SlotKind.Winner
-        assertEquals(box.id, winner.inheritedFromBoxId)
+        assertEquals(box1.id, winner.inheritedFromBoxId)
         assertEquals(BoxSide.A, winner.side)
+        assertEquals(45L, winner.slipFrame)
+        assertEquals(1.5f, winner.speed, 1e-5f)
         assertNull(winner.overrideClip)
 
-        // Adjust Winner speed to 2.0x
-        vm.onEvent(EditorUiEvent.UpdateWinnerTrimSpeed(secondSlotId, 10L, 2.0f))
+        // Create Caixa 2 (auto-selected as activeRepeatBox!) and tune its Clip A to slip=90, speed=1.25x
+        vm.onEvent(EditorUiEvent.SelectSlot(slot0Id))
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 2", clip("a2"), clip("b2")))
         advanceUntilIdle()
-        val fastWinner = vm.state.value.project!!.slots[1].kind as SlotKind.Winner
-        assertEquals(2.0f, fastWinner.speed, 1e-5f)
+        val box2 = vm.state.value.project!!.boxes[1]
+        assertEquals(box2.id, vm.state.value.activeRepeatBox?.id)
 
-        // Override clip ONLY on this point -> Caixa 1 clip_a remains "a1"
-        vm.onEvent(EditorUiEvent.OverrideWinnerClip(secondSlotId, clip("custom-99")))
+        // Selecting another slot must NOT reset activeRepeatBox away from Caixa 2
+        vm.onEvent(EditorUiEvent.SelectSlot(slot1Id))
+        assertEquals(box2.id, vm.state.value.activeRepeatBox?.id)
+
+        vm.onEvent(EditorUiEvent.UpdateBoxClipTrimSpeed(box2.id, BoxSide.A, 90L, 1.25f, 0.1f))
         advanceUntilIdle()
-        val updatedWinner = vm.state.value.project!!.slots[1].kind as SlotKind.Winner
-        assertEquals("custom-99", updatedWinner.overrideClip?.id)
-        assertEquals("a1", vm.state.value.project!!.boxes.first().clipA.id)
 
-        // General Undo reverts the override cleanly
+        // Slot 1 Winner MUST have cascaded to Caixa 2 AND synced slip=90, speed=1.25x!
+        val cascadedWinner = vm.state.value.project!!.slots[1].kind as SlotKind.Winner
+        assertEquals(box2.id, cascadedWinner.inheritedFromBoxId)
+        assertEquals(90L, cascadedWinner.slipFrame)
+        assertEquals(1.25f, cascadedWinner.speed, 1e-5f)
+
+        // Imported clips region must track all 4 unique imported clips
+        assertEquals(4, vm.state.value.importedClips.size)
+
+        // Override clip ONLY on slot 1 -> Caixa 2 clip_a remains "a2", and Undo restores cleanly
+        vm.onEvent(EditorUiEvent.OverrideWinnerClip(slot1Id, clip("custom-99")))
+        advanceUntilIdle()
+        assertEquals("custom-99", (vm.state.value.project!!.slots[1].kind as SlotKind.Winner).overrideClip?.id)
+        assertEquals("a2", vm.state.value.project!!.boxes[1].clipA.id)
+
         assertTrue(vm.state.value.canUndo)
         vm.onEvent(EditorUiEvent.Undo)
         advanceUntilIdle()
-        val revertedWinner = vm.state.value.project!!.slots[1].kind as SlotKind.Winner
-        assertNull(revertedWinner.overrideClip)
-        assertEquals(2.0f, revertedWinner.speed, 1e-5f)
-
-        // Undo tap-to-sync removes frame 60
-        vm.onEvent(EditorUiEvent.UndoLastTapSync)
-        advanceUntilIdle()
-        assertTrue(vm.state.value.beatMarkerFrames.isEmpty())
+        assertNull((vm.state.value.project!!.slots[1].kind as SlotKind.Winner).overrideClip)
     }
 
     @Test
@@ -147,15 +201,7 @@ class EditorViewModelTest {
         vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
         advanceUntilIdle()
 
-        vm.onEvent(
-            EditorUiEvent.AnalyzeAudioPcm(
-                audioUri = "content://audio/1",
-                isAacCompatible = true,
-                monoSamples = listOf(0.1f, 0.9f, -0.8f),
-                sampleRate = 44_100,
-                durationUs = 3_000_000L,
-            )
-        )
+        attachAudio(vm, durationUs = 3_000_000L)
         advanceUntilIdle()
         assertEquals(1, bridge.detectBeatsCalls)
 
@@ -170,7 +216,7 @@ class EditorViewModelTest {
     }
 
     @Test
-    fun winner_crop_clamps_black_void_and_midpoint_preserves_winner_on_early_beat_insert() = runTest(testDispatcher) {
+    fun winner_crop_allows_1x_pan_and_midpoint_preserves_winner_on_early_beat_insert() = runTest(testDispatcher) {
         val bridge = FakeCoreBridge()
         val repo = FileProjectRepository(tempFolder.newFolder("proj_crop"), bridge, ioDispatcher = testDispatcher)
         val settingsRepo = object : SettingsRepository {
@@ -185,6 +231,10 @@ class EditorViewModelTest {
         advanceUntilIdle()
         vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
         advanceUntilIdle()
+        attachAudio(vm)
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.ClearBeatMarkers)
+        advanceUntilIdle()
 
         // Add beat at 120 -> slots [0..120, 120..600]; mark second slot as Winner B
         vm.onEvent(EditorUiEvent.ScrubToFrame(120L))
@@ -194,12 +244,12 @@ class EditorViewModelTest {
         vm.onEvent(EditorUiEvent.AssignWinnerToSlot(secondId, BoxSide.B))
         advanceUntilIdle()
 
-        // Clamp crop at scale 1.0 -> pan must be forced to 0.0 (zero black void)
-        vm.onEvent(EditorUiEvent.UpdateWinnerCrop(secondId, CropTransform(1.0f, 0.8f, -0.8f)))
+        // 1-finger pan at 1.0x is preserved up to safe bounds (exact zero-black-bar clamp runs in Framing mapper)
+        vm.onEvent(EditorUiEvent.UpdateWinnerCrop(secondId, CropTransform(1.0f, 0.4f, -0.2f)))
         advanceUntilIdle()
-        val clamped1x = (vm.state.value.project!!.slots[1].kind as SlotKind.Winner).crop
-        assertEquals(0.0f, clamped1x.tx, 1e-5f)
-        assertEquals(0.0f, clamped1x.ty, 1e-5f)
+        val pan1x = (vm.state.value.project!!.slots[1].kind as SlotKind.Winner).crop
+        assertEquals(0.4f, pan1x.tx, 1e-5f)
+        assertEquals(-0.2f, pan1x.ty, 1e-5f)
 
         // Insert an earlier beat at frame 60 -> slots [0..60, 60..120, 120..600].
         vm.onEvent(EditorUiEvent.ScrubToFrame(60L))

@@ -7,9 +7,11 @@ import com.tenshieditor.app.core.HardwareCodecDetector
 import com.tenshieditor.app.data.ProjectRepository
 import com.tenshieditor.app.data.SettingsRepository
 import com.tenshieditor.core.AspectRatio
+import com.tenshieditor.core.BoxSide
 import com.tenshieditor.core.DeviceCapabilities
 import com.tenshieditor.core.Fps
 import com.tenshieditor.core.ProjectState
+import com.tenshieditor.core.SlotKind
 import com.tenshieditor.core.VideoCodec
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -29,6 +31,9 @@ data class ProjectCardUi(
     val durationLabel: String,
     val updatedAtEpochMs: Long,
     val boxCount: Int,
+    val previewClipAUri: String? = null,
+    val previewClipBUri: String? = null,
+    val previewIsSingleClip: Boolean = false,
 )
 
 @Immutable
@@ -188,6 +193,23 @@ class ProjectsViewModel(
         val totalSeconds = if (fpsInt > 0) totalFrames / fpsInt else 0L
         val minutes = totalSeconds / 60L
         val seconds = totalSeconds % 60L
+        val firstSlot = project.slots.firstOrNull()
+        val (previewA, previewB, singleClip) = when (val kind = firstSlot?.kind) {
+            is SlotKind.BoxSplit -> {
+                val box = project.boxes.firstOrNull { it.id == kind.boxId } ?: project.boxes.firstOrNull()
+                Triple(box?.clipA?.uri, box?.clipB?.uri, false)
+            }
+            is SlotKind.Winner -> {
+                val winnerUri = kind.overrideClip?.uri ?: project.boxes
+                    .firstOrNull { it.id == kind.inheritedFromBoxId }
+                    ?.let { if (kind.side == BoxSide.A) it.clipA.uri else it.clipB.uri }
+                Triple(winnerUri, null, true)
+            }
+            null -> {
+                val box = project.boxes.firstOrNull()
+                Triple(box?.clipA?.uri, box?.clipB?.uri, false)
+            }
+        }
         return ProjectCardUi(
             id = project.id,
             name = project.name,
@@ -199,6 +221,9 @@ class ProjectsViewModel(
             durationLabel = "%d:%02d".format(minutes, seconds),
             updatedAtEpochMs = project.updatedAtEpochMs,
             boxCount = project.boxes.size,
+            previewClipAUri = previewA?.takeIf { it.isNotBlank() },
+            previewClipBUri = previewB?.takeIf { it.isNotBlank() },
+            previewIsSingleClip = singleClip,
         )
     }
 }

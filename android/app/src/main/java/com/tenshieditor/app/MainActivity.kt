@@ -438,6 +438,9 @@ class MainActivity : ComponentActivity() {
             if (uri != null) {
                 takeReadPermission(uri)
                 lifecycleScope.launch {
+                    val audioName = resolveDisplayNameOffMainThread(uri)
+                        ?.substringBeforeLast('.')
+                        ?.ifBlank { null }
                     runCatching {
                         AudioPcmDecoder.decodeMonoPcm(applicationContext, uri)
                     }.onSuccess { decoded ->
@@ -448,6 +451,7 @@ class MainActivity : ComponentActivity() {
                                 pcmI16Le = decoded.pcmI16Le,
                                 sampleRate = decoded.sampleRate,
                                 durationUs = decoded.durationUs,
+                                displayName = audioName,
                             )
                         )
                     }.onFailure { err ->
@@ -459,6 +463,7 @@ class MainActivity : ComponentActivity() {
                                 pcmI16Le = ByteArray(0),
                                 sampleRate = 22_050,
                                 durationUs = durationUs,
+                                displayName = audioName,
                             )
                         )
                         editorViewModel.onEvent(
@@ -556,17 +561,18 @@ class MainActivity : ComponentActivity() {
             }
 
             ROUTE_MEDIA_PICKER -> {
+                val editorState by editorViewModel.state.collectAsStateWithLifecycle()
                 val hint = when (pickerMode) {
-                    PICKER_NEW_BOX_A -> "Destino: Nova Caixa • Passo 1/2: Clip A (Cima 50%)"
-                    PICKER_NEW_BOX_B -> "Destino: Nova Caixa • Passo 2/2: Clip B (Baixo 50%)"
+                    PICKER_NEW_BOX_A -> "Clip A (Cima)"
+                    PICKER_NEW_BOX_B -> "Clip B (Baixo)"
                     PICKER_REPLACE_BOX -> {
-                        val sideLabel = if (pickerSideName == BoxSide.A.name) "Clip A (Cima)" else "Clip B (Baixo)"
-                        "Destino: Trocar $sideLabel"
+                        if (pickerSideName == BoxSide.A.name) "Trocar Clip A" else "Trocar Clip B"
                     }
-                    else -> "Destino: Trocar clipe do ponto Vencedor"
+                    else -> "Trocar Vencedor"
                 }
                 MediaPickerScreen(
                     targetHint = hint,
+                    importedClips = editorState.importedClips,
                     onBack = { routeKind = ROUTE_EDITOR },
                     onImportFromSystemGallery = {
                         systemGalleryVideoLauncher.launch(arrayOf("video/mp4", "video/*"))

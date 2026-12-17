@@ -38,7 +38,7 @@ class FakeCoreBridge(
     private val serializedProjects = mutableMapOf<String, ProjectState>()
     var detectBeatsCalls: Int = 0
 
-    override fun version(): String = "0.3.0-test"
+    override fun version(): String = "0.4.0-test"
 
     override fun snapUsToFrame(timestampUs: Long, fps: Int): Long {
         if (timestampUs <= 0L || fps <= 0) return 0L
@@ -140,7 +140,7 @@ class FakeCoreBridge(
 
     override fun clampCropTransform(crop: CropTransform): CropTransform {
         val scale = if (crop.scale.isFinite()) crop.scale.coerceIn(1.0f, 4.0f) else 1.0f
-        val maxPan = (scale - 1.0f) * 0.5f
+        val maxPan = scale * 1.5f
         val tx = if (crop.tx.isFinite()) crop.tx.coerceIn(-maxPan, maxPan) else 0f
         val ty = if (crop.ty.isFinite()) crop.ty.coerceIn(-maxPan, maxPan) else 0f
         return CropTransform(scale = scale, tx = tx, ty = ty)
