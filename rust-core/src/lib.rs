@@ -9,6 +9,7 @@ pub mod beat_detector;
 pub mod beat_parser;
 pub mod error;
 pub mod mp4_inspector;
+pub mod timeline;
 
 uniffi::setup_scaffolding!();
 
