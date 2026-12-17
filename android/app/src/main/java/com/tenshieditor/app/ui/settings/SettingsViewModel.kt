@@ -37,7 +37,7 @@ data class SettingsUiState(
     val isCheckingUpdate: Boolean = false,
     val availableUpdate: UpdateInfo? = null,
     val updateStatusMessage: String? = null,
-    val appVersion: String = "0.2.0",
+    val appVersion: String = "0.3.0",
 )
 
 sealed interface SettingsUiEvent {
@@ -51,12 +51,14 @@ sealed interface SettingsUiEvent {
     data class SetCacheLimit(val preset: CacheLimitPreset) : SettingsUiEvent
     data object ClearCache : SettingsUiEvent
     data object CheckUpdate : SettingsUiEvent
+    data object OpenReleasePage : SettingsUiEvent
     data object DownloadAndInstallUpdate : SettingsUiEvent
     data object CopyDiagnostics : SettingsUiEvent
 }
 
 sealed interface SettingsUiEffect {
     data class CopyTextToClipboard(val label: String, val content: String) : SettingsUiEffect
+    data class OpenExternalUrl(val url: String) : SettingsUiEffect
     data class LaunchApkInstaller(val apkFile: File) : SettingsUiEffect
     data class ShowMessage(val message: String) : SettingsUiEffect
 }
@@ -116,7 +118,8 @@ class SettingsViewModel(
             }
             SettingsUiEvent.ClearCache -> clearCache()
             SettingsUiEvent.CheckUpdate -> checkUpdate()
-            SettingsUiEvent.DownloadAndInstallUpdate -> downloadAndInstall()
+            SettingsUiEvent.OpenReleasePage -> openReleasePage()
+            SettingsUiEvent.DownloadAndInstallUpdate -> openReleasePage()
             SettingsUiEvent.CopyDiagnostics -> copyDiagnostics()
         }
     }
@@ -175,6 +178,15 @@ class SettingsViewModel(
         }
     }
 
+    private fun openReleasePage() {
+        val info = _state.value.availableUpdate ?: return
+        val url = updater.buildReleasePageUrl(info)
+        viewModelScope.launch {
+            _effects.send(SettingsUiEffect.OpenExternalUrl(url))
+        }
+    }
+
+    @Suppress("unused")
     private fun downloadAndInstall() {
         val info = _state.value.availableUpdate ?: return
         viewModelScope.launch {

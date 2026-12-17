@@ -51,16 +51,16 @@ import com.tenshieditor.app.data.CacheLimitPreset
 import com.tenshieditor.app.data.PreviewQuality
 import com.tenshieditor.app.ui.theme.TenshiBackground
 import com.tenshieditor.app.ui.theme.TenshiBorder
+import com.tenshieditor.app.ui.theme.TenshiMonoStyle
 import com.tenshieditor.app.ui.theme.TenshiTextSecondary
 import com.tenshieditor.core.ExportProfile
 import com.tenshieditor.core.VideoCodec
-import java.io.File
 
 @Composable
 fun SettingsRoute(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
-    onInstallApk: (File) -> Unit,
+    onOpenReleaseUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -79,7 +79,8 @@ fun SettingsRoute(
                         context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     clipboard?.setPrimaryClip(ClipData.newPlainText(effect.label, effect.content))
                 }
-                is SettingsUiEffect.LaunchApkInstaller -> onInstallApk(effect.apkFile)
+                is SettingsUiEffect.OpenExternalUrl -> onOpenReleaseUrl(effect.url)
+                is SettingsUiEffect.LaunchApkInstaller -> Unit
                 is SettingsUiEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
             }
         }
@@ -278,7 +279,9 @@ fun SettingsScreenContent(
 
             OutlinedButton(
                 onClick = { onEvent(SettingsUiEvent.ClearCache) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
             ) {
                 Text("Limpar cache (nunca apaga projetos)")
             }
@@ -287,8 +290,8 @@ fun SettingsScreenContent(
             SectionTitle("Atualização e Sistema")
 
             Text(
-                text = "Versão atual: v${state.appVersion}",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "Versão atual: v${state.appVersion} · GitHub Releases",
+                style = TenshiMonoStyle,
                 color = TenshiTextSecondary,
             )
 
@@ -303,7 +306,7 @@ fun SettingsScreenContent(
             Button(
                 onClick = {
                     if (state.availableUpdate != null) {
-                        onEvent(SettingsUiEvent.DownloadAndInstallUpdate)
+                        onEvent(SettingsUiEvent.OpenReleasePage)
                     } else {
                         onEvent(SettingsUiEvent.CheckUpdate)
                     }
@@ -315,7 +318,7 @@ fun SettingsScreenContent(
             ) {
                 Text(
                     if (state.availableUpdate != null) {
-                        "Baixar e validar v${state.availableUpdate.version} (SHA-256)"
+                        "Abrir Release v${state.availableUpdate.version} no GitHub"
                     } else {
                         "Verificar atualização"
                     }
@@ -324,7 +327,9 @@ fun SettingsScreenContent(
 
             OutlinedButton(
                 onClick = { onEvent(SettingsUiEvent.CopyDiagnostics) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
             ) {
                 Text("Copiar diagnóstico mínimo")
             }
@@ -353,6 +358,7 @@ private fun ToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .toggleable(
                 value = checked,
                 role = Role.Switch,

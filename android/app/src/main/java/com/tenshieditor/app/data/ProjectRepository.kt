@@ -42,19 +42,23 @@ class FileProjectRepository(
     }
 
     override suspend fun listProjects(): List<ProjectState> = withContext(ioDispatcher) {
-        val files = projectsDir.listFiles { file ->
-            file.isFile && file.extension.equals("json", ignoreCase = true)
-        } ?: return@withContext emptyList()
+        writeMutex.withLock {
+            val files = projectsDir.listFiles { file ->
+                file.isFile && file.extension.equals("json", ignoreCase = true)
+            } ?: return@withLock emptyList()
 
-        files.mapNotNull { file ->
-            runCatching { coreBridge.deserializeProjectJson(file.readText()) }.getOrNull()
-        }.sortedByDescending { it.updatedAtEpochMs }
+            files.mapNotNull { file ->
+                runCatching { coreBridge.deserializeProjectJson(file.readText()) }.getOrNull()
+            }.sortedByDescending { it.updatedAtEpochMs }
+        }
     }
 
     override suspend fun getProject(id: String): ProjectState? = withContext(ioDispatcher) {
-        val file = projectFile(id)
-        if (!file.exists()) return@withContext null
-        runCatching { coreBridge.deserializeProjectJson(file.readText()) }.getOrNull()
+        writeMutex.withLock {
+            val file = projectFile(id)
+            if (!file.exists()) return@withLock null
+            runCatching { coreBridge.deserializeProjectJson(file.readText()) }.getOrNull()
+        }
     }
 
     override suspend fun createProject(
@@ -66,7 +70,7 @@ class FileProjectRepository(
         val existingCount = listProjects().size
         val resolvedName = name.trim().ifEmpty { "Projeto ${existingCount + 1}" }
         val project = ProjectState(
-            schemaVersion = 2u,
+            schemaVersion = 3u,
             id = UUID.randomUUID().toString(),
             name = resolvedName,
             aspectRatio = aspectRatio,

@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 @Immutable
 data class PreviewRenderState(
@@ -65,6 +66,10 @@ class PreviewPlayer(
     private var videoSizeA: VideoSize = VideoSize.UNKNOWN
     private var videoSizeB: VideoSize = VideoSize.UNKNOWN
     private var activeCropA: CropTransform = CropTransform(1f, 0f, 0f)
+    private var activeBoxCropYA: Float? = null
+    private var activeBoxCropYB: Float = 0f
+    private var currentSpeedA: Float = 1f
+    private var currentSpeedB: Float = 1f
 
     private var lastScrubSeekMs: Long = 0L
     private var isScrubbingMode: Boolean = false
@@ -160,14 +165,35 @@ class PreviewPlayer(
                     return
                 }
                 activeCropA = CropTransform(1f, 0f, 0f)
-                val targetAMs = loopOrClampMs(slotOffsetMs, box.clipA.durationUs)
-                val targetBMs = loopOrClampMs(slotOffsetMs, box.clipB.durationUs)
+                activeBoxCropYA = box.clipACropY
+                activeBoxCropYB = box.clipBCropY
+
+                val speedA = box.clipASpeed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
+                val speedB = box.clipBSpeed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
+                val slipAMs = (box.clipASlipFrame.coerceAtLeast(0L) * 1_000L) / safeFps
+                val slipBMs = (box.clipBSlipFrame.coerceAtLeast(0L) * 1_000L) / safeFps
+                val targetAMs = loopOrClampMs(
+                    slipAMs + (slotOffsetMs * speedA).roundToLong(),
+                    box.clipA.durationUs,
+                )
+                val targetBMs = loopOrClampMs(
+                    slipBMs + (slotOffsetMs * speedB).roundToLong(),
+                    box.clipB.durationUs,
+                )
 
                 val pA = ensureVideoPlayerA()
                 val pB = ensureVideoPlayerB()
                 if (scrubChanged) {
                     pA.setSeekParameters(seekParams)
                     pB.setSeekParameters(seekParams)
+                }
+                if (abs(currentSpeedA - speedA) > 0.005f) {
+                    currentSpeedA = speedA
+                    pA.setPlaybackSpeed(speedA)
+                }
+                if (abs(currentSpeedB - speedB) > 0.005f) {
+                    currentSpeedB = speedB
+                    pB.setPlaybackSpeed(speedB)
                 }
 
                 val uriAChanged = prepareVideoPlayer(pA, box.clipA.uri, isSlotA = true)
@@ -200,12 +226,21 @@ class PreviewPlayer(
                     return
                 }
                 activeCropA = kind.crop
+                activeBoxCropYA = null
+                val speed = kind.speed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
                 val slipMs = (kind.slipFrame.coerceAtLeast(0L) * 1_000L) / safeFps
-                val targetAMs = loopOrClampMs(slipMs + slotOffsetMs, clip.durationUs)
+                val targetAMs = loopOrClampMs(
+                    slipMs + (slotOffsetMs * speed).roundToLong(),
+                    clip.durationUs,
+                )
 
                 val pA = ensureVideoPlayerA()
                 if (scrubChanged) {
                     pA.setSeekParameters(seekParams)
+                }
+                if (abs(currentSpeedA - speed) > 0.005f) {
+                    currentSpeedA = speed
+                    pA.setPlaybackSpeed(speed)
                 }
 
                 val uriAChanged = prepareVideoPlayer(pA, clip.uri, isSlotA = true)
@@ -299,6 +334,7 @@ class PreviewPlayer(
         videoPlayerA = null
         currentVideoUriA = null
         videoSizeA = VideoSize.UNKNOWN
+        currentSpeedA = 1f
 
         videoPlayerB?.let { p ->
             textureViewB?.let { p.clearVideoTextureView(it) }
@@ -307,6 +343,7 @@ class PreviewPlayer(
         videoPlayerB = null
         currentVideoUriB = null
         videoSizeB = VideoSize.UNKNOWN
+        currentSpeedB = 1f
 
         audioPlayer?.release()
         audioPlayer = null
@@ -436,19 +473,28 @@ class PreviewPlayer(
 
     private fun applyTransformA() {
         val view = textureViewA ?: return
-        applySlotVideoTransform(
-            textureView = view,
-            videoSize = videoSizeA,
-            crop = activeCropA,
-        )
+        val boxCropY = activeBoxCropYA
+        if (boxCropY != null) {
+            applyBoxSlotVideoTransform(
+                textureView = view,
+                videoSize = videoSizeA,
+                cropY = boxCropY,
+            )
+        } else {
+            applySlotVideoTransform(
+                textureView = view,
+                videoSize = videoSizeA,
+                crop = activeCropA,
+            )
+        }
     }
 
     private fun applyTransformB() {
         val view = textureViewB ?: return
-        applySlotVideoTransform(
+        applyBoxSlotVideoTransform(
             textureView = view,
             videoSize = videoSizeB,
-            crop = CropTransform(1f, 0f, 0f),
+            cropY = activeBoxCropYB,
         )
     }
 
@@ -497,6 +543,39 @@ class PreviewPlayer(
                 setScale(cropScaleX, cropScaleY, viewW / 2f, viewH / 2f)
                 postScale(safeScale, safeScale, viewW / 2f, viewH / 2f)
                 postTranslate(safeTx * viewW, safeTy * viewH)
+            }
+            textureView.setTransform(matrix)
+        }
+
+        /**
+         * Applies exact center-crop + vertical framing (`cropY in [-0.5, 0.5]`) inside a 50%
+         * Top/Bottom Box slot, sharing [GeometryTransformMapper.computeBoxSlotFraming] 1:1 with
+         * [SlotCenterCropToCanvasEffect].
+         */
+        fun applyBoxSlotVideoTransform(
+            textureView: TextureView,
+            videoSize: VideoSize,
+            cropY: Float,
+        ) {
+            val viewW = textureView.width.toFloat()
+            val viewH = textureView.height.toFloat()
+            val videoW = videoSize.width
+            val videoH = videoSize.height
+            if (viewW <= 0f || viewH <= 0f || videoW <= 0 || videoH <= 0) return
+
+            val viewAspect = viewW / viewH
+            val pixelRatio = videoSize.pixelWidthHeightRatio.takeIf { it.isFinite() && it > 0f } ?: 1f
+            val videoAspect = (videoW.toFloat() * pixelRatio) / videoH.toFloat()
+
+            val framing = GeometryTransformMapper.computeBoxSlotFraming(
+                sourceAspect = videoAspect,
+                slotAspect = viewAspect,
+                cropY = cropY,
+            )
+
+            val matrix = Matrix().apply {
+                setScale(framing.scaleX, framing.scaleY, viewW / 2f, viewH / 2f)
+                postTranslate(0f, framing.translateYFraction * viewH)
             }
             textureView.setTransform(matrix)
         }

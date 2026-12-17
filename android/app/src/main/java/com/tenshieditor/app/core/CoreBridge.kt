@@ -10,15 +10,18 @@ import com.tenshieditor.core.ExportProfile
 import com.tenshieditor.core.Mp4Metadata
 import com.tenshieditor.core.ParsedBeatSheet
 import com.tenshieditor.core.ProjectState
-import com.tenshieditor.core.SplitAxis
 import com.tenshieditor.core.TimelineSlot
 import com.tenshieditor.core.UpdateInfo
 import com.tenshieditor.core.coreVersion
 import com.tenshieditor.core.ffiBuildContiguousSlotsFromBeats
 import com.tenshieditor.core.ffiBuildExportPlan
+import com.tenshieditor.core.ffiClampBoxCropY
+import com.tenshieditor.core.ffiClampClipSpeed
 import com.tenshieditor.core.ffiClampCropTransform
 import com.tenshieditor.core.ffiClampSlipFrame
+import com.tenshieditor.core.ffiClampSlipFrameWithSpeed
 import com.tenshieditor.core.ffiComputeBoxSplitRects
+import com.tenshieditor.core.ffiComputeConsumedSourceUs
 import com.tenshieditor.core.ffiComputeWaveformPeaks
 import com.tenshieditor.core.ffiComputeWaveformPeaksI16Bytes
 import com.tenshieditor.core.ffiDeserializeProjectJson
@@ -50,9 +53,19 @@ interface CoreBridge {
     fun computeWaveformPeaks(monoSamples: List<Float>, bucketCount: Int): List<Float>
     fun computeWaveformPeaksI16Bytes(pcmI16Le: ByteArray, bucketCount: Int): List<Float>
     fun inspectMp4File(path: String): Mp4Metadata
-    fun computeBoxSplitRects(canvasW: Int, canvasH: Int, axis: SplitAxis): BoxSplitGeometry
+    fun computeBoxSplitRects(canvasW: Int, canvasH: Int): BoxSplitGeometry
+    fun clampClipSpeed(speed: Float): Float
+    fun clampBoxCropY(cropY: Float): Float
+    fun computeConsumedSourceUs(slotDurationUs: Long, speed: Float): Long
     fun clampCropTransform(crop: CropTransform): CropTransform
     fun clampSlipFrame(requestedSlip: Long, clipDurationUs: Long, slotFrames: Long, fps: Int): Long
+    fun clampSlipFrameWithSpeed(
+        requestedSlip: Long,
+        clipDurationUs: Long,
+        slotFrames: Long,
+        fps: Int,
+        speed: Float,
+    ): Long
     fun buildContiguousSlotsFromBeats(
         beatFrames: List<Long>,
         totalFrames: Long,
@@ -107,8 +120,14 @@ class UniFfiCoreBridge : CoreBridge {
     override fun computeBoxSplitRects(
         canvasW: Int,
         canvasH: Int,
-        axis: SplitAxis,
-    ): BoxSplitGeometry = ffiComputeBoxSplitRects(canvasW.toUInt(), canvasH.toUInt(), axis)
+    ): BoxSplitGeometry = ffiComputeBoxSplitRects(canvasW.toUInt(), canvasH.toUInt())
+
+    override fun clampClipSpeed(speed: Float): Float = ffiClampClipSpeed(speed)
+
+    override fun clampBoxCropY(cropY: Float): Float = ffiClampBoxCropY(cropY)
+
+    override fun computeConsumedSourceUs(slotDurationUs: Long, speed: Float): Long =
+        ffiComputeConsumedSourceUs(slotDurationUs, speed)
 
     override fun clampCropTransform(crop: CropTransform): CropTransform =
         ffiClampCropTransform(crop)
@@ -119,6 +138,14 @@ class UniFfiCoreBridge : CoreBridge {
         slotFrames: Long,
         fps: Int,
     ): Long = ffiClampSlipFrame(requestedSlip, clipDurationUs, slotFrames, fps.toUInt())
+
+    override fun clampSlipFrameWithSpeed(
+        requestedSlip: Long,
+        clipDurationUs: Long,
+        slotFrames: Long,
+        fps: Int,
+        speed: Float,
+    ): Long = ffiClampSlipFrameWithSpeed(requestedSlip, clipDurationUs, slotFrames, fps.toUInt(), speed)
 
     override fun buildContiguousSlotsFromBeats(
         beatFrames: List<Long>,

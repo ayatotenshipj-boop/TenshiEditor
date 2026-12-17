@@ -10,7 +10,6 @@ import com.tenshieditor.core.ClipRef
 import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.Fps
 import com.tenshieditor.core.SlotKind
-import com.tenshieditor.core.SplitAxis
 import com.tenshieditor.core.VideoCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -53,6 +52,7 @@ class EditorViewModelTest {
     private fun clip(id: String) = ClipRef(
         id = id,
         uri = "content://video/$id",
+        displayName = "Clip $id",
         durationUs = 5_000_000L,
         width = 1920u,
         height = 1080u,
@@ -61,7 +61,7 @@ class EditorViewModelTest {
     )
 
     @Test
-    fun box_defaults_to_top_bottom_and_supports_inheritance_and_isolated_override() = runTest(testDispatcher) {
+    fun box_supports_speed_slip_crop_y_inheritance_isolated_override_and_undo() = runTest(testDispatcher) {
         val bridge = FakeCoreBridge()
         val repo = FileProjectRepository(tempFolder.newFolder("proj_editor"), bridge, ioDispatcher = testDispatcher)
         val settingsRepo = object : SettingsRepository {
@@ -79,12 +79,14 @@ class EditorViewModelTest {
         advanceUntilIdle()
 
         val box = vm.state.value.project!!.boxes.first()
-        assertEquals(SplitAxis.TOP_BOTTOM, box.splitAxis)
+        assertEquals(1.0f, box.clipASpeed, 1e-5f)
 
-        // Toggle quick split axis to LeftRight
-        vm.onEvent(EditorUiEvent.ToggleBoxSplitAxis(box.id))
+        // Update Clip A slip, speed (1.5x), and vertical cropY (-0.25)
+        vm.onEvent(EditorUiEvent.UpdateBoxClipTrimSpeed(box.id, BoxSide.A, 15L, 1.5f, -0.25f))
         advanceUntilIdle()
-        assertEquals(SplitAxis.LEFT_RIGHT, vm.state.value.project!!.boxes.first().splitAxis)
+        val tunedBox = vm.state.value.project!!.boxes.first()
+        assertEquals(1.5f, tunedBox.clipASpeed, 1e-5f)
+        assertEquals(-0.25f, tunedBox.clipACropY, 1e-5f)
 
         // Add beat via tap-to-sync at frame 60 -> creates 2 contiguous slots (0..60, 60..600)
         vm.onEvent(EditorUiEvent.ScrubToFrame(60L))
@@ -101,12 +103,26 @@ class EditorViewModelTest {
         assertEquals(BoxSide.A, winner.side)
         assertNull(winner.overrideClip)
 
+        // Adjust Winner speed to 2.0x
+        vm.onEvent(EditorUiEvent.UpdateWinnerTrimSpeed(secondSlotId, 10L, 2.0f))
+        advanceUntilIdle()
+        val fastWinner = vm.state.value.project!!.slots[1].kind as SlotKind.Winner
+        assertEquals(2.0f, fastWinner.speed, 1e-5f)
+
         // Override clip ONLY on this point -> Caixa 1 clip_a remains "a1"
         vm.onEvent(EditorUiEvent.OverrideWinnerClip(secondSlotId, clip("custom-99")))
         advanceUntilIdle()
         val updatedWinner = vm.state.value.project!!.slots[1].kind as SlotKind.Winner
         assertEquals("custom-99", updatedWinner.overrideClip?.id)
         assertEquals("a1", vm.state.value.project!!.boxes.first().clipA.id)
+
+        // General Undo reverts the override cleanly
+        assertTrue(vm.state.value.canUndo)
+        vm.onEvent(EditorUiEvent.Undo)
+        advanceUntilIdle()
+        val revertedWinner = vm.state.value.project!!.slots[1].kind as SlotKind.Winner
+        assertNull(revertedWinner.overrideClip)
+        assertEquals(2.0f, revertedWinner.speed, 1e-5f)
 
         // Undo tap-to-sync removes frame 60
         vm.onEvent(EditorUiEvent.UndoLastTapSync)
@@ -186,7 +202,6 @@ class EditorViewModelTest {
         assertEquals(0.0f, clamped1x.ty, 1e-5f)
 
         // Insert an earlier beat at frame 60 -> slots [0..60, 60..120, 120..600].
-        // Winner B must stay on [120..600] (index 2), NOT shift onto [60..120]!
         vm.onEvent(EditorUiEvent.ScrubToFrame(60L))
         vm.onEvent(EditorUiEvent.TapSyncAtCurrentFrame)
         advanceUntilIdle()

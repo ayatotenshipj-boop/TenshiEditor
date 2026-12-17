@@ -17,6 +17,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
@@ -33,6 +34,8 @@ import com.tenshieditor.core.ExportPlan
 import com.tenshieditor.core.ExportSlotKind
 import com.tenshieditor.core.VideoCodec
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
 interface VideoExportRunner {
     fun startExport(
@@ -58,16 +61,24 @@ class SlotCenterCropToCanvasEffect(
     private val slotHeight: Int,
     private val canvasWidth: Int,
     private val canvasHeight: Int,
+    private val cropY: Float = 0f,
 ) : MatrixTransformation {
     private val matrix = Matrix()
 
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
         val inAspect = inputWidth.toFloat() / inputHeight.coerceAtLeast(1).toFloat()
         val slotAspect = slotWidth.toFloat() / slotHeight.coerceAtLeast(1).toFloat()
-        val sx = if (inAspect > slotAspect) inAspect / slotAspect else 1f
-        val sy = if (inAspect < slotAspect) slotAspect / inAspect else 1f
+        val framing = GeometryTransformMapper.computeBoxSlotFraming(
+            sourceAspect = inAspect,
+            slotAspect = slotAspect,
+            cropY = cropY,
+        )
         matrix.reset()
-        matrix.setScale(sx, sy)
+        matrix.setScale(framing.scaleX, framing.scaleY)
+        // Android Y-down fraction -> OpenGL NDC Y-up span (2.0).
+        if (abs(framing.translateYFraction) > 0.0001f) {
+            matrix.postTranslate(0f, -framing.translateYFraction * 2f)
+        }
         return Size(canvasWidth, canvasHeight)
     }
 
@@ -217,6 +228,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         startUs = kind.slipUs.coerceAtLeast(0L),
                         targetDurationUs = slotDurationUs,
                         clipDurationUs = kind.clipDurationUs,
+                        speed = kind.speed,
                         removeAudio = removeClipAudio,
                         effects = effects,
                     )
@@ -234,28 +246,32 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         slotHeight = rectA.height.toInt(),
                         canvasWidth = width,
                         canvasHeight = height,
+                        cropY = kind.clipACropY,
                     )
                     val cropEffectB = SlotCenterCropToCanvasEffect(
                         slotWidth = rectB.width.toInt(),
                         slotHeight = rectB.height.toInt(),
                         canvasWidth = width,
                         canvasHeight = height,
+                        cropY = kind.clipBCropY,
                     )
 
                     primaryTrackItems += buildExactDurationClipItems(
                         uri = kind.clipAUri,
-                        startUs = 0L,
+                        startUs = kind.clipASlipUs.coerceAtLeast(0L),
                         targetDurationUs = slotDurationUs,
                         clipDurationUs = kind.clipADurationUs,
+                        speed = kind.clipASpeed,
                         removeAudio = removeClipAudio,
                         effects = listOf(cropEffectA),
                     )
 
                     val clipBItems = buildExactDurationClipItems(
                         uri = kind.clipBUri,
-                        startUs = 0L,
+                        startUs = kind.clipBSlipUs.coerceAtLeast(0L),
                         targetDurationUs = slotDurationUs,
                         clipDurationUs = kind.clipBDurationUs,
+                        speed = kind.clipBSpeed,
                         removeAudio = true,
                         effects = listOf(cropEffectB),
                     )
@@ -310,44 +326,66 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
     }
 
     /**
-     * Emits one or more microsecond-clipped [EditedMediaItem]s whose exact combined duration
-     * equals [targetDurationUs], looping seamlessly if the source clip is shorter than the slot.
+     * Emits one or more microsecond-clipped [EditedMediaItem]s whose exact combined output duration
+     * equals [targetDurationUs] at playback [speed] (`0.25x..4.00x`), looping seamlessly if the
+     * source clip is shorter than the required source span.
      */
     private fun buildExactDurationClipItems(
         uri: String,
         startUs: Long,
         targetDurationUs: Long,
         clipDurationUs: Long,
+        speed: Float,
         removeAudio: Boolean,
         effects: List<Effect>,
     ): List<EditedMediaItem> {
         val safeTargetUs = targetDurationUs.coerceAtLeast(16_667L)
-        val safeClipDurUs = clipDurationUs.takeIf { it > 0L } ?: (startUs + safeTargetUs)
+        val safeSpeed = speed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1.0f
+        val hasSpeedChange = abs(safeSpeed - 1.0f) > 0.005f
+        val requiredSourceUs = (safeTargetUs.toDouble() * safeSpeed.toDouble())
+            .roundToLong()
+            .coerceAtLeast(16_667L)
+        val safeClipDurUs = clipDurationUs.takeIf { it > 0L } ?: (startUs + requiredSourceUs)
+        val effectiveEffects = if (hasSpeedChange) {
+            effects + SpeedChangeEffect(safeSpeed)
+        } else {
+            effects
+        }
+        val muteClipAudio = removeAudio || hasSpeedChange
+
         val items = mutableListOf<EditedMediaItem>()
-        var remainingUs = safeTargetUs
+        var remainingOutputUs = safeTargetUs
         var cursorStartUs = startUs.coerceIn(0L, (safeClipDurUs - 1L).coerceAtLeast(0L))
 
-        while (remainingUs > 0L) {
-            if (items.isNotEmpty() && remainingUs < 16_667L) break
-            if ((safeClipDurUs - cursorStartUs) < 16_667L && safeClipDurUs >= 16_667L) {
+        while (remainingOutputUs > 0L) {
+            if (items.isNotEmpty() && remainingOutputUs < 16_667L) break
+            val minSourceSpanUs = (16_667.0 * safeSpeed.toDouble()).roundToLong().coerceAtLeast(4_000L)
+            if ((safeClipDurUs - cursorStartUs) < minSourceSpanUs && safeClipDurUs >= minSourceSpanUs) {
                 cursorStartUs = 0L
             }
-            val availableUs = (safeClipDurUs - cursorStartUs).coerceAtLeast(16_667L)
-            val segmentUs = minOf(remainingUs, availableUs)
+            val neededSourceUs = (remainingOutputUs.toDouble() * safeSpeed.toDouble())
+                .roundToLong()
+                .coerceAtLeast(minSourceSpanUs)
+            val availableSourceUs = (safeClipDurUs - cursorStartUs).coerceAtLeast(minSourceSpanUs)
+            val segmentSourceUs = minOf(neededSourceUs, availableSourceUs)
+            val segmentOutputUs = (segmentSourceUs.toDouble() / safeSpeed.toDouble())
+                .roundToLong()
+                .coerceAtLeast(1L)
+
             val mediaItem = MediaItem.Builder()
                 .setUri(Uri.parse(uri))
                 .setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
                         .setStartPositionUs(cursorStartUs)
-                        .setEndPositionUs(cursorStartUs + segmentUs)
+                        .setEndPositionUs(cursorStartUs + segmentSourceUs)
                         .build()
                 )
                 .build()
             items += EditedMediaItem.Builder(mediaItem)
-                .setRemoveAudio(removeAudio)
-                .setEffects(Effects(emptyList(), effects))
+                .setRemoveAudio(muteClipAudio)
+                .setEffects(Effects(emptyList(), effectiveEffects))
                 .build()
-            remainingUs -= segmentUs
+            remainingOutputUs = (remainingOutputUs - segmentOutputUs).coerceAtLeast(0L)
             cursorStartUs = 0L
         }
         return items

@@ -753,6 +753,14 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -774,11 +782,19 @@ fun uniffi_tenshi_core_checksum_func_ffi_build_contiguous_slots_from_beats(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_build_export_plan(
 ): Short
+fun uniffi_tenshi_core_checksum_func_ffi_clamp_box_crop_y(
+): Short
+fun uniffi_tenshi_core_checksum_func_ffi_clamp_clip_speed(
+): Short
 fun uniffi_tenshi_core_checksum_func_ffi_clamp_crop_transform(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_clamp_slip_frame(
 ): Short
+fun uniffi_tenshi_core_checksum_func_ffi_clamp_slip_frame_with_speed(
+): Short
 fun uniffi_tenshi_core_checksum_func_ffi_compute_box_split_rects(
+): Short
+fun uniffi_tenshi_core_checksum_func_ffi_compute_consumed_source_us(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_compute_waveform_peaks(
 ): Short
@@ -861,12 +877,20 @@ fun uniffi_tenshi_core_fn_func_ffi_build_contiguous_slots_from_beats(`beatFrames
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_build_export_plan(`project`: RustBuffer.ByValue,`caps`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_tenshi_core_fn_func_ffi_clamp_box_crop_y(`cropY`: Float,uniffi_out_err: UniffiRustCallStatus, 
+): Float
+fun uniffi_tenshi_core_fn_func_ffi_clamp_clip_speed(`speed`: Float,uniffi_out_err: UniffiRustCallStatus, 
+): Float
 fun uniffi_tenshi_core_fn_func_ffi_clamp_crop_transform(`crop`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_clamp_slip_frame(`requestedSlip`: Long,`clipDurationUs`: Long,`slotFrames`: Long,`fps`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
-fun uniffi_tenshi_core_fn_func_ffi_compute_box_split_rects(`canvasW`: Int,`canvasH`: Int,`axis`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_tenshi_core_fn_func_ffi_clamp_slip_frame_with_speed(`requestedSlip`: Long,`clipDurationUs`: Long,`slotFrames`: Long,`fps`: Int,`speed`: Float,uniffi_out_err: UniffiRustCallStatus, 
+): Long
+fun uniffi_tenshi_core_fn_func_ffi_compute_box_split_rects(`canvasW`: Int,`canvasH`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_tenshi_core_fn_func_ffi_compute_consumed_source_us(`slotDurationUs`: Long,`speed`: Float,uniffi_out_err: UniffiRustCallStatus, 
+): Long
 fun uniffi_tenshi_core_fn_func_ffi_compute_waveform_peaks(`monoSamples`: RustBuffer.ByValue,`bucketCount`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_compute_waveform_peaks_i16_bytes(`pcmI16Le`: RustBuffer.ByValue,`bucketCount`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -1032,13 +1056,25 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_tenshi_core_checksum_func_ffi_build_export_plan() != 60451.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_clamp_box_crop_y() != 21974.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_clamp_clip_speed() != 42257.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_clamp_crop_transform() != 46433.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_clamp_slip_frame() != 2763.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_box_split_rects() != 17618.toShort()) {
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_clamp_slip_frame_with_speed() != 1875.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_box_split_rects() != 287.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_consumed_source_us() != 53082.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_waveform_peaks() != 54682.toShort()) {
@@ -1458,12 +1494,21 @@ public object FfiConverterTypeBoxSplitGeometry: FfiConverterRustBuffer<BoxSplitG
 
 
 
+/**
+ * Top (50%, Clip A) / Bottom (50%, Clip B) WIS split box.
+ * Strictly vertical Top/Bottom split — no Left/Right axis exists.
+ */
 data class ClipBox (
     var `id`: kotlin.String, 
     var `name`: kotlin.String, 
     var `clipA`: ClipRef, 
     var `clipB`: ClipRef, 
-    var `splitAxis`: SplitAxis
+    var `clipASlipFrame`: kotlin.Long, 
+    var `clipASpeed`: kotlin.Float, 
+    var `clipACropY`: kotlin.Float, 
+    var `clipBSlipFrame`: kotlin.Long, 
+    var `clipBSpeed`: kotlin.Float, 
+    var `clipBCropY`: kotlin.Float
 ) {
     
     companion object
@@ -1479,7 +1524,12 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
             FfiConverterString.read(buf),
             FfiConverterTypeClipRef.read(buf),
             FfiConverterTypeClipRef.read(buf),
-            FfiConverterTypeSplitAxis.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
         )
     }
 
@@ -1488,7 +1538,12 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterTypeClipRef.allocationSize(value.`clipA`) +
             FfiConverterTypeClipRef.allocationSize(value.`clipB`) +
-            FfiConverterTypeSplitAxis.allocationSize(value.`splitAxis`)
+            FfiConverterLong.allocationSize(value.`clipASlipFrame`) +
+            FfiConverterFloat.allocationSize(value.`clipASpeed`) +
+            FfiConverterFloat.allocationSize(value.`clipACropY`) +
+            FfiConverterLong.allocationSize(value.`clipBSlipFrame`) +
+            FfiConverterFloat.allocationSize(value.`clipBSpeed`) +
+            FfiConverterFloat.allocationSize(value.`clipBCropY`)
     )
 
     override fun write(value: ClipBox, buf: ByteBuffer) {
@@ -1496,7 +1551,12 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
             FfiConverterString.write(value.`name`, buf)
             FfiConverterTypeClipRef.write(value.`clipA`, buf)
             FfiConverterTypeClipRef.write(value.`clipB`, buf)
-            FfiConverterTypeSplitAxis.write(value.`splitAxis`, buf)
+            FfiConverterLong.write(value.`clipASlipFrame`, buf)
+            FfiConverterFloat.write(value.`clipASpeed`, buf)
+            FfiConverterFloat.write(value.`clipACropY`, buf)
+            FfiConverterLong.write(value.`clipBSlipFrame`, buf)
+            FfiConverterFloat.write(value.`clipBSpeed`, buf)
+            FfiConverterFloat.write(value.`clipBCropY`, buf)
     }
 }
 
@@ -1505,6 +1565,7 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
 data class ClipRef (
     var `id`: kotlin.String, 
     var `uri`: kotlin.String, 
+    var `displayName`: kotlin.String, 
     var `durationUs`: kotlin.Long, 
     var `width`: kotlin.UInt, 
     var `height`: kotlin.UInt, 
@@ -1523,6 +1584,7 @@ public object FfiConverterTypeClipRef: FfiConverterRustBuffer<ClipRef> {
         return ClipRef(
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
@@ -1534,6 +1596,7 @@ public object FfiConverterTypeClipRef: FfiConverterRustBuffer<ClipRef> {
     override fun allocationSize(value: ClipRef) = (
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`uri`) +
+            FfiConverterString.allocationSize(value.`displayName`) +
             FfiConverterLong.allocationSize(value.`durationUs`) +
             FfiConverterUInt.allocationSize(value.`width`) +
             FfiConverterUInt.allocationSize(value.`height`) +
@@ -1544,6 +1607,7 @@ public object FfiConverterTypeClipRef: FfiConverterRustBuffer<ClipRef> {
     override fun write(value: ClipRef, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`uri`, buf)
+            FfiConverterString.write(value.`displayName`, buf)
             FfiConverterLong.write(value.`durationUs`, buf)
             FfiConverterUInt.write(value.`width`, buf)
             FfiConverterUInt.write(value.`height`, buf)
@@ -2406,8 +2470,14 @@ sealed class ExportSlotKind {
     data class BoxSplit(
         val `clipAUri`: kotlin.String, 
         val `clipADurationUs`: kotlin.Long, 
+        val `clipASlipUs`: kotlin.Long, 
+        val `clipASpeed`: kotlin.Float, 
+        val `clipACropY`: kotlin.Float, 
         val `clipBUri`: kotlin.String, 
         val `clipBDurationUs`: kotlin.Long, 
+        val `clipBSlipUs`: kotlin.Long, 
+        val `clipBSpeed`: kotlin.Float, 
+        val `clipBCropY`: kotlin.Float, 
         val `geometry`: BoxSplitGeometry) : ExportSlotKind() {
         companion object
     }
@@ -2416,6 +2486,7 @@ sealed class ExportSlotKind {
         val `clipUri`: kotlin.String, 
         val `clipDurationUs`: kotlin.Long, 
         val `slipUs`: kotlin.Long, 
+        val `speed`: kotlin.Float, 
         val `crop`: CropTransform) : ExportSlotKind() {
         companion object
     }
@@ -2434,14 +2505,21 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
             1 -> ExportSlotKind.BoxSplit(
                 FfiConverterString.read(buf),
                 FfiConverterLong.read(buf),
+                FfiConverterLong.read(buf),
+                FfiConverterFloat.read(buf),
+                FfiConverterFloat.read(buf),
                 FfiConverterString.read(buf),
                 FfiConverterLong.read(buf),
+                FfiConverterLong.read(buf),
+                FfiConverterFloat.read(buf),
+                FfiConverterFloat.read(buf),
                 FfiConverterTypeBoxSplitGeometry.read(buf),
                 )
             2 -> ExportSlotKind.Winner(
                 FfiConverterString.read(buf),
                 FfiConverterLong.read(buf),
                 FfiConverterLong.read(buf),
+                FfiConverterFloat.read(buf),
                 FfiConverterTypeCropTransform.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
@@ -2455,8 +2533,14 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 4UL
                 + FfiConverterString.allocationSize(value.`clipAUri`)
                 + FfiConverterLong.allocationSize(value.`clipADurationUs`)
+                + FfiConverterLong.allocationSize(value.`clipASlipUs`)
+                + FfiConverterFloat.allocationSize(value.`clipASpeed`)
+                + FfiConverterFloat.allocationSize(value.`clipACropY`)
                 + FfiConverterString.allocationSize(value.`clipBUri`)
                 + FfiConverterLong.allocationSize(value.`clipBDurationUs`)
+                + FfiConverterLong.allocationSize(value.`clipBSlipUs`)
+                + FfiConverterFloat.allocationSize(value.`clipBSpeed`)
+                + FfiConverterFloat.allocationSize(value.`clipBCropY`)
                 + FfiConverterTypeBoxSplitGeometry.allocationSize(value.`geometry`)
             )
         }
@@ -2467,6 +2551,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 + FfiConverterString.allocationSize(value.`clipUri`)
                 + FfiConverterLong.allocationSize(value.`clipDurationUs`)
                 + FfiConverterLong.allocationSize(value.`slipUs`)
+                + FfiConverterFloat.allocationSize(value.`speed`)
                 + FfiConverterTypeCropTransform.allocationSize(value.`crop`)
             )
         }
@@ -2478,8 +2563,14 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 buf.putInt(1)
                 FfiConverterString.write(value.`clipAUri`, buf)
                 FfiConverterLong.write(value.`clipADurationUs`, buf)
+                FfiConverterLong.write(value.`clipASlipUs`, buf)
+                FfiConverterFloat.write(value.`clipASpeed`, buf)
+                FfiConverterFloat.write(value.`clipACropY`, buf)
                 FfiConverterString.write(value.`clipBUri`, buf)
                 FfiConverterLong.write(value.`clipBDurationUs`, buf)
+                FfiConverterLong.write(value.`clipBSlipUs`, buf)
+                FfiConverterFloat.write(value.`clipBSpeed`, buf)
+                FfiConverterFloat.write(value.`clipBCropY`, buf)
                 FfiConverterTypeBoxSplitGeometry.write(value.`geometry`, buf)
                 Unit
             }
@@ -2488,6 +2579,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterString.write(value.`clipUri`, buf)
                 FfiConverterLong.write(value.`clipDurationUs`, buf)
                 FfiConverterLong.write(value.`slipUs`, buf)
+                FfiConverterFloat.write(value.`speed`, buf)
                 FfiConverterTypeCropTransform.write(value.`crop`, buf)
                 Unit
             }
@@ -2571,6 +2663,7 @@ sealed class SlotKind {
         val `side`: BoxSide, 
         val `overrideClip`: ClipRef?, 
         val `slipFrame`: kotlin.Long, 
+        val `speed`: kotlin.Float, 
         val `crop`: CropTransform) : SlotKind() {
         companion object
     }
@@ -2594,6 +2687,7 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 FfiConverterTypeBoxSide.read(buf),
                 FfiConverterOptionalTypeClipRef.read(buf),
                 FfiConverterLong.read(buf),
+                FfiConverterFloat.read(buf),
                 FfiConverterTypeCropTransform.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
@@ -2616,6 +2710,7 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 + FfiConverterTypeBoxSide.allocationSize(value.`side`)
                 + FfiConverterOptionalTypeClipRef.allocationSize(value.`overrideClip`)
                 + FfiConverterLong.allocationSize(value.`slipFrame`)
+                + FfiConverterFloat.allocationSize(value.`speed`)
                 + FfiConverterTypeCropTransform.allocationSize(value.`crop`)
             )
         }
@@ -2634,46 +2729,11 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 FfiConverterTypeBoxSide.write(value.`side`, buf)
                 FfiConverterOptionalTypeClipRef.write(value.`overrideClip`, buf)
                 FfiConverterLong.write(value.`slipFrame`, buf)
+                FfiConverterFloat.write(value.`speed`, buf)
                 FfiConverterTypeCropTransform.write(value.`crop`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
-    }
-}
-
-
-
-
-
-
-enum class SplitAxis {
-    
-    /**
-     * Stacked top (`Clip A`) / bottom (`Clip B`) — gold standard for vertical WIS edits.
-     */
-    TOP_BOTTOM,
-    /**
-     * Side-by-side left (`Clip A`) / right (`Clip B`) — optional direct comparison mode.
-     */
-    LEFT_RIGHT;
-    companion object
-}
-
-
-/**
- * @suppress
- */
-public object FfiConverterTypeSplitAxis: FfiConverterRustBuffer<SplitAxis> {
-    override fun read(buf: ByteBuffer) = try {
-        SplitAxis.values()[buf.getInt() - 1]
-    } catch (e: IndexOutOfBoundsException) {
-        throw RuntimeException("invalid enum value, something is very wrong!!", e)
-    }
-
-    override fun allocationSize(value: SplitAxis) = 4UL
-
-    override fun write(value: SplitAxis, buf: ByteBuffer) {
-        buf.putInt(value.ordinal + 1)
     }
 }
 
@@ -3001,6 +3061,24 @@ public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<
     )
     }
     
+ fun `ffiClampBoxCropY`(`cropY`: kotlin.Float): kotlin.Float {
+            return FfiConverterFloat.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_clamp_box_crop_y(
+        FfiConverterFloat.lower(`cropY`),_status)
+}
+    )
+    }
+    
+ fun `ffiClampClipSpeed`(`speed`: kotlin.Float): kotlin.Float {
+            return FfiConverterFloat.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_clamp_clip_speed(
+        FfiConverterFloat.lower(`speed`),_status)
+}
+    )
+    }
+    
  fun `ffiClampCropTransform`(`crop`: CropTransform): CropTransform {
             return FfiConverterTypeCropTransform.lift(
     uniffiRustCall() { _status ->
@@ -3019,12 +3097,30 @@ public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<
     )
     }
     
+ fun `ffiClampSlipFrameWithSpeed`(`requestedSlip`: kotlin.Long, `clipDurationUs`: kotlin.Long, `slotFrames`: kotlin.Long, `fps`: kotlin.UInt, `speed`: kotlin.Float): kotlin.Long {
+            return FfiConverterLong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_clamp_slip_frame_with_speed(
+        FfiConverterLong.lower(`requestedSlip`),FfiConverterLong.lower(`clipDurationUs`),FfiConverterLong.lower(`slotFrames`),FfiConverterUInt.lower(`fps`),FfiConverterFloat.lower(`speed`),_status)
+}
+    )
+    }
+    
 
-    @Throws(CoreException::class) fun `ffiComputeBoxSplitRects`(`canvasW`: kotlin.UInt, `canvasH`: kotlin.UInt, `axis`: SplitAxis): BoxSplitGeometry {
+    @Throws(CoreException::class) fun `ffiComputeBoxSplitRects`(`canvasW`: kotlin.UInt, `canvasH`: kotlin.UInt): BoxSplitGeometry {
             return FfiConverterTypeBoxSplitGeometry.lift(
     uniffiRustCallWithError(CoreException) { _status ->
     UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_compute_box_split_rects(
-        FfiConverterUInt.lower(`canvasW`),FfiConverterUInt.lower(`canvasH`),FfiConverterTypeSplitAxis.lower(`axis`),_status)
+        FfiConverterUInt.lower(`canvasW`),FfiConverterUInt.lower(`canvasH`),_status)
+}
+    )
+    }
+    
+ fun `ffiComputeConsumedSourceUs`(`slotDurationUs`: kotlin.Long, `speed`: kotlin.Float): kotlin.Long {
+            return FfiConverterLong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_compute_consumed_source_us(
+        FfiConverterLong.lower(`slotDurationUs`),FfiConverterFloat.lower(`speed`),_status)
 }
     )
     }

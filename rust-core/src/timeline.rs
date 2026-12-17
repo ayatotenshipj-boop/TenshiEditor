@@ -53,19 +53,17 @@ pub enum ExportProfile {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Enum)]
-pub enum SplitAxis {
-    /// Stacked top (`Clip A`) / bottom (`Clip B`) — gold standard for vertical WIS edits.
-    #[default]
-    TopBottom,
-    /// Side-by-side left (`Clip A`) / right (`Clip B`) — optional direct comparison mode.
-    LeftRight,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Enum)]
 pub enum BoxSide {
     #[default]
     A,
     B,
+}
+
+pub const MIN_CLIP_SPEED: f32 = 0.25;
+pub const MAX_CLIP_SPEED: f32 = 4.0;
+
+fn default_speed() -> f32 {
+    1.0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Record)]
@@ -73,6 +71,7 @@ pub enum BoxSide {
 pub struct ClipRef {
     pub id: String,
     pub uri: String,
+    pub display_name: String,
     pub duration_us: i64,
     pub width: u32,
     pub height: u32,
@@ -80,14 +79,40 @@ pub struct ClipRef {
     pub keyframes_us: Vec<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Record)]
+/// Top (50%, Clip A) / Bottom (50%, Clip B) WIS split box.
+/// Strictly vertical Top/Bottom split — no Left/Right axis exists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(default)]
 pub struct ClipBox {
     pub id: String,
     pub name: String,
     pub clip_a: ClipRef,
     pub clip_b: ClipRef,
-    pub split_axis: SplitAxis,
+    pub clip_a_slip_frame: i64,
+    #[serde(default = "default_speed")]
+    pub clip_a_speed: f32,
+    pub clip_a_crop_y: f32,
+    pub clip_b_slip_frame: i64,
+    #[serde(default = "default_speed")]
+    pub clip_b_speed: f32,
+    pub clip_b_crop_y: f32,
+}
+
+impl Default for ClipBox {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            clip_a: ClipRef::default(),
+            clip_b: ClipRef::default(),
+            clip_a_slip_frame: 0,
+            clip_a_speed: default_speed(),
+            clip_a_crop_y: 0.0,
+            clip_b_slip_frame: 0,
+            clip_b_speed: default_speed(),
+            clip_b_crop_y: 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -118,6 +143,8 @@ pub enum SlotKind {
         side: BoxSide,
         override_clip: Option<ClipRef>,
         slip_frame: i64,
+        #[serde(default = "default_speed")]
+        speed: f32,
         crop: CropTransform,
     },
 }
@@ -145,7 +172,7 @@ impl Default for TimelineSlot {
 }
 
 fn default_schema_version() -> u32 {
-    2
+    3
 }
 
 fn default_beat_sensitivity() -> f32 {
@@ -222,14 +249,21 @@ pub enum ExportSlotKind {
     BoxSplit {
         clip_a_uri: String,
         clip_a_duration_us: i64,
+        clip_a_slip_us: i64,
+        clip_a_speed: f32,
+        clip_a_crop_y: f32,
         clip_b_uri: String,
         clip_b_duration_us: i64,
+        clip_b_slip_us: i64,
+        clip_b_speed: f32,
+        clip_b_crop_y: f32,
         geometry: BoxSplitGeometry,
     },
     Winner {
         clip_uri: String,
         clip_duration_us: i64,
         slip_us: i64,
+        speed: f32,
         crop: CropTransform,
     },
 }
@@ -266,12 +300,11 @@ pub fn frame_to_us(frame: i64, fps: u32) -> i64 {
     (numerator / i128::from(fps)) as i64
 }
 
-/// Single pixel-exact geometry contract shared by Compose preview and Media3 Transformer.
-/// Guarantees 100% canvas coverage with zero black seam and zero overlap even for odd dimensions.
+/// Single pixel-exact Top (50%) / Bottom (50%) geometry contract shared by Compose preview
+/// and Media3 Transformer. Guarantees 100% canvas coverage with zero black seam and zero overlap.
 pub fn compute_box_split_rects(
     canvas_w: u32,
     canvas_h: u32,
-    axis: SplitAxis,
 ) -> Result<BoxSplitGeometry, CoreError> {
     if canvas_w < 2 || canvas_h < 2 {
         return Err(CoreError::InvalidInput {
@@ -279,44 +312,68 @@ pub fn compute_box_split_rects(
         });
     }
 
-    match axis {
-        SplitAxis::TopBottom => {
-            let top_h = canvas_h / 2;
-            let bottom_h = canvas_h - top_h;
-            Ok(BoxSplitGeometry {
-                rect_a: PixelRect {
-                    x: 0,
-                    y: 0,
-                    width: canvas_w,
-                    height: top_h,
-                },
-                rect_b: PixelRect {
-                    x: 0,
-                    y: top_h,
-                    width: canvas_w,
-                    height: bottom_h,
-                },
-            })
-        }
-        SplitAxis::LeftRight => {
-            let left_w = canvas_w / 2;
-            let right_w = canvas_w - left_w;
-            Ok(BoxSplitGeometry {
-                rect_a: PixelRect {
-                    x: 0,
-                    y: 0,
-                    width: left_w,
-                    height: canvas_h,
-                },
-                rect_b: PixelRect {
-                    x: left_w,
-                    y: 0,
-                    width: right_w,
-                    height: canvas_h,
-                },
-            })
-        }
+    let top_h = canvas_h / 2;
+    let bottom_h = canvas_h - top_h;
+    Ok(BoxSplitGeometry {
+        rect_a: PixelRect {
+            x: 0,
+            y: 0,
+            width: canvas_w,
+            height: top_h,
+        },
+        rect_b: PixelRect {
+            x: 0,
+            y: top_h,
+            width: canvas_w,
+            height: bottom_h,
+        },
+    })
+}
+
+/// Clamps playback speed to `[0.25, 4.0]`, replacing non-finite values with `1.0`.
+pub fn clamp_clip_speed(speed: f32) -> f32 {
+    if speed.is_finite() {
+        speed.clamp(MIN_CLIP_SPEED, MAX_CLIP_SPEED)
+    } else {
+        1.0
     }
+}
+
+/// Clamps vertical framing offset inside a 50% Top/Bottom box slot to `[-0.5, 0.5]`.
+pub fn clamp_box_crop_y(crop_y: f32) -> f32 {
+    if crop_y.is_finite() {
+        crop_y.clamp(-0.5, 0.5)
+    } else {
+        0.0
+    }
+}
+
+/// Computes how many source-clip microseconds are consumed to fill `slot_duration_us` at `speed`.
+pub fn compute_consumed_source_us(slot_duration_us: i64, speed: f32) -> i64 {
+    if slot_duration_us <= 0 {
+        return 0;
+    }
+    let safe_speed = clamp_clip_speed(speed);
+    ((slot_duration_us as f64) * f64::from(safe_speed)).round() as i64
+}
+
+/// Clamps `requested_slip` safely considering playback speed so the clip start offset
+/// never overflows past the clip end while respecting consumed source frames.
+pub fn clamp_slip_frame_with_speed(
+    requested_slip: i64,
+    clip_duration_us: i64,
+    slot_frames: i64,
+    fps: u32,
+    speed: f32,
+) -> i64 {
+    if clip_duration_us <= 0 || slot_frames <= 0 || fps == 0 {
+        return 0;
+    }
+    let safe_speed = clamp_clip_speed(speed);
+    let clip_frames = ((i128::from(clip_duration_us) * i128::from(fps)) / 1_000_000) as i64;
+    let consumed_frames = ((slot_frames as f64) * f64::from(safe_speed)).ceil() as i64;
+    let max_slip = (clip_frames - consumed_frames).max(0);
+    requested_slip.clamp(0, max_slip)
 }
 
 /// Clamps a `CropTransform` to mathematically valid bounds:
@@ -344,19 +401,14 @@ pub fn clamp_crop_transform(crop: CropTransform) -> CropTransform {
     CropTransform { scale, tx, ty }
 }
 
-/// Clamps `requested_slip` safely to `[0, max(0, clip_frames - slot_frames)]`.
+/// Clamps `requested_slip` safely to `[0, max(0, clip_frames - slot_frames)]` at 1.0x speed.
 pub fn clamp_slip_frame(
     requested_slip: i64,
     clip_duration_us: i64,
     slot_frames: i64,
     fps: u32,
 ) -> i64 {
-    if clip_duration_us <= 0 || slot_frames <= 0 || fps == 0 {
-        return 0;
-    }
-    let clip_frames = ((i128::from(clip_duration_us) * i128::from(fps)) / 1_000_000) as i64;
-    let max_slip = (clip_frames - slot_frames).max(0);
-    requested_slip.clamp(0, max_slip)
+    clamp_slip_frame_with_speed(requested_slip, clip_duration_us, slot_frames, fps, 1.0)
 }
 
 /// Builds a strictly contiguous sequence of timeline slots from beat frame markers.
@@ -446,16 +498,33 @@ pub fn validate_timeline(project: &ProjectState) -> Result<(), CoreError> {
 
         match &slot.kind {
             SlotKind::BoxSplit { box_id } => {
-                find_box(project, box_id)?;
+                let clip_box = find_box(project, box_id)?;
+                if !clip_box.clip_a_speed.is_finite()
+                    || clip_box.clip_a_speed < MIN_CLIP_SPEED
+                    || clip_box.clip_a_speed > MAX_CLIP_SPEED
+                    || !clip_box.clip_b_speed.is_finite()
+                    || clip_box.clip_b_speed < MIN_CLIP_SPEED
+                    || clip_box.clip_b_speed > MAX_CLIP_SPEED
+                {
+                    return Err(CoreError::TimelineInvariant {
+                        detail: format!("box '{}' contains out-of-range speed", clip_box.id),
+                    });
+                }
             }
             SlotKind::Winner {
                 inherited_from_box_id,
                 override_clip,
+                speed,
                 crop,
                 ..
             } => {
                 if override_clip.is_none() {
                     find_box(project, inherited_from_box_id)?;
+                }
+                if !speed.is_finite() || *speed < MIN_CLIP_SPEED || *speed > MAX_CLIP_SPEED {
+                    return Err(CoreError::TimelineInvariant {
+                        detail: format!("slot '{}' contains out-of-range speed", slot.id),
+                    });
                 }
                 if !crop.scale.is_finite()
                     || crop.scale < 1.0
@@ -556,24 +625,57 @@ pub fn build_export_plan(
         let kind = match &slot.kind {
             SlotKind::BoxSplit { box_id } => {
                 let clip_box = find_box(project, box_id)?;
-                let geometry = compute_box_split_rects(width, height, clip_box.split_axis)?;
+                let geometry = compute_box_split_rects(width, height)?;
+                let speed_a = clamp_clip_speed(clip_box.clip_a_speed);
+                let speed_b = clamp_clip_speed(clip_box.clip_b_speed);
+                let safe_slip_a = clamp_slip_frame_with_speed(
+                    clip_box.clip_a_slip_frame,
+                    clip_box.clip_a.duration_us,
+                    slot_frames,
+                    fps,
+                    speed_a,
+                );
+                let safe_slip_b = clamp_slip_frame_with_speed(
+                    clip_box.clip_b_slip_frame,
+                    clip_box.clip_b.duration_us,
+                    slot_frames,
+                    fps,
+                    speed_b,
+                );
                 ExportSlotKind::BoxSplit {
                     clip_a_uri: clip_box.clip_a.uri.clone(),
                     clip_a_duration_us: clip_box.clip_a.duration_us,
+                    clip_a_slip_us: frame_to_us(safe_slip_a, fps),
+                    clip_a_speed: speed_a,
+                    clip_a_crop_y: clamp_box_crop_y(clip_box.clip_a_crop_y),
                     clip_b_uri: clip_box.clip_b.uri.clone(),
                     clip_b_duration_us: clip_box.clip_b.duration_us,
+                    clip_b_slip_us: frame_to_us(safe_slip_b, fps),
+                    clip_b_speed: speed_b,
+                    clip_b_crop_y: clamp_box_crop_y(clip_box.clip_b_crop_y),
                     geometry,
                 }
             }
             SlotKind::Winner {
-                slip_frame, crop, ..
+                slip_frame,
+                speed,
+                crop,
+                ..
             } => {
                 let clip = resolve_winner_clip(project, slot)?;
-                let safe_slip = clamp_slip_frame(*slip_frame, clip.duration_us, slot_frames, fps);
+                let safe_speed = clamp_clip_speed(*speed);
+                let safe_slip = clamp_slip_frame_with_speed(
+                    *slip_frame,
+                    clip.duration_us,
+                    slot_frames,
+                    fps,
+                    safe_speed,
+                );
                 ExportSlotKind::Winner {
                     clip_uri: clip.uri.clone(),
                     clip_duration_us: clip.duration_us,
                     slip_us: frame_to_us(safe_slip, fps),
+                    speed: safe_speed,
                     crop: clamp_crop_transform(*crop),
                 }
             }
@@ -627,6 +729,7 @@ mod tests {
         ClipRef {
             id: id.to_string(),
             uri: format!("content://media/external/video/{id}"),
+            display_name: format!("Clip {id}"),
             duration_us,
             width: 1920,
             height: 1080,
@@ -643,10 +746,15 @@ mod tests {
             name: "Caixa 1".to_string(),
             clip_a,
             clip_b,
-            split_axis: SplitAxis::TopBottom,
+            clip_a_slip_frame: 12,
+            clip_a_speed: 1.5,
+            clip_a_crop_y: -0.1,
+            clip_b_slip_frame: 0,
+            clip_b_speed: 1.0,
+            clip_b_crop_y: 0.2,
         };
         ProjectState {
-            schema_version: 2,
+            schema_version: 3,
             id: "proj-1".to_string(),
             name: "Goku vs Saitama".to_string(),
             aspect_ratio: AspectRatio::Ratio3x4,
@@ -674,6 +782,7 @@ mod tests {
                         side: BoxSide::A,
                         override_clip: None,
                         slip_frame: 10,
+                        speed: 1.25,
                         crop: CropTransform {
                             scale: 1.2,
                             tx: 0.05,
@@ -715,9 +824,9 @@ mod tests {
     }
 
     #[test]
-    fn box_split_rects_have_zero_seam_for_even_and_odd_dimensions() {
+    fn box_split_rects_are_always_top_bottom_zero_seam() {
         for (w, h) in [(1080u32, 1440u32), (1080, 1350), (1081, 1351)] {
-            let tb = compute_box_split_rects(w, h, SplitAxis::TopBottom).expect("top/bottom");
+            let tb = compute_box_split_rects(w, h).expect("top/bottom");
             assert_eq!(tb.rect_a.x, 0);
             assert_eq!(tb.rect_a.y, 0);
             assert_eq!(tb.rect_a.width, w);
@@ -725,16 +834,23 @@ mod tests {
             assert_eq!(tb.rect_b.y, tb.rect_a.height);
             assert_eq!(tb.rect_b.width, w);
             assert_eq!(tb.rect_a.height + tb.rect_b.height, h);
-
-            let lr = compute_box_split_rects(w, h, SplitAxis::LeftRight).expect("left/right");
-            assert_eq!(lr.rect_a.x, 0);
-            assert_eq!(lr.rect_a.y, 0);
-            assert_eq!(lr.rect_a.height, h);
-            assert_eq!(lr.rect_b.y, 0);
-            assert_eq!(lr.rect_b.x, lr.rect_a.width);
-            assert_eq!(lr.rect_b.height, h);
-            assert_eq!(lr.rect_a.width + lr.rect_b.width, w);
         }
+    }
+
+    #[test]
+    fn speed_and_crop_y_clamping_and_consumed_source_duration() {
+        assert!((clamp_clip_speed(0.1) - 0.25).abs() < 1e-6);
+        assert!((clamp_clip_speed(9.0) - 4.0).abs() < 1e-6);
+        assert!((clamp_clip_speed(f32::NAN) - 1.0).abs() < 1e-6);
+        assert!((clamp_box_crop_y(-2.0) + 0.5).abs() < 1e-6);
+        assert!((clamp_box_crop_y(2.0) - 0.5).abs() < 1e-6);
+        assert_eq!(compute_consumed_source_us(1_000_000, 2.0), 2_000_000);
+        assert_eq!(compute_consumed_source_us(1_000_000, 0.5), 500_000);
+        // 5s clip @ 60fps = 300f; 60f slot @ 2.0x consumes 120f -> max slip = 180f
+        assert_eq!(
+            clamp_slip_frame_with_speed(250, 5_000_000, 60, 60, 2.0),
+            180
+        );
     }
 
     #[test]
@@ -808,7 +924,7 @@ mod tests {
     }
 
     #[test]
-    fn v0_1_0_project_json_deserializes_with_defaults() {
+    fn legacy_v0_1_0_and_v0_2_0_project_json_with_split_axis_deserializes_cleanly() {
         let legacy_json = r#"{
             "id": "legacy-1",
             "name": "Old Edit",
@@ -818,14 +934,38 @@ mod tests {
             "audio_uri": null,
             "audio_is_aac_compatible": false,
             "updated_at_epoch_ms": 1700000000000,
-            "boxes": [],
-            "slots": []
+            "boxes": [{
+                "id": "box-1",
+                "name": "Caixa 1",
+                "clip_a": {"id": "a", "uri": "u1", "duration_us": 1000000, "width": 1080, "height": 1920, "rotation_deg": 0, "keyframes_us": []},
+                "clip_b": {"id": "b", "uri": "u2", "duration_us": 1000000, "width": 1080, "height": 1920, "rotation_deg": 0, "keyframes_us": []},
+                "split_axis": "LeftRight"
+            }],
+            "slots": [{
+                "id": "slot-0",
+                "start_frame": 0,
+                "end_frame": 60,
+                "kind": {
+                    "Winner": {
+                        "inherited_from_box_id": "box-1",
+                        "side": "A",
+                        "override_clip": null,
+                        "slip_frame": 0,
+                        "crop": {"scale": 1.0, "tx": 0.0, "ty": 0.0}
+                    }
+                }
+            }]
         }"#;
         let parsed = deserialize_project_json(legacy_json).expect("legacy json must deserialize");
         assert_eq!(parsed.id, "legacy-1");
-        assert_eq!(parsed.schema_version, 2);
-        assert!(parsed.beat_marker_frames.is_empty());
-        assert!((parsed.beat_sensitivity - 0.45).abs() < 1e-6);
+        assert_eq!(parsed.schema_version, 3);
+        assert_eq!(parsed.boxes.len(), 1);
+        assert!((parsed.boxes[0].clip_a_speed - 1.0).abs() < 1e-6);
+        assert!((parsed.boxes[0].clip_b_speed - 1.0).abs() < 1e-6);
+        assert!(matches!(
+            parsed.slots[0].kind,
+            SlotKind::Winner { speed, .. } if (speed - 1.0).abs() < 1e-6
+        ));
     }
 
     #[test]

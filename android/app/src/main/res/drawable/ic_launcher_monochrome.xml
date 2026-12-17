@@ -4,14 +4,39 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M38,27 L70,27 Q74,27 74,31 L74,52 L34,52 L34,31 Q34,27 38,27 Z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:fillAlpha="0.65"
-        android:pathData="M34,56 L74,56 L74,77 Q74,81 70,81 L38,81 Q34,81 34,77 Z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M30,53 L78,53 L78,55 L30,55 Z" />
+    <!-- Monochrome Android 13+ Material You themed icon: tilted filmstrip + scissors inside 66dp safe zone -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.92"
+        android:scaleY="0.92">
+        <!-- Tilted Filmstrip Frame -->
+        <group
+            android:pivotX="42"
+            android:pivotY="54"
+            android:rotation="-19">
+            <path
+                android:fillColor="#FFFFFF"
+                android:fillAlpha="0.55"
+                android:pathData="M24,36 L58,36 L58,43 L24,43 Z M24,65 L58,65 L58,72 L24,72 Z M24,36 L29,36 L29,72 L24,72 Z" />
+        </group>
+        <!-- Scissors Upper & Lower Blades -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M38,49 L68,59 L66,64 L44,55 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M42,72 L67,44 L71,48 L48,73 Z" />
+        <!-- Scissors Handle Rings -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="4.2"
+            android:pathData="M71,42 m-7,0 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0" />
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="4.2"
+            android:pathData="M71,66 m-7,0 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0" />
+    </group>
 </vector>

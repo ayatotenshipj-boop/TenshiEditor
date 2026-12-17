@@ -19,12 +19,13 @@ import com.tenshieditor.core.ParsedBeatSheet
 import com.tenshieditor.core.PixelRect
 import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.SlotKind
-import com.tenshieditor.core.SplitAxis
 import com.tenshieditor.core.TimelineSlot
 import com.tenshieditor.core.UpdateInfo
 import com.tenshieditor.core.VideoCodec
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToLong
 
 /**
  * Pure-JVM deterministic implementation of [CoreBridge] for unit tests running without Android `.so`.
@@ -37,7 +38,7 @@ class FakeCoreBridge(
     private val serializedProjects = mutableMapOf<String, ProjectState>()
     var detectBeatsCalls: Int = 0
 
-    override fun version(): String = "0.2.0-test"
+    override fun version(): String = "0.3.0-test"
 
     override fun snapUsToFrame(timestampUs: Long, fps: Int): Long {
         if (timestampUs <= 0L || fps <= 0) return 0L
@@ -117,26 +118,24 @@ class FakeCoreBridge(
     override fun computeBoxSplitRects(
         canvasW: Int,
         canvasH: Int,
-        axis: SplitAxis,
     ): BoxSplitGeometry {
-        return when (axis) {
-            SplitAxis.TOP_BOTTOM -> {
-                val topH = canvasH / 2
-                val bottomH = canvasH - topH
-                BoxSplitGeometry(
-                    rectA = PixelRect(0u, 0u, canvasW.toUInt(), topH.toUInt()),
-                    rectB = PixelRect(0u, topH.toUInt(), canvasW.toUInt(), bottomH.toUInt()),
-                )
-            }
-            SplitAxis.LEFT_RIGHT -> {
-                val leftW = canvasW / 2
-                val rightW = canvasW - leftW
-                BoxSplitGeometry(
-                    rectA = PixelRect(0u, 0u, leftW.toUInt(), canvasH.toUInt()),
-                    rectB = PixelRect(leftW.toUInt(), 0u, rightW.toUInt(), canvasH.toUInt()),
-                )
-            }
-        }
+        val topH = canvasH / 2
+        val bottomH = canvasH - topH
+        return BoxSplitGeometry(
+            rectA = PixelRect(0u, 0u, canvasW.toUInt(), topH.toUInt()),
+            rectB = PixelRect(0u, topH.toUInt(), canvasW.toUInt(), bottomH.toUInt()),
+        )
+    }
+
+    override fun clampClipSpeed(speed: Float): Float =
+        if (speed.isFinite()) speed.coerceIn(0.25f, 4.0f) else 1.0f
+
+    override fun clampBoxCropY(cropY: Float): Float =
+        if (cropY.isFinite()) cropY.coerceIn(-0.5f, 0.5f) else 0.0f
+
+    override fun computeConsumedSourceUs(slotDurationUs: Long, speed: Float): Long {
+        if (slotDurationUs <= 0L) return 0L
+        return (slotDurationUs.toDouble() * clampClipSpeed(speed).toDouble()).roundToLong()
     }
 
     override fun clampCropTransform(crop: CropTransform): CropTransform {
@@ -152,9 +151,19 @@ class FakeCoreBridge(
         clipDurationUs: Long,
         slotFrames: Long,
         fps: Int,
+    ): Long = clampSlipFrameWithSpeed(requestedSlip, clipDurationUs, slotFrames, fps, 1.0f)
+
+    override fun clampSlipFrameWithSpeed(
+        requestedSlip: Long,
+        clipDurationUs: Long,
+        slotFrames: Long,
+        fps: Int,
+        speed: Float,
     ): Long {
+        val safeSpeed = clampClipSpeed(speed)
         val clipFrames = (clipDurationUs * fps.toLong()) / 1_000_000L
-        val maxSlip = max(0L, clipFrames - slotFrames)
+        val consumedFrames = ceil(slotFrames.toDouble() * safeSpeed.toDouble()).toLong()
+        val maxSlip = max(0L, clipFrames - consumedFrames)
         return min(max(0L, requestedSlip), maxSlip)
     }
 
@@ -208,9 +217,15 @@ class FakeCoreBridge(
                     ExportSlotKind.BoxSplit(
                         clipAUri = box.clipA.uri,
                         clipADurationUs = box.clipA.durationUs,
+                        clipASlipUs = box.clipASlipFrame * 1_000_000L / fps,
+                        clipASpeed = clampClipSpeed(box.clipASpeed),
+                        clipACropY = clampBoxCropY(box.clipACropY),
                         clipBUri = box.clipB.uri,
                         clipBDurationUs = box.clipB.durationUs,
-                        geometry = computeBoxSplitRects(w, h, box.splitAxis),
+                        clipBSlipUs = box.clipBSlipFrame * 1_000_000L / fps,
+                        clipBSpeed = clampClipSpeed(box.clipBSpeed),
+                        clipBCropY = clampBoxCropY(box.clipBCropY),
+                        geometry = computeBoxSplitRects(w, h),
                     )
                 }
                 is SlotKind.Winner -> {
@@ -222,6 +237,7 @@ class FakeCoreBridge(
                         clipUri = clip.uri,
                         clipDurationUs = clip.durationUs,
                         slipUs = k.slipFrame * 1_000_000L / fps,
+                        speed = clampClipSpeed(k.speed),
                         crop = clampCropTransform(k.crop),
                     )
                 }

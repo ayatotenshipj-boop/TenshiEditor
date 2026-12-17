@@ -1,6 +1,7 @@
 package com.tenshieditor.app.media
 
 import com.tenshieditor.core.PixelRect
+import kotlin.math.abs
 
 /**
  * Normalized Device Coordinates (`[-1.0, 1.0]`) consumed by Media3 overlay / crop transforms.
@@ -12,6 +13,17 @@ data class NormalizedFrameTransform(
     val scaleY: Float,
     val offsetX: Float,
     val offsetY: Float,
+)
+
+/**
+ * Unified center-crop + vertical framing parameters shared 1:1 between [PreviewPlayer]
+ * (`TextureView` Android Y-down) and [SlotCenterCropToCanvasEffect] (OpenGL NDC Y-up).
+ * Guarantees zero black-void borders for both portrait and landscape source clips.
+ */
+data class SlotFramingParams(
+    val scaleX: Float,
+    val scaleY: Float,
+    val translateYFraction: Float,
 )
 
 object GeometryTransformMapper {
@@ -39,5 +51,42 @@ object GeometryTransformMapper {
             offsetX = ndcX,
             offsetY = ndcY,
         )
+    }
+
+    /**
+     * Computes exact center-crop scale and vertical framing translation (`cropY in [-0.5, 0.5]`)
+     * for a 50% Top/Bottom Box slot. Positive `cropY` moves the video content downward (revealing
+     * the upper part of the frame) without ever exposing black bars.
+     */
+    fun computeBoxSlotFraming(
+        sourceAspect: Float,
+        slotAspect: Float,
+        cropY: Float,
+    ): SlotFramingParams {
+        val safeSrc = sourceAspect.takeIf { it.isFinite() && it > 0.01f } ?: 1f
+        val safeSlot = slotAspect.takeIf { it.isFinite() && it > 0.01f } ?: 1f
+        val baseSx = if (safeSrc > safeSlot) safeSrc / safeSlot else 1f
+        val baseSy = if (safeSrc < safeSlot) safeSlot / safeSrc else 1f
+
+        val safeCropY = if (cropY.isFinite()) cropY.coerceIn(-0.5f, 0.5f) else 0f
+        if (abs(safeCropY) < 0.001f) {
+            return SlotFramingParams(scaleX = baseSx, scaleY = baseSy, translateYFraction = 0f)
+        }
+
+        return if (baseSy > 1.02f) {
+            // Portrait/tall clip inside wider 50% box: use existing vertical crop headroom.
+            val maxPan = (baseSy - 1f) * 0.5f
+            val ty = (safeCropY * 2f * maxPan).coerceIn(-maxPan, maxPan)
+            SlotFramingParams(scaleX = baseSx, scaleY = baseSy, translateYFraction = ty)
+        } else {
+            // Landscape clip: apply gentle automatic zoom matching exact pan offset (zero black void).
+            val extraZoom = 1f + abs(safeCropY) * 0.8f
+            val ty = safeCropY * 0.4f
+            SlotFramingParams(
+                scaleX = baseSx * extraZoom,
+                scaleY = baseSy * extraZoom,
+                translateYFraction = ty,
+            )
+        }
     }
 }

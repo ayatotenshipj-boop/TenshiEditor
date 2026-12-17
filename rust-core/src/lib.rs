@@ -18,7 +18,7 @@ use error::CoreError;
 use mp4_inspector::Mp4Metadata;
 use timeline::{
     BoxSplitGeometry, CropTransform, DeviceCapabilities, ExportPlan, ExportProfile, ProjectState,
-    SplitAxis, TimelineSlot,
+    TimelineSlot,
 };
 use updater::UpdateInfo;
 
@@ -88,9 +88,23 @@ pub fn ffi_inspect_mp4_file(path: String) -> Result<Mp4Metadata, CoreError> {
 pub fn ffi_compute_box_split_rects(
     canvas_w: u32,
     canvas_h: u32,
-    axis: SplitAxis,
 ) -> Result<BoxSplitGeometry, CoreError> {
-    timeline::compute_box_split_rects(canvas_w, canvas_h, axis)
+    timeline::compute_box_split_rects(canvas_w, canvas_h)
+}
+
+#[uniffi::export]
+pub fn ffi_clamp_clip_speed(speed: f32) -> f32 {
+    timeline::clamp_clip_speed(speed)
+}
+
+#[uniffi::export]
+pub fn ffi_clamp_box_crop_y(crop_y: f32) -> f32 {
+    timeline::clamp_box_crop_y(crop_y)
+}
+
+#[uniffi::export]
+pub fn ffi_compute_consumed_source_us(slot_duration_us: i64, speed: f32) -> i64 {
+    timeline::compute_consumed_source_us(slot_duration_us, speed)
 }
 
 #[uniffi::export]
@@ -106,6 +120,17 @@ pub fn ffi_clamp_slip_frame(
     fps: u32,
 ) -> i64 {
     timeline::clamp_slip_frame(requested_slip, clip_duration_us, slot_frames, fps)
+}
+
+#[uniffi::export]
+pub fn ffi_clamp_slip_frame_with_speed(
+    requested_slip: i64,
+    clip_duration_us: i64,
+    slot_frames: i64,
+    fps: u32,
+    speed: f32,
+) -> i64 {
+    timeline::clamp_slip_frame_with_speed(requested_slip, clip_duration_us, slot_frames, fps, speed)
 }
 
 #[uniffi::export]

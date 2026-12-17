@@ -1,37 +1,112 @@
 package com.tenshieditor.app.ui.theme
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tenshieditor.app.data.AnimationPreference
 
+// Official OLED WIS Base palette (Galaxy A34 5G reference)
 val TenshiBackground = Color(0xFF0A0A0A)
-val TenshiSurfaceLowest = Color(0xFF0F0F11)
-val TenshiSurface = Color(0xFF141416)
-val TenshiSurfaceElevated = Color(0xFF1E1E22)
-val TenshiSurfaceHigh = Color(0xFF25252B)
-val TenshiSurfaceHighest = Color(0xFF2E2E36)
-val TenshiBorder = Color(0xFF2B2B31)
-val TenshiPrimary = Color(0xFFE8EAED)
-val TenshiAccent = Color(0xFF4F8CFF)
-val TenshiAccentSecondary = Color(0xFFFF5A5F)
-val TenshiBeatGold = Color(0xFFFFD166)
-val TenshiTextPrimary = Color(0xFFF5F5F7)
-val TenshiTextSecondary = Color(0xFF9A9AA4)
+val TenshiTimelineBg = Color(0xFF0B0B0E)
+val TenshiRulerBg = Color(0xFF0F0F13)
+val TenshiSurfaceLowest = Color(0xFF0D0D10)
+val TenshiSurface = Color(0xFF121215)
+val TenshiSurfaceElevated = Color(0xFF18181C)
+val TenshiSurfaceHigh = Color(0xFF202026)
+val TenshiSurfaceHighest = Color(0xFF2A2A32)
+val TenshiBorder = Color(0xFF26262B)
+val TenshiBorderStrong = Color(0xFF36363E)
+
+// Semantic action & clip identity colors
+val TenshiAccent = Color(0xFF00E5B8)         // Actions, beats, timeline needles & active states
+val TenshiOnAccent = Color(0xFF061612)       // High-contrast ink on #00E5B8 (WCAG AAA)
+val TenshiClipA = Color(0xFF3B82F6)          // Clip A — always Top 50%
+val TenshiClipB = Color(0xFFF43F5E)          // Clip B — always Bottom 50%
+val TenshiAccentSecondary = TenshiClipB      // Alias preserved for compatibility
+val TenshiBeatGold = TenshiAccent            // Beat markers unified to #00E5B8
+
+val TenshiPrimary = Color(0xFFF4F4F7)
+val TenshiTextPrimary = Color(0xFFF4F4F7)
+val TenshiTextSecondary = Color(0xFF8A8A9A)
+val TenshiTextTertiary = Color(0xFF555563)
+
+/**
+ * Dynamic motion timings bound to the user's [AnimationPreference] in Settings.
+ */
+@Immutable
+data class TenshiMotionSpec(
+    val durationMs: Int = 210,
+    val fastDurationMs: Int = 120,
+    val pulseDurationMs: Int = 240,
+    val animationsEnabled: Boolean = true,
+    val reducedMotion: Boolean = false,
+) {
+    companion object {
+        fun fromPreference(pref: AnimationPreference): TenshiMotionSpec = when (pref) {
+            AnimationPreference.FULL -> TenshiMotionSpec(
+                durationMs = 210,
+                fastDurationMs = 120,
+                pulseDurationMs = 240,
+                animationsEnabled = true,
+                reducedMotion = false,
+            )
+            AnimationPreference.REDUCED -> TenshiMotionSpec(
+                durationMs = 80,
+                fastDurationMs = 60,
+                pulseDurationMs = 100,
+                animationsEnabled = true,
+                reducedMotion = true,
+            )
+            AnimationPreference.OFF -> TenshiMotionSpec(
+                durationMs = 0,
+                fastDurationMs = 0,
+                pulseDurationMs = 0,
+                animationsEnabled = false,
+                reducedMotion = true,
+            )
+        }
+    }
+}
+
+val LocalTenshiMotion = staticCompositionLocalOf { TenshiMotionSpec() }
+
+/**
+ * Tabular monospace text style (`tnum`) for zero-jitter numeric readouts:
+ * timecodes, frame indices (`F0`), BPM, clip speeds (`1.25x`), zoom (`1.0x`), durations.
+ */
+val TenshiMonoStyle = TextStyle(
+    fontFamily = FontFamily.Monospace,
+    fontWeight = FontWeight.Medium,
+    fontSize = 11.5.sp,
+    lineHeight = 15.sp,
+    fontFeatureSettings = "tnum",
+)
 
 private val TenshiDarkColors = darkColorScheme(
     primary = TenshiAccent,
-    onPrimary = Color(0xFF061126),
-    primaryContainer = Color(0xFF1A2D52),
-    onPrimaryContainer = Color(0xFFD6E4FF),
-    secondary = TenshiAccentSecondary,
+    onPrimary = TenshiOnAccent,
+    primaryContainer = Color(0xFF0A2E27),
+    onPrimaryContainer = Color(0xFFB5FFF0),
+    secondary = TenshiClipA,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFF4A191C),
-    onSecondaryContainer = Color(0xFFFFDADC),
+    secondaryContainer = Color(0xFF14284B),
+    onSecondaryContainer = Color(0xFFD6E6FF),
+    tertiary = TenshiClipB,
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFF47121E),
+    onTertiaryContainer = Color(0xFFFFD9DF),
     background = TenshiBackground,
     onBackground = TenshiTextPrimary,
     surface = TenshiSurface,
@@ -45,46 +120,74 @@ private val TenshiDarkColors = darkColorScheme(
     surfaceContainer = TenshiSurfaceElevated,
     surfaceContainerHigh = TenshiSurfaceHigh,
     surfaceContainerHighest = TenshiSurfaceHighest,
-    outline = TenshiBorder,
-    outlineVariant = Color(0xFF222228),
-    error = Color(0xFFFF6B6B),
-    onError = Color(0xFF2B0000),
+    outline = TenshiBorderStrong,
+    outlineVariant = TenshiBorder,
+    error = Color(0xFFF43F5E),
+    onError = Color.White,
+)
+
+private val TenshiShapes = Shapes(
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(24.dp),
 )
 
 private val TenshiTypography = Typography(
     titleLarge = TextStyle(
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-        letterSpacing = (-0.2).sp,
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.3).sp,
     ),
     titleMedium = TextStyle(
-        fontWeight = FontWeight.Medium,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
+        letterSpacing = (-0.15).sp,
     ),
     bodyMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
+        fontSize = 13.5.sp,
+        lineHeight = 19.sp,
     ),
     labelLarge = TextStyle(
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
     ),
     labelMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
+        fontSize = 11.5.sp,
+        lineHeight = 15.sp,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 10.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.2.sp,
     ),
 )
 
 @Composable
-fun TenshiTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = TenshiDarkColors,
-        typography = TenshiTypography,
-        content = content,
-    )
+fun TenshiTheme(
+    animationPreference: AnimationPreference = AnimationPreference.FULL,
+    content: @Composable () -> Unit,
+) {
+    val motion = TenshiMotionSpec.fromPreference(animationPreference)
+    CompositionLocalProvider(LocalTenshiMotion provides motion) {
+        MaterialTheme(
+            colorScheme = TenshiDarkColors,
+            typography = TenshiTypography,
+            shapes = TenshiShapes,
+            content = content,
+        )
+    }
 }

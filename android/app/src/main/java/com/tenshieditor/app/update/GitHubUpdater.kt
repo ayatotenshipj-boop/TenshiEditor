@@ -174,6 +174,11 @@ class GitHubUpdater(
         }
     }
 
+    fun buildReleasePageUrl(info: UpdateInfo): String {
+        val cleanTag = info.version.removePrefix("v").replace(Regex("[^a-zA-Z0-9._-]"), "")
+        return "https://github.com/$repoSlug/releases/tag/v$cleanTag"
+    }
+
     fun buildInstallIntent(context: Context, verifiedApk: File): Intent {
         val uri = FileProvider.getUriForFile(
             context,

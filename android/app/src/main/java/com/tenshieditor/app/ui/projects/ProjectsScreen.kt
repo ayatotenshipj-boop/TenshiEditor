@@ -60,9 +60,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tenshieditor.app.ui.create.NewProjectSheet
 import com.tenshieditor.app.ui.theme.TenshiAccent
-import com.tenshieditor.app.ui.theme.TenshiAccentSecondary
 import com.tenshieditor.app.ui.theme.TenshiBackground
 import com.tenshieditor.app.ui.theme.TenshiBorder
+import com.tenshieditor.app.ui.theme.TenshiClipA
+import com.tenshieditor.app.ui.theme.TenshiClipB
+import com.tenshieditor.app.ui.theme.TenshiMonoStyle
 import com.tenshieditor.app.ui.theme.TenshiSurface
 import com.tenshieditor.app.ui.theme.TenshiSurfaceElevated
 import com.tenshieditor.app.ui.theme.TenshiTextSecondary
@@ -189,14 +191,14 @@ fun ProjectsScreenContent(
                                     .fillMaxWidth()
                                     .weight(1f)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(TenshiAccent.copy(alpha = 0.28f)),
+                                    .background(TenshiClipA.copy(alpha = 0.34f)),
                             )
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(TenshiAccentSecondary.copy(alpha = 0.28f)),
+                                    .background(TenshiClipB.copy(alpha = 0.34f)),
                             )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
@@ -224,7 +226,7 @@ fun ProjectsScreenContent(
 
             else -> {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 160.dp),
+                    columns = GridCells.Adaptive(minSize = 150.dp),
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding),
@@ -333,15 +335,16 @@ private fun ProjectCard(
             ) {
                 Text(
                     text = "${project.aspectLabel} • ${project.fpsLabel}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = TenshiTextSecondary,
+                    style = TenshiMonoStyle,
+                    color = TenshiAccent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "${project.boxCount} Caixas • ${project.durationLabel}",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = TenshiMonoStyle,
+                    color = TenshiTextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -365,6 +368,8 @@ private fun ProjectCard(
                     text = dateLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = TenshiTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Box {

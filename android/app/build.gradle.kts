@@ -14,11 +14,11 @@ android {
         applicationId = "com.tenshieditor.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("TENSHI_VERSION_CODE") as? String)?.toIntOrNull() ?: 200
+        versionCode = (project.findProperty("TENSHI_VERSION_CODE") as? String)?.toIntOrNull() ?: 300
         versionName = (project.findProperty("TENSHI_VERSION_NAME") as? String)
             ?.removePrefix("v")
-            ?.ifBlank { "0.2.0" }
-            ?: "0.2.0"
+            ?.ifBlank { "0.3.0" }
+            ?: "0.3.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -33,6 +33,9 @@ android {
 
     signingConfigs {
         create("release") {
+            enableV2Signing = true
+            enableV3Signing = true
+            enableV4Signing = true
             val keystorePath = System.getenv("TENSHI_KEYSTORE_PATH")
             if (!keystorePath.isNullOrBlank() && File(keystorePath).exists()) {
                 storeFile = File(keystorePath)
@@ -41,6 +44,11 @@ android {
                 keyPassword = System.getenv("TENSHI_KEY_PASSWORD")
             }
         }
+    }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 
     buildTypes {

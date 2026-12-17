@@ -13,7 +13,6 @@ import com.tenshieditor.core.ExportPlan
 import com.tenshieditor.core.Fps
 import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.SlotKind
-import com.tenshieditor.core.SplitAxis
 import com.tenshieditor.core.TimelineSlot
 import com.tenshieditor.core.VideoCodec
 import kotlinx.coroutines.Dispatchers
@@ -57,9 +56,9 @@ class ExportViewModelTest {
     }
 
     private fun sampleProject(): ProjectState {
-        val clip = ClipRef("c1", "content://video/1", 5_000_000L, 1920u, 1080u, 0u, listOf(0L))
+        val clip = ClipRef("c1", "content://video/1", "Clip 1", 5_000_000L, 1920u, 1080u, 0u, listOf(0L))
         return ProjectState(
-            schemaVersion = 2u,
+            schemaVersion = 3u,
             id = "p1",
             name = "Test",
             aspectRatio = AspectRatio.RATIO3X4,
@@ -68,7 +67,7 @@ class ExportViewModelTest {
             audioUri = null,
             audioIsAacCompatible = false,
             updatedAtEpochMs = 0L,
-            boxes = listOf(ClipBox("b1", "Caixa 1", clip, clip, SplitAxis.TOP_BOTTOM)),
+            boxes = listOf(ClipBox("b1", "Caixa 1", clip, clip, 0L, 1.0f, 0.0f, 0L, 1.0f, 0.0f)),
             slots = listOf(TimelineSlot("s0", 0L, 60L, SlotKind.BoxSplit("b1"))),
             beatMarkerFrames = emptyList(),
             waveformPeaks = emptyList(),

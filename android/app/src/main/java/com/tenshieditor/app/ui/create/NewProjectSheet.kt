@@ -29,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.tenshieditor.app.ui.theme.TenshiMonoStyle
 import com.tenshieditor.app.ui.theme.TenshiSurface
 import com.tenshieditor.app.ui.theme.TenshiTextSecondary
 import com.tenshieditor.core.AspectRatio
@@ -85,7 +86,7 @@ fun NewProjectSheet(
                 placeholder = { Text("Ex.: Goku vs Saitama") },
             )
 
-            Text("Proporção", style = MaterialTheme.typography.labelMedium, color = TenshiTextSecondary)
+            Text("PROPORÇÃO", style = TenshiMonoStyle, color = TenshiTextSecondary)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -103,7 +104,7 @@ fun NewProjectSheet(
                 )
             }
 
-            Text("FPS", style = MaterialTheme.typography.labelMedium, color = TenshiTextSecondary)
+            Text("FPS", style = TenshiMonoStyle, color = TenshiTextSecondary)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -121,7 +122,7 @@ fun NewProjectSheet(
                 )
             }
 
-            Text("Codec de saída", style = MaterialTheme.typography.labelMedium, color = TenshiTextSecondary)
+            Text("CODEC DE SAÍDA", style = TenshiMonoStyle, color = TenshiTextSecondary)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
