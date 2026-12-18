@@ -114,6 +114,7 @@ import com.tenshieditor.app.ui.theme.TenshiTextPrimary
 import com.tenshieditor.app.ui.theme.TenshiTextSecondary
 import com.tenshieditor.app.ui.theme.TenshiTextTertiary
 import com.tenshieditor.core.AspectRatio
+import com.tenshieditor.core.AudioSegment
 import com.tenshieditor.core.BoxSide
 import com.tenshieditor.core.ClipBox
 import com.tenshieditor.core.CropTransform
@@ -267,40 +268,32 @@ fun EditorRoute(
                     isPlaying = snap.isPlaying,
                     isScrubbing = snap.isScrubbing,
                 )
-                val audioUri = snap.project?.audioUri
-                if (!snap.isPlaying && !audioUri.isNullOrBlank()) {
-                    val posMs = (frame * 1_000L) / snap.fps.coerceAtLeast(30)
-                    previewPlayer.seekAudioMs(posMs)
-                }
+                previewPlayer.syncAudioToFrame(
+                    project = snap.project,
+                    currentFrame = frame,
+                    fps = snap.fps,
+                    isPlaying = snap.isPlaying,
+                )
             }
     }
 
     val latestState by rememberUpdatedState(state)
     LaunchedEffect(state.isPlaying, state.project?.audioUri, state.fpsInt) {
-        val audioUri = state.project?.audioUri
         if (state.isPlaying) {
             val fps = state.fpsInt.coerceAtLeast(30)
             val startFrame = viewModel.playheadFrame.value
-            val startPosMs = (startFrame * 1_000L) / fps
-            if (!audioUri.isNullOrBlank()) {
-                previewPlayer.prepareAudio(audioUri, startPosMs)
-                previewPlayer.setAudioPlaying(true)
-            }
+            previewPlayer.syncAudioToFrame(
+                project = latestState.project,
+                currentFrame = startFrame,
+                fps = fps,
+                isPlaying = true,
+            )
             val startClockNanos = SystemClock.elapsedRealtimeNanos()
             while (latestState.isPlaying) {
                 withFrameNanos { }
                 if (!latestState.isPlaying) break
-                if (!audioUri.isNullOrBlank() && previewPlayer.isAudioEnded()) {
-                    viewModel.onEvent(EditorUiEvent.AdvancePlaybackFrame(0L))
-                    viewModel.onEvent(EditorUiEvent.PausePlayback)
-                    break
-                }
-                val nextFrame = if (!audioUri.isNullOrBlank()) {
-                    (previewPlayer.currentAudioPositionMs() * fps) / 1_000L
-                } else {
-                    val elapsedNs = (SystemClock.elapsedRealtimeNanos() - startClockNanos).coerceAtLeast(0L)
-                    startFrame + (elapsedNs * fps) / 1_000_000_000L
-                }
+                val elapsedNs = (SystemClock.elapsedRealtimeNanos() - startClockNanos).coerceAtLeast(0L)
+                val nextFrame = startFrame + (elapsedNs * fps) / 1_000_000_000L
                 if (nextFrame >= latestState.totalFrames - 1L) {
                     viewModel.onEvent(EditorUiEvent.AdvancePlaybackFrame(0L))
                     viewModel.onEvent(EditorUiEvent.PausePlayback)
@@ -569,9 +562,9 @@ fun EditorScreenContent(
                 )
                 BottomToolAction(
                     icon = TenshiIcons.SplitScissors,
-                    label = "Dividir",
-                    accent = false,
-                    enabled = project != null && project.slots.isNotEmpty(),
+                    label = if (state.selectedAudioSegmentId != null) "Cortar som" else "Dividir",
+                    accent = state.selectedAudioSegmentId != null,
+                    enabled = project != null && (project.slots.isNotEmpty() || state.selectedAudioSegmentId != null),
                     onClick = { onEvent(EditorUiEvent.SplitAtPlayhead) },
                     modifier = Modifier.weight(1f),
                 )
@@ -608,6 +601,43 @@ fun EditorScreenContent(
                         val repeatBox = state.activeRepeatBox
                         val winnerBox = state.activeWinnerSourceBox
                         if (repeatBox != null) {
+                            if (state.hasUnfilledBeatSpace) {
+                                DropdownMenuItem(
+                                    text = { Text("+ Próx. batida (${repeatBox.name})", color = TenshiAccent) },
+                                    onClick = {
+                                        quickAddMenuOpen = false
+                                        onEvent(EditorUiEvent.AppendNextBeatSlotWithBox(repeatBox.id))
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        val label = winnerBox?.let { "+ Próx. Vencedor A (${it.name})" } ?: "+ Próx. Vencedor A"
+                                        Text(label, color = TenshiClipA)
+                                    },
+                                    onClick = {
+                                        quickAddMenuOpen = false
+                                        onEvent(EditorUiEvent.AppendNextBeatSlotWithWinner(BoxSide.A))
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        val label = winnerBox?.let { "+ Próx. Vencedor B (${it.name})" } ?: "+ Próx. Vencedor B"
+                                        Text(label, color = TenshiClipB)
+                                    },
+                                    onClick = {
+                                        quickAddMenuOpen = false
+                                        onEvent(EditorUiEvent.AppendNextBeatSlotWithWinner(BoxSide.B))
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Preencher resto com ${repeatBox.name}", color = TenshiTextSecondary) },
+                                    onClick = {
+                                        quickAddMenuOpen = false
+                                        onEvent(EditorUiEvent.FillRemainingBeatsWithBox(repeatBox.id))
+                                    },
+                                )
+                                HorizontalDivider(color = TenshiBorder)
+                            }
                             DropdownMenuItem(
                                 text = { Text("Repetir ${repeatBox.name}") },
                                 onClick = {
@@ -721,9 +751,10 @@ fun EditorScreenContent(
 
             else -> {
                 val selectedSlot = state.selectedSlot
-                val boxSlotKind = selectedSlot?.kind as? SlotKind.BoxSplit
-                val winnerSlotKind = selectedSlot?.kind as? SlotKind.Winner
-                val freeClipSlotKind = selectedSlot?.kind as? SlotKind.Clip
+                val selectedAudioSegment = state.selectedAudioSegment
+                val boxSlotKind = if (selectedAudioSegment == null) selectedSlot?.kind as? SlotKind.BoxSplit else null
+                val winnerSlotKind = if (selectedAudioSegment == null) selectedSlot?.kind as? SlotKind.Winner else null
+                val freeClipSlotKind = if (selectedAudioSegment == null) selectedSlot?.kind as? SlotKind.Clip else null
 
                 BoxWithConstraints(
                     modifier = Modifier
@@ -764,6 +795,21 @@ fun EditorScreenContent(
                                     .fillMaxHeight(),
                             ) {
                                 AnimatedVisibility(
+                                    visible = selectedAudioSegment != null,
+                                    enter = fadeIn(tween(motion.durationMs)) + expandVertically(tween(motion.durationMs)),
+                                    exit = fadeOut(tween(motion.durationMs)) + shrinkVertically(tween(motion.durationMs)),
+                                ) {
+                                    if (selectedAudioSegment != null) {
+                                        AudioContextBar(
+                                            isMuted = selectedAudioSegment.muted,
+                                            onSplit = { onEvent(EditorUiEvent.SplitAudioAtPlayhead) },
+                                            onToggleMute = { onEvent(EditorUiEvent.ToggleAudioSegmentMute(selectedAudioSegment.id)) },
+                                            onDelete = { onEvent(EditorUiEvent.DeleteAudioSegmentRipple(selectedAudioSegment.id)) },
+                                            onDone = { onEvent(EditorUiEvent.SelectAudioSegment(null)) },
+                                        )
+                                    }
+                                }
+                                AnimatedVisibility(
                                     visible = selectedSlot != null && boxSlotKind != null,
                                     enter = fadeIn(tween(motion.durationMs)) + expandVertically(tween(motion.durationMs)),
                                     exit = fadeOut(tween(motion.durationMs)) + shrinkVertically(tween(motion.durationMs)),
@@ -776,6 +822,7 @@ fun EditorScreenContent(
                                             onOpenBoxes = { onEvent(EditorUiEvent.OpenSheet(EditorActiveSheet.BOXES)) },
                                             onSetWinnerA = { onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.A)) },
                                             onSetWinnerB = { onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.B)) },
+                                            onDelete = { onEvent(EditorUiEvent.DeleteSelectedSlot) },
                                         )
                                     }
                                 }
@@ -796,6 +843,7 @@ fun EditorScreenContent(
                                             onAdjustMomentSpeed = onAdjustSelectedSlot,
                                             onOverrideClip = { onOverrideWinnerClip(selectedSlot.id) },
                                             onClearOverride = { onEvent(EditorUiEvent.ClearWinnerOverride(selectedSlot.id)) },
+                                            onDelete = { onEvent(EditorUiEvent.DeleteSelectedSlot) },
                                         )
                                     }
                                 }
@@ -872,6 +920,13 @@ fun EditorScreenContent(
                                     },
                                     onScrubStateChanged = { scrubbing -> onEvent(EditorUiEvent.SetScrubbing(scrubbing)) },
                                     onAddAudio = onPickAudioForSync,
+                                    audioSegments = state.effectiveAudioSegments,
+                                    audioDurationUs = project?.audioDurationUs ?: 0L,
+                                    selectedAudioSegmentId = state.selectedAudioSegmentId,
+                                    onSelectAudioSegment = { segId -> onEvent(EditorUiEvent.SelectAudioSegment(segId)) },
+                                    onTrimAudioSegmentRipple = { segId, isStart, delta ->
+                                        onEvent(EditorUiEvent.TrimAudioSegmentRipple(segId, isStart, delta))
+                                    },
                                     isOptimizingPreview = isOptimizingPreview,
                                     timelineHeight = adaptiveTimelineHeight,
                                     modifier = Modifier.weight(1f),
@@ -899,6 +954,22 @@ fun EditorScreenContent(
                             )
 
                             AnimatedVisibility(
+                                visible = selectedAudioSegment != null,
+                                enter = fadeIn(tween(motion.durationMs)) + expandVertically(tween(motion.durationMs)),
+                                exit = fadeOut(tween(motion.durationMs)) + shrinkVertically(tween(motion.durationMs)),
+                            ) {
+                                if (selectedAudioSegment != null) {
+                                    AudioContextBar(
+                                        isMuted = selectedAudioSegment.muted,
+                                        onSplit = { onEvent(EditorUiEvent.SplitAudioAtPlayhead) },
+                                        onToggleMute = { onEvent(EditorUiEvent.ToggleAudioSegmentMute(selectedAudioSegment.id)) },
+                                        onDelete = { onEvent(EditorUiEvent.DeleteAudioSegmentRipple(selectedAudioSegment.id)) },
+                                        onDone = { onEvent(EditorUiEvent.SelectAudioSegment(null)) },
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(
                                 visible = selectedSlot != null && boxSlotKind != null,
                                 enter = fadeIn(tween(motion.durationMs)) + expandVertically(tween(motion.durationMs)),
                                 exit = fadeOut(tween(motion.durationMs)) + shrinkVertically(tween(motion.durationMs)),
@@ -911,6 +982,7 @@ fun EditorScreenContent(
                                         onOpenBoxes = { onEvent(EditorUiEvent.OpenSheet(EditorActiveSheet.BOXES)) },
                                         onSetWinnerA = { onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.A)) },
                                         onSetWinnerB = { onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.B)) },
+                                        onDelete = { onEvent(EditorUiEvent.DeleteSelectedSlot) },
                                     )
                                 }
                             }
@@ -932,6 +1004,7 @@ fun EditorScreenContent(
                                         onAdjustMomentSpeed = onAdjustSelectedSlot,
                                         onOverrideClip = { onOverrideWinnerClip(selectedSlot.id) },
                                         onClearOverride = { onEvent(EditorUiEvent.ClearWinnerOverride(selectedSlot.id)) },
+                                        onDelete = { onEvent(EditorUiEvent.DeleteSelectedSlot) },
                                     )
                                 }
                             }
@@ -1012,6 +1085,13 @@ fun EditorScreenContent(
                                 },
                                 onScrubStateChanged = { scrubbing -> onEvent(EditorUiEvent.SetScrubbing(scrubbing)) },
                                 onAddAudio = onPickAudioForSync,
+                                audioSegments = state.effectiveAudioSegments,
+                                audioDurationUs = project?.audioDurationUs ?: 0L,
+                                selectedAudioSegmentId = state.selectedAudioSegmentId,
+                                onSelectAudioSegment = { segId -> onEvent(EditorUiEvent.SelectAudioSegment(segId)) },
+                                onTrimAudioSegmentRipple = { segId, isStart, delta ->
+                                    onEvent(EditorUiEvent.TrimAudioSegmentRipple(segId, isStart, delta))
+                                },
                                 isOptimizingPreview = isOptimizingPreview,
                                 timelineHeight = adaptiveTimelineHeight,
                             )
@@ -1147,6 +1227,11 @@ private fun PlayheadAwareTimelineCanvas(
     onTrimSlotRoll: (leftSlotId: String, newBoundaryFrame: Long) -> Unit,
     onScrubStateChanged: (Boolean) -> Unit,
     onAddAudio: () -> Unit,
+    audioSegments: List<AudioSegment>,
+    audioDurationUs: Long,
+    selectedAudioSegmentId: String?,
+    onSelectAudioSegment: (String?) -> Unit,
+    onTrimAudioSegmentRipple: (segmentId: String, trimStart: Boolean, deltaFrames: Long) -> Unit,
     isOptimizingPreview: Boolean,
     timelineHeight: Dp,
     modifier: Modifier = Modifier,
@@ -1178,10 +1263,63 @@ private fun PlayheadAwareTimelineCanvas(
         onTrimSlotRoll = onTrimSlotRoll,
         onScrubStateChanged = onScrubStateChanged,
         onAddAudio = onAddAudio,
+        audioSegments = audioSegments,
+        audioDurationUs = audioDurationUs,
+        selectedAudioSegmentId = selectedAudioSegmentId,
+        onSelectAudioSegment = onSelectAudioSegment,
+        onTrimAudioSegmentRipple = onTrimAudioSegmentRipple,
         isOptimizingPreview = isOptimizingPreview,
         timelineHeight = timelineHeight,
         modifier = modifier,
     )
+}
+
+@Composable
+private fun AudioContextBar(
+    isMuted: Boolean,
+    onSplit: () -> Unit,
+    onToggleMute: () -> Unit,
+    onDelete: () -> Unit,
+    onDone: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(TenshiSurface)
+            .border(0.5.dp, TenshiAccent.copy(alpha = 0.45f))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        ContextActionPill(
+            label = "Dividir áudio",
+            textColor = TenshiAccent,
+            borderColor = TenshiAccent.copy(alpha = 0.55f),
+            modifier = Modifier.weight(1.1f),
+            onClick = onSplit,
+        )
+        ContextActionPill(
+            label = if (isMuted) "Ativar som" else "Silenciar",
+            textColor = if (isMuted) TenshiAccent else TenshiTextPrimary,
+            borderColor = if (isMuted) TenshiAccent.copy(alpha = 0.5f) else TenshiBorder,
+            modifier = Modifier.weight(1.0f),
+            onClick = onToggleMute,
+        )
+        ContextActionPill(
+            label = "Excluir",
+            textColor = TenshiClipB,
+            borderColor = TenshiClipB.copy(alpha = 0.5f),
+            modifier = Modifier.weight(0.85f),
+            onClick = onDelete,
+        )
+        ContextActionPill(
+            label = "OK",
+            textColor = TenshiTextSecondary,
+            borderColor = TenshiBorder,
+            modifier = Modifier.weight(0.55f),
+            onClick = onDone,
+        )
+    }
 }
 
 @Composable
@@ -1255,6 +1393,7 @@ private fun BoxContextBar(
     onOpenBoxes: () -> Unit,
     onSetWinnerA: () -> Unit,
     onSetWinnerB: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -1265,12 +1404,13 @@ private fun BoxContextBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        ContextActionPill("▲ A", TenshiClipA, TenshiClipA.copy(alpha = 0.5f), Modifier.weight(0.85f), onAdjustA)
-        ContextActionPill("▼ B", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.weight(0.85f), onAdjustB)
-        ContextActionPill("⇄", TenshiAccent, TenshiAccent.copy(alpha = 0.45f), Modifier.weight(0.6f), onInvertSides)
-        ContextActionPill("Caixas", TenshiTextPrimary, TenshiBorder, Modifier.weight(0.95f), onOpenBoxes)
-        ContextActionPill("★ A", TenshiClipA, TenshiClipA.copy(alpha = 0.35f), Modifier.weight(0.75f), onSetWinnerA)
-        ContextActionPill("★ B", TenshiClipB, TenshiClipB.copy(alpha = 0.35f), Modifier.weight(0.75f), onSetWinnerB)
+        ContextActionPill("▲ A", TenshiClipA, TenshiClipA.copy(alpha = 0.5f), Modifier.weight(0.8f), onAdjustA)
+        ContextActionPill("▼ B", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.weight(0.8f), onAdjustB)
+        ContextActionPill("⇄", TenshiAccent, TenshiAccent.copy(alpha = 0.45f), Modifier.weight(0.55f), onInvertSides)
+        ContextActionPill("Caixas", TenshiTextPrimary, TenshiBorder, Modifier.weight(0.9f), onOpenBoxes)
+        ContextActionPill("★ A", TenshiClipA, TenshiClipA.copy(alpha = 0.35f), Modifier.weight(0.7f), onSetWinnerA)
+        ContextActionPill("★ B", TenshiClipB, TenshiClipB.copy(alpha = 0.35f), Modifier.weight(0.7f), onSetWinnerB)
+        ContextActionPill("✕", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.weight(0.5f), onDelete)
     }
 }
 
@@ -1284,6 +1424,7 @@ private fun WinnerContextBar(
     onAdjustMomentSpeed: () -> Unit,
     onOverrideClip: () -> Unit,
     onClearOverride: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -1338,6 +1479,13 @@ private fun WinnerContextBar(
                 onClick = onClearOverride,
             )
         }
+        ContextActionPill(
+            label = "✕",
+            textColor = TenshiClipB,
+            borderColor = TenshiClipB.copy(alpha = 0.5f),
+            modifier = Modifier.weight(0.5f),
+            onClick = onDelete,
+        )
     }
 }
 
@@ -1763,19 +1911,15 @@ private fun CleanPreviewViewport(
                     cropResetToken,
                     effectivePaneMode,
                 ) {
-                    val lockSlopPx = 5.dp.toPx()
-                    val breakoutPx = 28.dp.toPx()
-                    val centerSnap = 0.015f
+                    val centerSnap = 0.018f
 
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         previewPlayer?.setLiveFramingDrag(true)
                         val startCrop = latestWinnerCrop
                         var liveCrop = startCrop
-                        var cumDx = 0f
-                        var cumDy = 0f
-                        var yBreakoutOriginDy = 0f
-                        var axis = FramingAxisLock.UNDECIDED
+                        var rawTx = startCrop.tx
+                        var rawTy = startCrop.ty
                         var didPinch = false
                         var didMove = false
                         var wasCenteredX = abs(startCrop.tx) < centerSnap
@@ -1789,18 +1933,12 @@ private fun CleanPreviewViewport(
 
                                 val w = size.width.coerceAtLeast(1).toFloat()
                                 val h = size.height.coerceAtLeast(1).toFloat()
-                                val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
 
-                                if (pressedCount >= 2 || abs(zoomChange - 1f) > 0.004f) {
-                                    if (!didPinch) {
-                                        // Sync liveCrop.scale with actual auto-cover rendered scale so pinch-after-pan never jumps!
-                                        val syncedScale = previewPlayer?.currentWinnerEffectiveScale(liveCrop) ?: liveCrop.scale
-                                        liveCrop = liveCrop.copy(scale = syncedScale)
-                                    }
+                                if (pressedCount >= 2) {
                                     didPinch = true
                                     didMove = true
-                                    axis = FramingAxisLock.FREE
+                                    val zoomChange = event.calculateZoom()
                                     val centroid = event.calculateCentroid(useCurrent = true)
                                     val prevScale = liveCrop.scale.coerceAtLeast(1.0f)
                                     val nextScale = (prevScale * zoomChange).coerceIn(1.0f, 4.0f)
@@ -1808,83 +1946,46 @@ private fun CleanPreviewViewport(
                                     val cx = centroid.x / w - 0.5f
                                     val cy = centroid.y / h - 0.5f
                                     val (maxPanX, maxPanY) = previewPlayer?.currentWinnerPanBounds(nextScale)
-                                        ?: (0.5f to 0.5f)
-                                    val rawTx = cx - k * (cx - liveCrop.tx) + panChange.x / w
-                                    val rawTy = cy - k * (cy - liveCrop.ty) + panChange.y / h
-                                    val nextTx = (if (k < 1f) rawTx * k else rawTx).coerceIn(-maxPanX, maxPanX)
-                                    val nextTy = (if (k < 1f) rawTy * k else rawTy).coerceIn(-maxPanY, maxPanY)
-                                    liveCrop = CropTransform(nextScale, nextTx, nextTy)
+                                        ?: (nextScale * 1.5f to nextScale * 1.5f)
+                                    rawTx = (cx - k * (cx - rawTx) + panChange.x / w).coerceIn(-maxPanX, maxPanX)
+                                    rawTy = (cy - k * (cy - rawTy) + panChange.y / h).coerceIn(-maxPanY, maxPanY)
+                                    liveCrop = CropTransform(nextScale, rawTx, rawTy)
                                     previewPlayer?.updateWinnerCropLive(liveCrop)
                                     val g = FramingGuideState(
                                         pane = FramingGuidePane.FULL,
                                         axis = FramingAxisLock.FREE,
-                                        centeredX = abs(nextTx) < centerSnap,
-                                        centeredY = abs(nextTy) < centerSnap,
+                                        centeredX = abs(rawTx) < centerSnap,
+                                        centeredY = abs(rawTy) < centerSnap,
                                     )
                                     if (framingGuide != g) framingGuide = g
                                     event.changes.forEach { it.consume() }
                                 } else if (!didPinch && (abs(panChange.x) > 0.01f || abs(panChange.y) > 0.01f)) {
                                     didMove = true
-                                    cumDx += panChange.x
-                                    cumDy += panChange.y
-
-                                    if (axis == FramingAxisLock.UNDECIDED &&
-                                        (abs(cumDx) > lockSlopPx || abs(cumDy) > lockSlopPx)
-                                    ) {
-                                        axis = if (abs(cumDy) > abs(cumDx) * 1.45f) {
-                                            FramingAxisLock.Y
-                                        } else {
-                                            FramingAxisLock.X
-                                        }
-                                    } else if (axis == FramingAxisLock.X && abs(cumDy) >= breakoutPx) {
-                                        axis = FramingAxisLock.Y
-                                        yBreakoutOriginDy = cumDy
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    } else if (axis == FramingAxisLock.Y && abs(cumDx) >= breakoutPx) {
-                                        axis = FramingAxisLock.FREE
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    }
-
                                     val (maxPanX, maxPanY) = previewPlayer?.currentWinnerPanBounds(liveCrop.scale)
-                                        ?: (0.5f to 0.5f)
-                                    var nextTx = liveCrop.tx
-                                    var nextTy = liveCrop.ty
-                                    when (axis) {
-                                        FramingAxisLock.X -> {
-                                            nextTx = (startCrop.tx + cumDx / w).coerceIn(-maxPanX, maxPanX)
-                                        }
-                                        FramingAxisLock.Y -> {
-                                            nextTy = (startCrop.ty + (cumDy - yBreakoutOriginDy) / h)
-                                                .coerceIn(-maxPanY, maxPanY)
-                                        }
-                                        FramingAxisLock.FREE -> {
-                                            nextTx = (liveCrop.tx + panChange.x / w).coerceIn(-maxPanX, maxPanX)
-                                            nextTy = (liveCrop.ty + panChange.y / h).coerceIn(-maxPanY, maxPanY)
-                                        }
-                                        FramingAxisLock.UNDECIDED -> Unit
-                                    }
+                                        ?: (liveCrop.scale * 1.5f to liveCrop.scale * 1.5f)
+                                    rawTx = (rawTx + panChange.x / w).coerceIn(-maxPanX, maxPanX)
+                                    rawTy = (rawTy + panChange.y / h).coerceIn(-maxPanY, maxPanY)
 
-                                    val isCenteredX = abs(nextTx) < centerSnap
-                                    val isCenteredY = abs(nextTy) < centerSnap
-                                    if (isCenteredX) nextTx = 0f
-                                    if (isCenteredY) nextTy = 0f
+                                    val isCenteredX = abs(rawTx) < centerSnap
+                                    val isCenteredY = abs(rawTy) < centerSnap
+                                    val nextTx = if (isCenteredX) 0f else rawTx
+                                    val nextTy = if (isCenteredY) 0f else rawTy
                                     if ((isCenteredX && !wasCenteredX) || (isCenteredY && !wasCenteredY)) {
                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                     }
                                     wasCenteredX = isCenteredX
                                     wasCenteredY = isCenteredY
 
-                                    if (axis != FramingAxisLock.UNDECIDED) {
-                                        liveCrop = CropTransform(liveCrop.scale, nextTx, nextTy)
-                                        previewPlayer?.updateWinnerCropLive(liveCrop)
-                                        val g = FramingGuideState(
-                                            pane = FramingGuidePane.FULL,
-                                            axis = axis,
-                                            centeredX = isCenteredX,
-                                            centeredY = isCenteredY,
-                                        )
-                                        if (framingGuide != g) framingGuide = g
-                                    }
+                                    // 1-finger drag strictly preserves scale (zero auto-zoom, Alight Motion behavior)
+                                    liveCrop = CropTransform(liveCrop.scale, nextTx, nextTy)
+                                    previewPlayer?.updateWinnerCropLive(liveCrop)
+                                    val g = FramingGuideState(
+                                        pane = FramingGuidePane.FULL,
+                                        axis = FramingAxisLock.FREE,
+                                        centeredX = isCenteredX,
+                                        centeredY = isCenteredY,
+                                    )
+                                    if (framingGuide != g) framingGuide = g
                                     event.changes.forEach { it.consume() }
                                 }
                             }
@@ -1977,9 +2078,7 @@ private fun CleanPreviewViewport(
                         if (activeBox == null || slotKind !is SlotKind.BoxSplit) return Modifier
                         val guidePane = if (side == BoxSide.A) FramingGuidePane.TOP else FramingGuidePane.BOTTOM
                         return Modifier.pointerInput(activeBox.id, side, cropResetToken) {
-                            val lockSlopPx = 5.dp.toPx()
-                            val breakoutPx = 26.dp.toPx()
-                            val centerSnap = 0.015f
+                            val centerSnap = 0.018f
 
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false)
@@ -1987,13 +2086,11 @@ private fun CleanPreviewViewport(
                                 val startX = if (side == BoxSide.A) latestBoxCropXA else latestBoxCropXB
                                 val startY = if (side == BoxSide.A) latestBoxCropYA else latestBoxCropYB
                                 val startScale = if (side == BoxSide.A) latestBoxScaleA else latestBoxScaleB
+                                var rawX = startX
+                                var rawY = startY
                                 var liveX = startX
                                 var liveY = startY
                                 var liveScale = startScale.coerceIn(1f, 3f)
-                                var cumDx = 0f
-                                var cumDy = 0f
-                                var yBreakoutOriginDy = 0f
-                                var axis = FramingAxisLock.UNDECIDED
                                 var didPinch = false
                                 var didMove = false
                                 var wasCenteredX = abs(startX) < centerSnap
@@ -2007,16 +2104,22 @@ private fun CleanPreviewViewport(
 
                                         val w = size.width.coerceAtLeast(1).toFloat()
                                         val h = size.height.coerceAtLeast(1).toFloat()
-                                        val zoomChange = event.calculateZoom()
                                         val panChange = event.calculatePan()
 
-                                        if (pressedCount >= 2 || abs(zoomChange - 1f) > 0.004f) {
+                                        if (pressedCount >= 2) {
                                             didPinch = true
                                             didMove = true
-                                            axis = FramingAxisLock.FREE
-                                            liveScale = (liveScale * zoomChange).coerceIn(1f, 3f)
-                                            liveX = (liveX + panChange.x / w).coerceIn(-0.5f, 0.5f)
-                                            liveY = (liveY + panChange.y / h).coerceIn(-0.5f, 0.5f)
+                                            val zoomChange = event.calculateZoom()
+                                            val centroid = event.calculateCentroid(useCurrent = true)
+                                            val prevScale = liveScale.coerceAtLeast(1f)
+                                            liveScale = (prevScale * zoomChange).coerceIn(1f, 3f)
+                                            val k = liveScale / prevScale
+                                            val cx = centroid.x / w - 0.5f
+                                            val cy = centroid.y / h - 0.5f
+                                            rawX = (cx - k * (cx - rawX) + panChange.x / w).coerceIn(-1.5f, 1.5f)
+                                            rawY = (cy - k * (cy - rawY) + panChange.y / h).coerceIn(-1.5f, 1.5f)
+                                            liveX = rawX
+                                            liveY = rawY
                                             previewPlayer?.updateBoxCropLive(side, liveX, liveY, liveScale)
                                             val g = FramingGuideState(
                                                 pane = guidePane,
@@ -2028,60 +2131,28 @@ private fun CleanPreviewViewport(
                                             event.changes.forEach { it.consume() }
                                         } else if (!didPinch && (abs(panChange.x) > 0.01f || abs(panChange.y) > 0.01f)) {
                                             didMove = true
-                                            cumDx += panChange.x
-                                            cumDy += panChange.y
+                                            rawX = (rawX + panChange.x / w).coerceIn(-1.5f, 1.5f)
+                                            rawY = (rawY + panChange.y / h).coerceIn(-1.5f, 1.5f)
 
-                                            if (axis == FramingAxisLock.UNDECIDED &&
-                                                (abs(cumDx) > lockSlopPx || abs(cumDy) > lockSlopPx)
-                                            ) {
-                                                axis = if (abs(cumDy) > abs(cumDx) * 1.45f) {
-                                                    FramingAxisLock.Y
-                                                } else {
-                                                    FramingAxisLock.X
-                                                }
-                                            } else if (axis == FramingAxisLock.X && abs(cumDy) >= breakoutPx) {
-                                                axis = FramingAxisLock.Y
-                                                yBreakoutOriginDy = cumDy
-                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            } else if (axis == FramingAxisLock.Y && abs(cumDx) >= breakoutPx) {
-                                                axis = FramingAxisLock.FREE
-                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            }
-
-                                            when (axis) {
-                                                FramingAxisLock.X -> {
-                                                    liveX = (startX + cumDx / w).coerceIn(-0.5f, 0.5f)
-                                                }
-                                                FramingAxisLock.Y -> {
-                                                    liveY = (startY + (cumDy - yBreakoutOriginDy) / h).coerceIn(-0.5f, 0.5f)
-                                                }
-                                                FramingAxisLock.FREE -> {
-                                                    liveX = (liveX + panChange.x / w).coerceIn(-0.5f, 0.5f)
-                                                    liveY = (liveY + panChange.y / h).coerceIn(-0.5f, 0.5f)
-                                                }
-                                                FramingAxisLock.UNDECIDED -> Unit
-                                            }
-
-                                            val isCenteredX = abs(liveX) < centerSnap
-                                            val isCenteredY = abs(liveY) < centerSnap
-                                            if (isCenteredX) liveX = 0f
-                                            if (isCenteredY) liveY = 0f
+                                            val isCenteredX = abs(rawX) < centerSnap
+                                            val isCenteredY = abs(rawY) < centerSnap
+                                            liveX = if (isCenteredX) 0f else rawX
+                                            liveY = if (isCenteredY) 0f else rawY
                                             if ((isCenteredX && !wasCenteredX) || (isCenteredY && !wasCenteredY)) {
                                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                             }
                                             wasCenteredX = isCenteredX
                                             wasCenteredY = isCenteredY
 
-                                            if (axis != FramingAxisLock.UNDECIDED) {
-                                                previewPlayer?.updateBoxCropLive(side, liveX, liveY, liveScale)
-                                                val g = FramingGuideState(
-                                                    pane = guidePane,
-                                                    axis = axis,
-                                                    centeredX = isCenteredX,
-                                                    centeredY = isCenteredY,
-                                                )
-                                                if (framingGuide != g) framingGuide = g
-                                            }
+                                            // 1-finger drag strictly preserves liveScale (zero auto-zoom)
+                                            previewPlayer?.updateBoxCropLive(side, liveX, liveY, liveScale)
+                                            val g = FramingGuideState(
+                                                pane = guidePane,
+                                                axis = FramingAxisLock.FREE,
+                                                centeredX = isCenteredX,
+                                                centeredY = isCenteredY,
+                                            )
+                                            if (framingGuide != g) framingGuide = g
                                             event.changes.forEach { it.consume() }
                                         }
                                     }

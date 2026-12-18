@@ -17,8 +17,8 @@ use beat_parser::ParsedBeatSheet;
 use error::CoreError;
 use mp4_inspector::Mp4Metadata;
 use timeline::{
-    BoxSplitGeometry, ClipRef, CropTransform, DeviceCapabilities, ExportPlan, ExportProfile,
-    ProjectState, TimelineSlot,
+    AudioEditResult, AudioSegment, BoxSplitGeometry, ClipRef, CropTransform, DeviceCapabilities,
+    ExportPlan, ExportProfile, FrameRange, ProjectState, TimelineSlot,
 };
 use updater::UpdateInfo;
 
@@ -158,6 +158,62 @@ pub fn ffi_build_contiguous_slots_from_beats(
     default_box_id: String,
 ) -> Result<Vec<TimelineSlot>, CoreError> {
     timeline::build_contiguous_slots_from_beats(&beat_frames, total_frames, &default_box_id)
+}
+
+#[uniffi::export]
+pub fn ffi_compute_next_beat_slot_range(
+    beat_frames: Vec<i64>,
+    current_end_frame: i64,
+    total_frames: i64,
+) -> Option<FrameRange> {
+    timeline::compute_next_beat_slot_range(&beat_frames, current_end_frame, total_frames)
+}
+
+#[uniffi::export]
+pub fn ffi_split_audio_segment_at_frame(
+    segments: Vec<AudioSegment>,
+    segment_id: String,
+    split_frame: i64,
+    new_segment_id: String,
+    fps: u32,
+) -> Result<Vec<AudioSegment>, CoreError> {
+    timeline::split_audio_segment_at_frame(
+        &segments,
+        &segment_id,
+        split_frame,
+        &new_segment_id,
+        fps,
+    )
+}
+
+#[uniffi::export]
+pub fn ffi_delete_audio_segment_ripple(
+    segments: Vec<AudioSegment>,
+    beat_frames: Vec<i64>,
+    segment_id: String,
+) -> Result<AudioEditResult, CoreError> {
+    timeline::delete_audio_segment_ripple(&segments, &beat_frames, &segment_id)
+}
+
+#[uniffi::export]
+pub fn ffi_trim_audio_segment_ripple(
+    segments: Vec<AudioSegment>,
+    beat_frames: Vec<i64>,
+    segment_id: String,
+    trim_start: bool,
+    delta_frames: i64,
+    fps: u32,
+    max_source_duration_us: i64,
+) -> Result<AudioEditResult, CoreError> {
+    timeline::trim_audio_segment_ripple(
+        &segments,
+        &beat_frames,
+        &segment_id,
+        trim_start,
+        delta_frames,
+        fps,
+        max_source_duration_us,
+    )
 }
 
 #[uniffi::export]

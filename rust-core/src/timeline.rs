@@ -257,6 +257,57 @@ fn default_beat_sensitivity() -> f32 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(default)]
+pub struct AudioSegment {
+    pub id: String,
+    pub start_frame: i64,
+    pub end_frame: i64,
+    pub source_start_us: i64,
+    pub source_end_us: i64,
+    #[serde(default = "default_volume")]
+    pub volume: f32,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+impl Default for AudioSegment {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            start_frame: 0,
+            end_frame: 0,
+            source_start_us: 0,
+            source_end_us: 0,
+            volume: default_volume(),
+            muted: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FrameRange {
+    pub start_frame: i64,
+    pub end_frame: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AudioEditResult {
+    pub segments: Vec<AudioSegment>,
+    pub beat_marker_frames: Vec<i64>,
+    pub total_audio_frames: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ExportAudioSegment {
+    pub start_us: i64,
+    pub end_us: i64,
+    pub source_start_us: i64,
+    pub source_end_us: i64,
+    pub volume: f32,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(default)]
 pub struct ProjectState {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
@@ -271,6 +322,10 @@ pub struct ProjectState {
     pub audio_volume: f32,
     #[serde(default)]
     pub audio_muted: bool,
+    #[serde(default)]
+    pub audio_duration_us: i64,
+    #[serde(default)]
+    pub audio_segments: Vec<AudioSegment>,
     pub updated_at_epoch_ms: i64,
     pub boxes: Vec<ClipBox>,
     pub slots: Vec<TimelineSlot>,
@@ -298,6 +353,8 @@ impl Default for ProjectState {
             audio_is_aac_compatible: false,
             audio_volume: default_volume(),
             audio_muted: false,
+            audio_duration_us: 0,
+            audio_segments: Vec::new(),
             updated_at_epoch_ms: 0,
             boxes: Vec::new(),
             slots: Vec::new(),
@@ -395,6 +452,7 @@ pub struct ExportPlan {
     pub audio_uri: Option<String>,
     pub audio_volume: f32,
     pub audio_muted: bool,
+    pub audio_segments: Vec<ExportAudioSegment>,
     pub total_frames: i64,
     pub total_duration_us: i64,
     pub slots: Vec<ExportSlotPlan>,
@@ -457,10 +515,10 @@ pub fn clamp_audio_volume(volume: f32) -> f32 {
     }
 }
 
-/// Clamps vertical framing offset inside a 50% Top/Bottom box slot to `[-0.5, 0.5]`.
+/// Clamps framing offset inside a 50% Top/Bottom box slot to `[-1.5, 1.5]` (Alight Motion free pan).
 pub fn clamp_box_crop_y(crop_y: f32) -> f32 {
     if crop_y.is_finite() {
-        crop_y.clamp(-0.5, 0.5)
+        crop_y.clamp(-1.5, 1.5)
     } else {
         0.0
     }
@@ -586,6 +644,301 @@ pub fn build_contiguous_slots_from_beats(
     }
 
     Ok(slots)
+}
+
+/// Computes the next single beat interval `[current_end_frame .. next_beat]` (or up to `total_frames`
+/// if no further beat exists). Used for progressive beat-by-beat placement so the first selection
+/// occupies only the intro (`[0 .. beat[0]]`) instead of stretching across the entire audio track.
+pub fn compute_next_beat_slot_range(
+    beat_frames: &[i64],
+    current_end_frame: i64,
+    total_frames: i64,
+) -> Option<FrameRange> {
+    let start = current_end_frame.max(0);
+    if total_frames <= 0 || start >= total_frames {
+        return None;
+    }
+    let next_beat = beat_frames
+        .iter()
+        .copied()
+        .filter(|&b| b > start && b < total_frames)
+        .min();
+    Some(FrameRange {
+        start_frame: start,
+        end_frame: next_beat.unwrap_or(total_frames),
+    })
+}
+
+fn signed_frame_to_us(delta_frames: i64, fps: u32) -> i64 {
+    if delta_frames == 0 || fps == 0 {
+        return 0;
+    }
+    let numerator = i128::from(delta_frames) * 1_000_000;
+    (numerator / i128::from(fps)) as i64
+}
+
+fn us_to_frames(us: i64, fps: u32) -> i64 {
+    if us <= 0 || fps == 0 {
+        return 0;
+    }
+    ((i128::from(us) * i128::from(fps) + 500_000) / 1_000_000) as i64
+}
+
+/// Splits an audio segment at `split_frame` into two contiguous segments with exact source microsecond
+/// boundaries.
+pub fn split_audio_segment_at_frame(
+    segments: &[AudioSegment],
+    segment_id: &str,
+    split_frame: i64,
+    new_segment_id: &str,
+    fps: u32,
+) -> Result<Vec<AudioSegment>, CoreError> {
+    if fps == 0 {
+        return Err(CoreError::InvalidInput {
+            detail: "fps must be positive".to_string(),
+        });
+    }
+    let idx = segments
+        .iter()
+        .position(|s| s.id == segment_id)
+        .ok_or_else(|| CoreError::InvalidInput {
+            detail: format!("audio segment '{segment_id}' not found"),
+        })?;
+    let seg = &segments[idx];
+    if split_frame <= seg.start_frame || split_frame >= seg.end_frame {
+        return Err(CoreError::InvalidInput {
+            detail: format!(
+                "split_frame {} must lie strictly inside audio segment [{}..{})",
+                split_frame, seg.start_frame, seg.end_frame
+            ),
+        });
+    }
+
+    let delta_frames = split_frame - seg.start_frame;
+    let delta_us = frame_to_us(delta_frames, fps);
+    let max_mid = seg.source_end_us.saturating_sub(1).max(seg.source_start_us);
+    let mid_source_us = seg
+        .source_start_us
+        .saturating_add(delta_us)
+        .clamp(seg.source_start_us.saturating_add(1).min(max_mid), max_mid);
+
+    let left = AudioSegment {
+        end_frame: split_frame,
+        source_end_us: mid_source_us.max(seg.source_start_us + 1),
+        ..seg.clone()
+    };
+    let right = AudioSegment {
+        id: new_segment_id.to_string(),
+        start_frame: split_frame,
+        end_frame: seg.end_frame,
+        source_start_us: left.source_end_us,
+        source_end_us: seg.source_end_us.max(left.source_end_us + 1),
+        volume: seg.volume,
+        muted: seg.muted,
+    };
+
+    let mut out = Vec::with_capacity(segments.len() + 1);
+    out.extend_from_slice(&segments[..idx]);
+    out.push(left);
+    out.push(right);
+    out.extend_from_slice(&segments[idx + 1..]);
+    Ok(out)
+}
+
+/// Removes an audio segment and ripples all subsequent audio segments and beat markers left so
+/// the audio track remains gapless from frame 0.
+pub fn delete_audio_segment_ripple(
+    segments: &[AudioSegment],
+    beat_frames: &[i64],
+    segment_id: &str,
+) -> Result<AudioEditResult, CoreError> {
+    let idx = segments
+        .iter()
+        .position(|s| s.id == segment_id)
+        .ok_or_else(|| CoreError::InvalidInput {
+            detail: format!("audio segment '{segment_id}' not found"),
+        })?;
+    let removed = &segments[idx];
+    let removed_start = removed.start_frame;
+    let removed_end = removed.end_frame;
+    let removed_len = (removed_end - removed_start).max(0);
+
+    let mut out = Vec::with_capacity(segments.len().saturating_sub(1));
+    let mut cursor = 0i64;
+    for (i, seg) in segments.iter().enumerate() {
+        if i == idx {
+            continue;
+        }
+        let len = (seg.end_frame - seg.start_frame).max(1);
+        out.push(AudioSegment {
+            start_frame: cursor,
+            end_frame: cursor + len,
+            ..seg.clone()
+        });
+        cursor += len;
+    }
+
+    let total_audio_frames = cursor;
+    let mut next_beats: Vec<i64> = beat_frames
+        .iter()
+        .copied()
+        .filter_map(|b| {
+            if b <= removed_start {
+                Some(b)
+            } else if b <= removed_end {
+                None
+            } else {
+                Some(b - removed_len)
+            }
+        })
+        .filter(|&b| b > 0 && b < total_audio_frames)
+        .collect();
+    next_beats.sort_unstable();
+    next_beats.dedup();
+
+    Ok(AudioEditResult {
+        segments: out,
+        beat_marker_frames: next_beats,
+        total_audio_frames,
+    })
+}
+
+/// Trims the start (`trim_start = true`) or end (`trim_start = false`) of an audio segment and
+/// ripples subsequent segments and beat markers accordingly.
+pub fn trim_audio_segment_ripple(
+    segments: &[AudioSegment],
+    beat_frames: &[i64],
+    segment_id: &str,
+    trim_start: bool,
+    delta_frames: i64,
+    fps: u32,
+    max_source_duration_us: i64,
+) -> Result<AudioEditResult, CoreError> {
+    if fps == 0 {
+        return Err(CoreError::InvalidInput {
+            detail: "fps must be positive".to_string(),
+        });
+    }
+    let idx = segments
+        .iter()
+        .position(|s| s.id == segment_id)
+        .ok_or_else(|| CoreError::InvalidInput {
+            detail: format!("audio segment '{segment_id}' not found"),
+        })?;
+    let seg = &segments[idx];
+    let old_len = (seg.end_frame - seg.start_frame).max(1);
+    let min_len = old_len.clamp(1, MIN_EDIT_SLOT_FRAMES);
+
+    let (new_len, new_source_start_us, new_source_end_us, shift_after, drop_start, drop_end) =
+        if trim_start {
+            let max_extend_left = us_to_frames(seg.source_start_us, fps);
+            let max_trim_left = old_len - min_len;
+            let applied = delta_frames.clamp(-max_extend_left, max_trim_left);
+            let next_len = old_len - applied;
+            let next_src_start = seg
+                .source_start_us
+                .saturating_add(signed_frame_to_us(applied, fps))
+                .clamp(0, seg.source_end_us.saturating_sub(1).max(0));
+            let shift = next_len - old_len;
+            // Beats strictly inside the trimmed head `[seg.start .. seg.start + applied]` are dropped when trimming inward.
+            let drop_lo = seg.start_frame;
+            let drop_hi = if applied > 0 {
+                seg.start_frame + applied
+            } else {
+                seg.start_frame
+            };
+            (
+                next_len,
+                next_src_start,
+                seg.source_end_us.max(next_src_start + 1),
+                shift,
+                drop_lo,
+                drop_hi,
+            )
+        } else {
+            let source_cap = max_source_duration_us.max(seg.source_end_us);
+            let max_extend_right = us_to_frames(source_cap - seg.source_end_us, fps);
+            let min_delta = -(old_len - min_len);
+            let applied = delta_frames.clamp(min_delta, max_extend_right);
+            let next_len = old_len + applied;
+            let next_src_end = seg
+                .source_end_us
+                .saturating_add(signed_frame_to_us(applied, fps))
+                .clamp(
+                    seg.source_start_us + 1,
+                    source_cap.max(seg.source_start_us + 1),
+                );
+            let shift = applied;
+            let drop_lo = if applied < 0 {
+                seg.start_frame + next_len
+            } else {
+                seg.end_frame
+            };
+            let drop_hi = seg.end_frame;
+            (
+                next_len,
+                seg.source_start_us,
+                next_src_end,
+                shift,
+                drop_lo,
+                drop_hi,
+            )
+        };
+
+    let mut out = Vec::with_capacity(segments.len());
+    let mut cursor = 0i64;
+    for (i, s) in segments.iter().enumerate() {
+        if i == idx {
+            out.push(AudioSegment {
+                start_frame: cursor,
+                end_frame: cursor + new_len,
+                source_start_us: new_source_start_us,
+                source_end_us: new_source_end_us,
+                ..s.clone()
+            });
+            cursor += new_len;
+        } else {
+            let len = (s.end_frame - s.start_frame).max(1);
+            out.push(AudioSegment {
+                start_frame: cursor,
+                end_frame: cursor + len,
+                ..s.clone()
+            });
+            cursor += len;
+        }
+    }
+
+    let total_audio_frames = cursor;
+    let mut next_beats: Vec<i64> = beat_frames
+        .iter()
+        .copied()
+        .filter_map(|b| {
+            if trim_start {
+                if b < seg.start_frame {
+                    Some(b)
+                } else if b > drop_start && b <= drop_end {
+                    None
+                } else {
+                    Some(b + shift_after)
+                }
+            } else if b <= drop_start {
+                Some(b)
+            } else if b <= drop_end {
+                None
+            } else {
+                Some(b + shift_after)
+            }
+        })
+        .filter(|&b| b > 0 && b < total_audio_frames)
+        .collect();
+    next_beats.sort_unstable();
+    next_beats.dedup();
+
+    Ok(AudioEditResult {
+        segments: out,
+        beat_marker_frames: next_beats,
+        total_audio_frames,
+    })
 }
 
 const MIN_EDIT_SLOT_FRAMES: i64 = 6;
@@ -1078,17 +1431,17 @@ pub fn validate_timeline(project: &ProjectState) -> Result<(), CoreError> {
                     });
                 }
                 if !clip_box.clip_a_crop_x.is_finite()
-                    || clip_box.clip_a_crop_x < -0.5
-                    || clip_box.clip_a_crop_x > 0.5
+                    || clip_box.clip_a_crop_x < -1.5
+                    || clip_box.clip_a_crop_x > 1.5
                     || !clip_box.clip_a_crop_y.is_finite()
-                    || clip_box.clip_a_crop_y < -0.5
-                    || clip_box.clip_a_crop_y > 0.5
+                    || clip_box.clip_a_crop_y < -1.5
+                    || clip_box.clip_a_crop_y > 1.5
                     || !clip_box.clip_b_crop_x.is_finite()
-                    || clip_box.clip_b_crop_x < -0.5
-                    || clip_box.clip_b_crop_x > 0.5
+                    || clip_box.clip_b_crop_x < -1.5
+                    || clip_box.clip_b_crop_x > 1.5
                     || !clip_box.clip_b_crop_y.is_finite()
-                    || clip_box.clip_b_crop_y < -0.5
-                    || clip_box.clip_b_crop_y > 0.5
+                    || clip_box.clip_b_crop_y < -1.5
+                    || clip_box.clip_b_crop_y > 1.5
                 {
                     return Err(CoreError::TimelineInvariant {
                         detail: format!("box '{}' contains invalid crop offset", clip_box.id),
@@ -1145,6 +1498,25 @@ pub fn validate_timeline(project: &ProjectState) -> Result<(), CoreError> {
                     });
                 }
             }
+        }
+    }
+
+    for seg in &project.audio_segments {
+        if seg.start_frame < 0 || seg.end_frame <= seg.start_frame {
+            return Err(CoreError::TimelineInvariant {
+                detail: format!("audio segment '{}' has invalid frame range", seg.id),
+            });
+        }
+        if seg.source_start_us < 0 || seg.source_end_us <= seg.source_start_us {
+            return Err(CoreError::TimelineInvariant {
+                detail: format!("audio segment '{}' has invalid source range", seg.id),
+            });
+        }
+        if !seg.volume.is_finite() || seg.volume < MIN_AUDIO_VOLUME || seg.volume > MAX_AUDIO_VOLUME
+        {
+            return Err(CoreError::TimelineInvariant {
+                detail: format!("audio segment '{}' has invalid volume", seg.id),
+            });
         }
     }
 
@@ -1350,6 +1722,62 @@ pub fn build_export_plan(
         | ExportSlotKind::Clip { muted, volume, .. } => !muted && *volume > 0.001,
     });
 
+    let export_audio_segments: Vec<ExportAudioSegment> = if project.audio_uri.is_some() {
+        if project.audio_segments.is_empty() {
+            if total_duration_us > 0 {
+                vec![ExportAudioSegment {
+                    start_us: 0,
+                    end_us: total_duration_us,
+                    source_start_us: 0,
+                    source_end_us: total_duration_us,
+                    volume: safe_audio_volume,
+                    muted: project.audio_muted,
+                }]
+            } else {
+                Vec::new()
+            }
+        } else {
+            project
+                .audio_segments
+                .iter()
+                .filter_map(|seg| {
+                    let start_us = frame_to_us(seg.start_frame, fps);
+                    let raw_end_us = frame_to_us(seg.end_frame, fps);
+                    if start_us >= total_duration_us || raw_end_us <= start_us {
+                        return None;
+                    }
+                    let end_us = raw_end_us.min(total_duration_us);
+                    let clipped_dur = end_us - start_us;
+                    let src_start = seg.source_start_us.max(0);
+                    let src_end = seg
+                        .source_start_us
+                        .saturating_add(clipped_dur)
+                        .min(seg.source_end_us)
+                        .max(src_start + 1);
+                    let eff_vol =
+                        clamp_audio_volume(safe_audio_volume * clamp_audio_volume(seg.volume));
+                    let eff_muted = project.audio_muted || seg.muted || eff_vol <= 0.001;
+                    Some(ExportAudioSegment {
+                        start_us,
+                        end_us,
+                        source_start_us: src_start,
+                        source_end_us: src_end,
+                        volume: eff_vol,
+                        muted: eff_muted,
+                    })
+                })
+                .collect()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let single_untouched_audio = export_audio_segments.len() == 1
+        && export_audio_segments[0].start_us == 0
+        && export_audio_segments[0].source_start_us == 0
+        && !export_audio_segments[0].muted
+        && (export_audio_segments[0].volume - 1.0).abs() < 0.01;
+
     Ok(ExportPlan {
         width,
         height,
@@ -1358,12 +1786,12 @@ pub fn build_export_plan(
         keyframe_interval_frames,
         can_copy_audio: project.audio_uri.is_some()
             && project.audio_is_aac_compatible
-            && !project.audio_muted
-            && (safe_audio_volume - 1.0).abs() < 0.01
+            && single_untouched_audio
             && !any_clip_audio_active,
         audio_uri: project.audio_uri.clone(),
         audio_volume: safe_audio_volume,
         audio_muted: project.audio_muted,
+        audio_segments: export_audio_segments,
         total_frames,
         total_duration_us,
         slots: export_slots,
@@ -1445,6 +1873,8 @@ mod tests {
             audio_is_aac_compatible: true,
             audio_volume: 1.0,
             audio_muted: false,
+            audio_duration_us: 0,
+            audio_segments: Vec::new(),
             updated_at_epoch_ms: 1_700_000_000_000,
             boxes: vec![box1],
             slots: vec![
@@ -1534,8 +1964,9 @@ mod tests {
         assert!((clamp_clip_speed(0.1) - 0.25).abs() < 1e-6);
         assert!((clamp_clip_speed(9.0) - 4.0).abs() < 1e-6);
         assert!((clamp_clip_speed(f32::NAN) - 1.0).abs() < 1e-6);
-        assert!((clamp_box_crop_y(-2.0) + 0.5).abs() < 1e-6);
-        assert!((clamp_box_crop_y(2.0) - 0.5).abs() < 1e-6);
+        assert!((clamp_box_crop_y(-2.0) + 1.5).abs() < 1e-6);
+        assert!((clamp_box_crop_y(2.0) - 1.5).abs() < 1e-6);
+        assert!((clamp_box_crop_y(0.85) - 0.85).abs() < 1e-6);
         assert_eq!(compute_consumed_source_us(1_000_000, 2.0), 2_000_000);
         assert_eq!(compute_consumed_source_us(1_000_000, 0.5), 500_000);
         // 5s clip @ 60fps = 300f; 60f slot @ 2.0x consumes 120f -> max slip = 180f
@@ -1856,5 +2287,113 @@ mod tests {
         assert!(validate_timeline(&proj).is_err());
         proj.boxes[0].clip_a_scale = f32::NAN;
         assert!(validate_timeline(&proj).is_err());
+    }
+
+    #[test]
+    fn compute_next_beat_slot_range_advances_progressively_intro_first() {
+        let beats = vec![120, 240, 360];
+        assert_eq!(
+            compute_next_beat_slot_range(&beats, 0, 600),
+            Some(FrameRange {
+                start_frame: 0,
+                end_frame: 120
+            })
+        );
+        assert_eq!(
+            compute_next_beat_slot_range(&beats, 120, 600),
+            Some(FrameRange {
+                start_frame: 120,
+                end_frame: 240
+            })
+        );
+        assert_eq!(
+            compute_next_beat_slot_range(&beats, 360, 600),
+            Some(FrameRange {
+                start_frame: 360,
+                end_frame: 600
+            })
+        );
+        assert_eq!(compute_next_beat_slot_range(&beats, 600, 600), None);
+        // No beats -> single full range
+        assert_eq!(
+            compute_next_beat_slot_range(&[], 0, 600),
+            Some(FrameRange {
+                start_frame: 0,
+                end_frame: 600
+            })
+        );
+    }
+
+    #[test]
+    fn audio_segment_split_delete_ripple_trim_and_legacy_export_plan() {
+        let initial = vec![AudioSegment {
+            id: "aud-0".to_string(),
+            start_frame: 0,
+            end_frame: 360,
+            source_start_us: 0,
+            source_end_us: 6_000_000,
+            volume: 1.0,
+            muted: false,
+        }];
+        // Split at frame 120 (2.0s @ 60fps)
+        let split =
+            split_audio_segment_at_frame(&initial, "aud-0", 120, "aud-1", 60).expect("split");
+        assert_eq!(split.len(), 2);
+        assert_eq!(split[0].start_frame, 0);
+        assert_eq!(split[0].end_frame, 120);
+        assert_eq!(split[0].source_end_us, 2_000_000);
+        assert_eq!(split[1].start_frame, 120);
+        assert_eq!(split[1].end_frame, 360);
+        assert_eq!(split[1].source_start_us, 2_000_000);
+        assert_eq!(split[1].source_end_us, 6_000_000);
+
+        // Delete first segment [0..120] -> ripple shifts second to [0..240] and beats left by 120
+        let beats = vec![60, 120, 180, 300];
+        let deleted = delete_audio_segment_ripple(&split, &beats, "aud-0").expect("delete");
+        assert_eq!(deleted.segments.len(), 1);
+        assert_eq!(deleted.segments[0].start_frame, 0);
+        assert_eq!(deleted.segments[0].end_frame, 240);
+        assert_eq!(deleted.segments[0].source_start_us, 2_000_000);
+        assert_eq!(deleted.total_audio_frames, 240);
+        assert_eq!(deleted.beat_marker_frames, vec![60, 180]);
+
+        // Trim start of remaining segment by +60 frames (1s) -> source_start advances to 3s, beats shift left
+        let trimmed = trim_audio_segment_ripple(
+            &deleted.segments,
+            &deleted.beat_marker_frames,
+            "aud-1",
+            true,
+            60,
+            60,
+            6_000_000,
+        )
+        .expect("trim start");
+        assert_eq!(trimmed.segments[0].start_frame, 0);
+        assert_eq!(trimmed.segments[0].end_frame, 180);
+        assert_eq!(trimmed.segments[0].source_start_us, 3_000_000);
+        assert_eq!(trimmed.beat_marker_frames, vec![120]);
+
+        // Export plan: legacy project (empty audio_segments) gets 1 implicit continuous segment
+        let mut proj = sample_project();
+        proj.audio_uri = Some("content://audio/song.m4a".to_string());
+        proj.audio_is_aac_compatible = true;
+        let caps = DeviceCapabilities {
+            has_hw_h264: true,
+            has_hw_hevc: true,
+            has_hw_av1: false,
+        };
+        let legacy_plan =
+            build_export_plan(&proj, caps, ExportProfile::SmoothEditing).expect("legacy");
+        assert_eq!(legacy_plan.audio_segments.len(), 1);
+        assert_eq!(legacy_plan.audio_segments[0].source_start_us, 0);
+        assert!(legacy_plan.can_copy_audio);
+
+        // Export plan with cut audio segments inside video duration disables raw copy and emits both segments
+        proj.slots[1].end_frame = 360;
+        proj.audio_segments = split;
+        let cut_plan = build_export_plan(&proj, caps, ExportProfile::SmoothEditing).expect("cut");
+        assert!(!cut_plan.can_copy_audio);
+        assert_eq!(cut_plan.audio_segments.len(), 2);
+        assert_eq!(cut_plan.audio_segments[1].source_start_us, 2_000_000);
     }
 }

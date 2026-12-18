@@ -18,19 +18,21 @@ data class NormalizedFrameTransform(
 /**
  * Unified center-crop + X/Y framing parameters shared 1:1 between [PreviewPlayer]
  * (`TextureView` Android Y-down) and [SlotCenterCropToCanvasEffect] (OpenGL NDC Y-up).
- * Guarantees zero black-void borders for both portrait and landscape source clips.
+ * Follows Alight Motion semantics: X/Y translation NEVER induces automatic zoom.
  */
 data class SlotFramingParams(
     val scaleX: Float,
     val scaleY: Float,
     val translateXFraction: Float,
     val translateYFraction: Float,
+    val withinNaturalCover: Boolean = true,
 )
 
 /**
- * Unified center-crop + pan/zoom parameters for full-frame Winner slots, shared 1:1 between
+ * Unified center-crop + pan/zoom parameters for full-frame Winner/Clip slots, shared 1:1 between
  * [PreviewPlayer] (`TextureView` Android Y-down) and [WinnerCropToCanvasEffect] (OpenGL NDC Y-up).
- * Allows natural 1-finger panning along cropped axes even at `scale == 1.0` with zero black void.
+ * Follows Alight Motion semantics: 1-finger X/Y translation NEVER induces automatic zoom;
+ * zoom is controlled strictly via explicit `crop.scale` (2-finger pinch).
  */
 data class WinnerFramingParams(
     val scaleX: Float,
@@ -40,6 +42,7 @@ data class WinnerFramingParams(
     val maxPanX: Float,
     val maxPanY: Float,
     val effectiveScale: Float = 1.0f,
+    val withinNaturalCover: Boolean = true,
 )
 
 object GeometryTransformMapper {
@@ -70,10 +73,11 @@ object GeometryTransformMapper {
     }
 
     /**
-     * Computes exact center-crop scale (`1.0..3.0`) and X/Y framing translation (`cropX`, `cropY`
-     * in `[-0.5, 0.5]`) for a 50% Top/Bottom Box slot. Preserves natural center-crop headroom with
-     * zero extra zoom, and applies exact uniform coverage zoom only when panning past natural edges
-     * (zero black bars).
+     * Computes exact center-crop scale (`1.0..3.0`) and Alight Motion-style free X/Y framing
+     * translation (`cropX`, `cropY` in `[-1.5, 1.5]`) for a 50% Top/Bottom Box slot.
+     *
+     * Strict invariant: `scaleX == baseSx * scale` and `scaleY == baseSy * scale` — dragging
+     * along X, Y, or both axes simultaneously NEVER modifies zoom.
      */
     fun computeBoxSlotFraming(
         sourceAspect: Float,
@@ -88,38 +92,31 @@ object GeometryTransformMapper {
         val baseSy = if (safeSrc < safeSlot) safeSlot / safeSrc else 1f
 
         val safeScale = if (scale.isFinite()) scale.coerceIn(1.0f, 3.0f) else 1.0f
-        val safeCropX = if (cropX.isFinite()) cropX.coerceIn(-0.5f, 0.5f) else 0f
-        val safeCropY = if (cropY.isFinite()) cropY.coerceIn(-0.5f, 0.5f) else 0f
-        if (safeScale <= 1.0005f && abs(safeCropX) < 0.0005f && abs(safeCropY) < 0.0005f) {
-            return SlotFramingParams(
-                scaleX = baseSx,
-                scaleY = baseSy,
-                translateXFraction = 0f,
-                translateYFraction = 0f,
-            )
-        }
+        val safeCropX = if (cropX.isFinite()) cropX.coerceIn(-1.5f, 1.5f) else 0f
+        val safeCropY = if (cropY.isFinite()) cropY.coerceIn(-1.5f, 1.5f) else 0f
 
-        val needZoomX = (1f + 2f * abs(safeCropX)) / baseSx
-        val needZoomY = (1f + 2f * abs(safeCropY)) / baseSy
-        val extraZoom = maxOf(safeScale, needZoomX, needZoomY)
-        val totalSx = baseSx * extraZoom
-        val totalSy = baseSy * extraZoom
-        val maxPanX = ((totalSx - 1f) * 0.5f).coerceAtLeast(0f)
-        val maxPanY = ((totalSy - 1f) * 0.5f).coerceAtLeast(0f)
+        val totalSx = baseSx * safeScale
+        val totalSy = baseSy * safeScale
+        val naturalMaxPanX = ((totalSx - 1f) * 0.5f).coerceAtLeast(0f)
+        val naturalMaxPanY = ((totalSy - 1f) * 0.5f).coerceAtLeast(0f)
+        val withinCover = abs(safeCropX) <= naturalMaxPanX + 0.001f &&
+            abs(safeCropY) <= naturalMaxPanY + 0.001f
 
         return SlotFramingParams(
             scaleX = totalSx,
             scaleY = totalSy,
-            translateXFraction = safeCropX.coerceIn(-maxPanX, maxPanX),
-            translateYFraction = safeCropY.coerceIn(-maxPanY, maxPanY),
+            translateXFraction = safeCropX,
+            translateYFraction = safeCropY,
+            withinNaturalCover = withinCover,
         )
     }
 
     /**
-     * Computes exact center-crop + zoom/pan framing for a full-frame Winner slot.
-     * Supports fluid 1-finger panning along BOTH X and Y axes even at `scale == 1.0`,
-     * applying uniform auto-cover zoom only when exceeding natural crop headroom so
-     * both preview and Media3 export stay 100% free of black borders.
+     * Computes exact center-crop + Alight Motion-style free pan/zoom framing for a full-frame
+     * Winner/Clip slot.
+     *
+     * Strict invariant: `scaleX == baseSx * safeScale` and `scaleY == baseSy * safeScale` —
+     * dragging along X, Y, or both axes simultaneously NEVER triggers automatic zoom.
      */
     fun computeWinnerFraming(
         sourceAspect: Float,
@@ -135,27 +132,27 @@ object GeometryTransformMapper {
         val rawTx = if (crop.tx.isFinite()) crop.tx else 0f
         val rawTy = if (crop.ty.isFinite()) crop.ty else 0f
 
-        val coverScaleX = (1.0f + 2.0f * abs(rawTx)) / baseSx
-        val coverScaleY = (1.0f + 2.0f * abs(rawTy)) / baseSy
-        val effectiveScale = maxOf(safeScale, coverScaleX, coverScaleY).coerceIn(1.0f, 4.0f)
+        val totalSx = baseSx * safeScale
+        val totalSy = baseSy * safeScale
 
-        val totalSx = baseSx * effectiveScale
-        val totalSy = baseSy * effectiveScale
+        val maxPan = safeScale * 1.5f
+        val safeTx = rawTx.coerceIn(-maxPan, maxPan)
+        val safeTy = rawTy.coerceIn(-maxPan, maxPan)
 
-        val maxPanX = ((totalSx - 1.0f) * 0.5f).coerceAtLeast(0f)
-        val maxPanY = ((totalSy - 1.0f) * 0.5f).coerceAtLeast(0f)
-
-        val safeTx = rawTx.coerceIn(-maxPanX, maxPanX)
-        val safeTy = rawTy.coerceIn(-maxPanY, maxPanY)
+        val naturalMaxPanX = ((totalSx - 1.0f) * 0.5f).coerceAtLeast(0f)
+        val naturalMaxPanY = ((totalSy - 1.0f) * 0.5f).coerceAtLeast(0f)
+        val withinCover = abs(safeTx) <= naturalMaxPanX + 0.001f &&
+            abs(safeTy) <= naturalMaxPanY + 0.001f
 
         return WinnerFramingParams(
             scaleX = totalSx,
             scaleY = totalSy,
             translateXFraction = safeTx,
             translateYFraction = safeTy,
-            maxPanX = maxPanX,
-            maxPanY = maxPanY,
-            effectiveScale = effectiveScale,
+            maxPanX = maxPan,
+            maxPanY = maxPan,
+            effectiveScale = safeScale,
+            withinNaturalCover = withinCover,
         )
     }
 }

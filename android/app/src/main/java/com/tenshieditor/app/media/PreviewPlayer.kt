@@ -137,6 +137,8 @@ class PreviewPlayer(
     private var isScrubbingMode: Boolean = false
     private var lastSyncedSlotId: String? = null
     private var lastSyncedSlotKind: SlotKind? = null
+    private var lastSyncedAudioSegmentId: String? = null
+    private var lastAudioResyncMs: Long = 0L
     private var lastWasPlaying: Boolean = false
 
     private var lastSyncProject: ProjectState? = null
@@ -274,14 +276,6 @@ class PreviewPlayer(
         val slotOffsetFrames = (currentFrame - slot.startFrame).coerceAtLeast(0L)
         val slotOffsetMs = (slotOffsetFrames * 1_000L) / safeFps
         val nowMs = SystemClock.elapsedRealtime()
-
-        // Keep base music track volume/mute synced live in preview.
-        audioPlayer?.let { ap ->
-            val targetAudioVol = if (project.audioMuted) 0f else project.audioVolume.coerceIn(0f, 1f)
-            if (abs(ap.volume - targetAudioVol) > 0.01f) {
-                ap.volume = targetAudioVol
-            }
-        }
 
         when (val kind = slot.kind) {
             is SlotKind.BoxSplit -> {
@@ -555,12 +549,12 @@ class PreviewPlayer(
     }
 
     /**
-     * Updates BoxSplit X, Y & zoom scale (`cropX`, `cropY` in `[-0.5, 0.5]`, `scale` in `[1.0, 3.0]`)
+     * Updates BoxSplit X, Y & zoom scale (`cropX`, `cropY` in `[-1.5, 1.5]`, `scale` in `[1.0, 3.0]`)
      * live at 60-120Hz during direct Alight Motion-style drag/pinch with instant `TextureView.invalidate()`.
      */
     fun updateBoxCropLive(side: BoxSide, cropX: Float, cropY: Float, scale: Float? = null) {
-        val safeX = cropX.coerceIn(-0.5f, 0.5f)
-        val safeY = cropY.coerceIn(-0.5f, 0.5f)
+        val safeX = cropX.coerceIn(-1.5f, 1.5f)
+        val safeY = cropY.coerceIn(-1.5f, 1.5f)
         if (side == BoxSide.A) {
             activeBoxCropXA = safeX
             activeBoxCropYA = safeY
@@ -575,52 +569,18 @@ class PreviewPlayer(
     }
 
     /**
-     * Returns the current auto-cover effective scale for the active Winner/Clip viewport so
-     * pinch-after-pan starts smoothly from the true rendered zoom with zero visual jump.
+     * Returns the explicit user zoom scale for the active Winner/Clip viewport (zero auto-zoom).
      */
-    fun currentWinnerEffectiveScale(crop: CropTransform): Float {
-        val view = if (activeWinnerOnB) textureViewB else textureViewA
-        val videoSize = if (activeWinnerOnB) videoSizeB else videoSizeA
-        val viewW = view?.width?.toFloat() ?: 0f
-        val viewH = view?.height?.toFloat() ?: 0f
-        val videoW = videoSize.width
-        val videoH = videoSize.height
-        if (viewW <= 0f || viewH <= 0f || videoW <= 0 || videoH <= 0) {
-            return crop.scale.coerceIn(1f, 4f)
-        }
-        val viewAspect = viewW / viewH
-        val pixelRatio = videoSize.pixelWidthHeightRatio.takeIf { it.isFinite() && it > 0f } ?: 1f
-        val videoAspect = (videoW.toFloat() * pixelRatio) / videoH.toFloat()
-        return GeometryTransformMapper.computeWinnerFraming(videoAspect, viewAspect, crop).effectiveScale
-    }
+    fun currentWinnerEffectiveScale(crop: CropTransform): Float =
+        if (crop.scale.isFinite()) crop.scale.coerceIn(1f, 4f) else 1f
 
     /**
-     * Returns smooth zero-black-border `(maxPanX, maxPanY)` drag bounds for the active Winner clip,
-     * allowing intuitive X AND Y dragging even at `scale == 1.0` (backed by uniform auto-cover zoom).
+     * Returns Alight Motion-style free pan bounds (`±1.5 * scale`) matching Rust `clamp_crop_transform`.
      */
     fun currentWinnerPanBounds(scale: Float): Pair<Float, Float> {
-        val view = if (activeWinnerOnB) textureViewB else textureViewA
-        val videoSize = if (activeWinnerOnB) videoSizeB else videoSizeA
-        val viewW = view?.width?.toFloat() ?: 0f
-        val viewH = view?.height?.toFloat() ?: 0f
-        val videoW = videoSize.width
-        val videoH = videoSize.height
-        if (viewW <= 0f || viewH <= 0f || videoW <= 0 || videoH <= 0) {
-            val fallback = maxOf(0.5f, (scale.coerceIn(1f, 4f) - 1f) * 0.5f)
-            return fallback to fallback
-        }
-        val viewAspect = viewW / viewH
-        val pixelRatio = videoSize.pixelWidthHeightRatio.takeIf { it.isFinite() && it > 0f } ?: 1f
-        val videoAspect = (videoW.toFloat() * pixelRatio) / videoH.toFloat()
-        val baseSx = if (videoAspect > viewAspect) videoAspect / viewAspect else 1f
-        val baseSy = if (videoAspect < viewAspect) viewAspect / videoAspect else 1f
-
-        val safeScale = scale.coerceIn(1f, 4f)
-        val natMaxX = ((baseSx * safeScale - 1f) * 0.5f).coerceAtLeast(0f)
-        val natMaxY = ((baseSy * safeScale - 1f) * 0.5f).coerceAtLeast(0f)
-        val absMaxX = ((baseSx * 4f - 1f) * 0.5f).coerceAtLeast(0.5f)
-        val absMaxY = ((baseSy * 4f - 1f) * 0.5f).coerceAtLeast(0.5f)
-        return maxOf(natMaxX, 0.5f).coerceAtMost(absMaxX) to maxOf(natMaxY, 0.5f).coerceAtMost(absMaxY)
+        val safeScale = if (scale.isFinite()) scale.coerceIn(1f, 4f) else 1f
+        val maxPan = safeScale * 1.5f
+        return maxPan to maxPan
     }
 
     fun prepareAudio(uriString: String, positionMs: Long = 0L) {
@@ -643,6 +603,83 @@ class PreviewPlayer(
             videoPlayerB?.playWhenReady = false
         }
     }
+
+    /**
+     * Synchronizes base audio playback to the active [com.tenshieditor.core.AudioSegment] at [currentFrame].
+     * Handles split cuts, ripple-deleted sections, and per-segment mute without stalling the timeline clock.
+     */
+    fun syncAudioToFrame(
+        project: ProjectState?,
+        currentFrame: Long,
+        fps: Int,
+        isPlaying: Boolean,
+    ) {
+        val audioUri = project?.audioUri?.takeIf { it.isNotBlank() }
+        if (audioUri == null) {
+            audioPlayer?.playWhenReady = false
+            lastSyncedAudioSegmentId = null
+            return
+        }
+        val safeFps = fps.coerceAtLeast(1)
+        val segments = project.audioSegments
+        val (segId, targetMs, segMuted, segVol) = if (segments.isEmpty()) {
+            Quadruple(
+                "legacy-0",
+                (currentFrame.coerceAtLeast(0L) * 1_000L) / safeFps,
+                false,
+                1.0f,
+            )
+        } else {
+            val active = segments.firstOrNull { currentFrame in it.startFrame until it.endFrame }
+            if (active == null) {
+                audioPlayer?.playWhenReady = false
+                lastSyncedAudioSegmentId = null
+                return
+            }
+            val offsetMs = ((currentFrame - active.startFrame).coerceAtLeast(0L) * 1_000L) / safeFps
+            val srcMs = (active.sourceStartUs / 1_000L + offsetMs)
+                .coerceAtMost((active.sourceEndUs / 1_000L).coerceAtLeast(0L))
+            Quadruple(active.id, srcMs, active.muted, active.volume)
+        }
+
+        if (!MediaUriValidator.isAllowedUri(audioUri, allowedMediaRoots)) return
+        val player = ensureAudioPlayer()
+        val uriChanged = currentAudioUri != audioUri
+        if (uriChanged) {
+            currentAudioUri = audioUri
+            player.setMediaItem(MediaItem.fromUri(Uri.parse(audioUri)), targetMs.coerceAtLeast(0L))
+            player.prepare()
+        }
+
+        val effVol = if (project.audioMuted || segMuted) {
+            0f
+        } else {
+            (project.audioVolume * segVol).coerceIn(0f, 1f)
+        }
+        if (abs(player.volume - effVol) > 0.01f) {
+            player.volume = effVol
+        }
+
+        val segChanged = segId != lastSyncedAudioSegmentId
+        lastSyncedAudioSegmentId = segId
+        val nowMs = SystemClock.elapsedRealtime()
+        val driftMs = abs(player.currentPosition - targetMs)
+        val needSeek = !uriChanged && when {
+            segChanged -> driftMs > 28L
+            !isPlaying -> driftMs > 25L
+            else -> driftMs > 220L && (nowMs - lastAudioResyncMs >= 350L)
+        }
+        if (needSeek) {
+            player.seekTo(targetMs.coerceAtLeast(0L))
+            if (isPlaying) lastAudioResyncMs = nowMs
+        }
+        val wantPlay = isPlaying && effVol > 0.001f
+        if (player.playWhenReady != wantPlay) {
+            player.playWhenReady = wantPlay
+        }
+    }
+
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     fun seekAudioMs(positionMs: Long) {
         val player = audioPlayer ?: return
@@ -668,11 +705,12 @@ class PreviewPlayer(
                 isPlaying = false,
                 isScrubbing = false,
             )
-            val audioUri = proj.audioUri
-            if (!audioUri.isNullOrBlank()) {
-                val posMs = (lastSyncFrame * 1_000L) / lastSyncFps.coerceAtLeast(1)
-                prepareAudio(audioUri, posMs)
-            }
+            syncAudioToFrame(
+                project = proj,
+                currentFrame = lastSyncFrame,
+                fps = lastSyncFps,
+                isPlaying = false,
+            )
         }
     }
 

@@ -281,14 +281,14 @@ class EditorViewModelTest {
 
         val boxId = vm.state.value.project!!.boxes.first().id
         vm.onEvent(EditorUiEvent.UpdateBoxCrop(boxId, BoxSide.A, cropX = 0.35f, cropY = -0.25f))
-        vm.onEvent(EditorUiEvent.UpdateBoxCrop(boxId, BoxSide.B, cropX = -0.9f, cropY = 0.8f))
+        vm.onEvent(EditorUiEvent.UpdateBoxCrop(boxId, BoxSide.B, cropX = -2.2f, cropY = 2.1f))
         advanceUntilIdle()
 
         val updated = vm.state.value.project!!.boxes.first()
         assertEquals(0.35f, updated.clipACropX, 1e-5f)
         assertEquals(-0.25f, updated.clipACropY, 1e-5f)
-        assertEquals(-0.5f, updated.clipBCropX, 1e-5f)
-        assertEquals(0.5f, updated.clipBCropY, 1e-5f)
+        assertEquals(-1.5f, updated.clipBCropX, 1e-5f)
+        assertEquals(1.5f, updated.clipBCropY, 1e-5f)
 
         vm.onEvent(EditorUiEvent.Undo)
         advanceUntilIdle()
@@ -609,5 +609,119 @@ class EditorViewModelTest {
         val restored = vm.state.value.project!!.slots.first().kind as SlotKind.Winner
         assertNull(restored.overrideClip)
         assertTrue(restored.inheritTiming)
+    }
+
+    @Test
+    fun v07_progressive_beat_intro_and_fill_remaining_beats() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_prog_beat"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Progressive Beats", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+
+        // Attach audio FIRST (3s = 180 frames; FakeCoreBridge beats at 30, 60, 90 frames)
+        attachAudio(vm, durationUs = 3_000_000L)
+        advanceUntilIdle()
+        assertEquals(180L, vm.state.value.totalFrames)
+        val firstBeat = vm.state.value.beatMarkerFrames.first()
+        assertTrue("Expected first beat strictly before audio end", firstBeat in 1L until 180L)
+
+        // Create Caixa 1 -> MUST occupy ONLY [0..firstBeat] (intro!), NOT the full 180 frames
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        advanceUntilIdle()
+        val afterIntro = vm.state.value.project!!.slots
+        assertEquals(1, afterIntro.size)
+        assertEquals(0L, afterIntro[0].startFrame)
+        assertEquals(firstBeat, afterIntro[0].endFrame)
+        assertTrue(vm.state.value.hasUnfilledBeatSpace)
+
+        // Create Caixa 2 -> MUST append [firstBeat..secondBeat] without overwriting intro!
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 2", clip("a2"), clip("b2")))
+        advanceUntilIdle()
+        val afterSecond = vm.state.value.project!!.slots
+        assertEquals(2, afterSecond.size)
+        assertEquals(firstBeat, afterSecond[0].endFrame)
+        assertEquals(firstBeat, afterSecond[1].startFrame)
+        val secondBeat = vm.state.value.beatMarkerFrames[1]
+        assertEquals(secondBeat, afterSecond[1].endFrame)
+
+        // Adjusting sensitivity must preserve partial boundary (never stretch to 180)
+        vm.onEvent(EditorUiEvent.UpdateBeatSensitivity(0.85f))
+        vm.onEvent(EditorUiEvent.CommitBeatSensitivity)
+        advanceUntilIdle()
+        assertEquals(secondBeat, vm.state.value.project!!.slots.last().endFrame)
+
+        // Fill remaining beats fills cleanly up to 180
+        val box2Id = vm.state.value.project!!.boxes[1].id
+        vm.onEvent(EditorUiEvent.FillRemainingBeatsWithBox(box2Id))
+        advanceUntilIdle()
+        assertEquals(180L, vm.state.value.project!!.slots.last().endFrame)
+        assertFalse(vm.state.value.hasUnfilledBeatSpace)
+    }
+
+    @Test
+    fun v07_free_clip_with_audio_trims_to_first_beat_and_audio_segments_split_mute_delete_ripple() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_audio_cut"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Audio Cuts", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+
+        attachAudio(vm, durationUs = 4_000_000L) // 240 frames
+        advanceUntilIdle()
+        val firstBeat = vm.state.value.beatMarkerFrames.first()
+
+        // Adding a 10s free clip when audio+beats exist trims intro to [0..firstBeat]
+        vm.onEvent(EditorUiEvent.AddFreeClip(clip("intro_clip")))
+        advanceUntilIdle()
+        assertEquals(1, vm.state.value.project!!.slots.size)
+        assertEquals(firstBeat, vm.state.value.project!!.slots.first().endFrame)
+
+        // Initial audio has 1 full segment [0..240]
+        assertEquals(1, vm.state.value.effectiveAudioSegments.size)
+        val initialSegId = vm.state.value.effectiveAudioSegments.first().id
+
+        // Select audio segment, move playhead to frame 120, contextual SplitAtPlayhead splits AUDIO!
+        vm.onEvent(EditorUiEvent.SelectAudioSegment(initialSegId))
+        vm.onEvent(EditorUiEvent.ScrubToFrame(120L))
+        vm.onEvent(EditorUiEvent.SplitAtPlayhead)
+        advanceUntilIdle()
+        val segsAfterSplit = vm.state.value.project!!.audioSegments
+        assertEquals(2, segsAfterSplit.size)
+        assertEquals(120L, segsAfterSplit[0].endFrame)
+        assertEquals(120L, segsAfterSplit[1].startFrame)
+        assertEquals(2_000_000L, segsAfterSplit[1].sourceStartUs)
+
+        // Toggle mute on second segment
+        val secondSegId = segsAfterSplit[1].id
+        vm.onEvent(EditorUiEvent.ToggleAudioSegmentMute(secondSegId))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.project!!.audioSegments[1].muted)
+
+        // Ripple delete first segment -> second shifts to [0..120] and totalFrames shrinks cleanly
+        vm.onEvent(EditorUiEvent.DeleteAudioSegmentRipple(segsAfterSplit[0].id))
+        advanceUntilIdle()
+        val segsAfterDel = vm.state.value.project!!.audioSegments
+        assertEquals(1, segsAfterDel.size)
+        assertEquals(0L, segsAfterDel[0].startFrame)
+        assertEquals(120L, segsAfterDel[0].endFrame)
+        assertEquals(2_000_000L, segsAfterDel[0].sourceStartUs)
+
+        // Undo restores both segments atomically
+        vm.onEvent(EditorUiEvent.Undo)
+        advanceUntilIdle()
+        assertEquals(2, vm.state.value.project!!.audioSegments.size)
     }
 }

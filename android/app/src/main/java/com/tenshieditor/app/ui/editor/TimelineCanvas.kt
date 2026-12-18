@@ -77,6 +77,7 @@ import com.tenshieditor.app.ui.theme.TenshiSurfaceElevated
 import com.tenshieditor.app.ui.theme.TenshiTextSecondary
 import com.tenshieditor.app.ui.theme.TenshiTextTertiary
 import com.tenshieditor.app.ui.theme.TenshiTimelineBg
+import com.tenshieditor.core.AudioSegment
 import com.tenshieditor.core.BoxSide
 import com.tenshieditor.core.ClipBox
 import com.tenshieditor.core.SlotKind
@@ -121,6 +122,11 @@ fun TimelineCanvas(
     onTrimSlotRoll: (leftSlotId: String, newBoundaryFrame: Long) -> Unit = { _, _ -> },
     onScrubStateChanged: (Boolean) -> Unit = {},
     onAddAudio: () -> Unit = {},
+    audioSegments: List<AudioSegment> = emptyList(),
+    audioDurationUs: Long = 0L,
+    selectedAudioSegmentId: String? = null,
+    onSelectAudioSegment: (String?) -> Unit = {},
+    onTrimAudioSegmentRipple: (segmentId: String, trimStart: Boolean, deltaFrames: Long) -> Unit = { _, _, _ -> },
     isOptimizingPreview: Boolean = false,
     timelineHeight: Dp = 216.dp,
     modifier: Modifier = Modifier,
@@ -228,11 +234,15 @@ fun TimelineCanvas(
     val latestTotalFrames by rememberUpdatedState(totalFrames)
     val latestSnapEnabled by rememberUpdatedState(snapEnabled)
     val latestHasAudio by rememberUpdatedState(hasAudio)
+    val latestAudioSegments by rememberUpdatedState(audioSegments)
+    val latestSelectedAudioSegId by rememberUpdatedState(selectedAudioSegmentId)
     val latestOnScrub by rememberUpdatedState(onScrubToFrame)
     val latestOnSelect by rememberUpdatedState(onSelectSlot)
+    val latestOnSelectAudio by rememberUpdatedState(onSelectAudioSegment)
     val latestOnZoomSet by rememberUpdatedState(onZoomSet)
     val latestOnTrimRipple by rememberUpdatedState(onTrimSlotRipple)
     val latestOnTrimRoll by rememberUpdatedState(onTrimSlotRoll)
+    val latestOnTrimAudioRipple by rememberUpdatedState(onTrimAudioSegmentRipple)
     val latestOnScrubState by rememberUpdatedState(onScrubStateChanged)
     val latestOnAddAudio by rememberUpdatedState(onAddAudio)
 
@@ -418,6 +428,7 @@ fun TimelineCanvas(
                 var dragRemainderPx = 0f
                 var dragFrame = 0L
                 var activeTrimSlotId: String? = null
+                var activeTrimAudioSegId: String? = null
                 var activeTrimIsStart = false
 
                 fun snapIfClose(frame: Long): Long {
@@ -435,8 +446,9 @@ fun TimelineCanvas(
                         dragRemainderPx = 0f
                         dragFrame = latestFrameProvider()
                         activeTrimSlotId = null
+                        activeTrimAudioSegId = null
 
-                        // Check if drag started on the selected slot's left/right Trim handle
+                        // Check if drag started on the selected video slot's left/right Trim handle
                         val selId = latestSelectedSlotId
                         if (selId != null && startOffset.y in videoTopPx..(videoTopPx + videoHeightPx)) {
                             val selSlot = latestSlots.firstOrNull { it.id == selId }
@@ -455,14 +467,37 @@ fun TimelineCanvas(
                                 }
                             }
                         }
-                        if (activeTrimSlotId == null) {
+                        // Check if drag started on the selected audio segment's left/right Trim handle
+                        val selAudioId = latestSelectedAudioSegId
+                        if (activeTrimSlotId == null &&
+                            selAudioId != null &&
+                            startOffset.y in waveTopPx..(waveTopPx + waveHeightPx)
+                        ) {
+                            val selSeg = latestAudioSegments.firstOrNull { it.id == selAudioId }
+                            if (selSeg != null) {
+                                val cx = size.width / 2f
+                                val leftX = cx + (selSeg.startFrame - dragFrame) * pxPerFrame
+                                val rightX = cx + (selSeg.endFrame - dragFrame) * pxPerFrame
+                                val distLeft = abs(startOffset.x - leftX)
+                                val distRight = abs(startOffset.x - rightX)
+                                if (distLeft <= trimHandleHitPx && distLeft <= distRight) {
+                                    activeTrimAudioSegId = selSeg.id
+                                    activeTrimIsStart = true
+                                } else if (distRight <= trimHandleHitPx) {
+                                    activeTrimAudioSegId = selSeg.id
+                                    activeTrimIsStart = false
+                                }
+                            }
+                        }
+                        if (activeTrimSlotId == null && activeTrimAudioSegId == null) {
                             latestOnScrubState(true)
                         }
                     },
                     onDragEnd = {
                         dragRemainderPx = 0f
-                        if (activeTrimSlotId != null) {
+                        if (activeTrimSlotId != null || activeTrimAudioSegId != null) {
                             activeTrimSlotId = null
+                            activeTrimAudioSegId = null
                             return@detectHorizontalDragGestures
                         }
                         val velocityPxPerSec = velocityTracker.calculateVelocity().x
@@ -505,8 +540,9 @@ fun TimelineCanvas(
                     },
                     onDragCancel = {
                         dragRemainderPx = 0f
-                        val wasTrim = activeTrimSlotId != null
+                        val wasTrim = activeTrimSlotId != null || activeTrimAudioSegId != null
                         activeTrimSlotId = null
+                        activeTrimAudioSegId = null
                         if (!wasTrim) {
                             latestOnScrubState(false)
                         }
@@ -514,6 +550,7 @@ fun TimelineCanvas(
                 ) { change, dragAmount ->
                     change.consume()
                     val trimSlotId = activeTrimSlotId
+                    val trimAudioId = activeTrimAudioSegId
                     if (trimSlotId != null) {
                         dragRemainderPx += dragAmount
                         val deltaFrames = (dragRemainderPx / pxPerFrame).toLong()
@@ -536,6 +573,13 @@ fun TimelineCanvas(
                                     latestOnTrimRipple(slot.id, activeTrimIsStart, deltaFrames)
                                 }
                             }
+                        }
+                    } else if (trimAudioId != null) {
+                        dragRemainderPx += dragAmount
+                        val deltaFrames = (dragRemainderPx / pxPerFrame).toLong()
+                        if (deltaFrames != 0L) {
+                            dragRemainderPx -= deltaFrames * pxPerFrame
+                            latestOnTrimAudioRipple(trimAudioId, activeTrimIsStart, deltaFrames)
                         }
                     } else {
                         velocityTracker.addPosition(change.uptimeMillis, change.position)
@@ -577,8 +621,17 @@ fun TimelineCanvas(
                     }
 
                     latestOnScrub(clamped)
+                    if (latestHasAudio && tapOffset.y in waveTopPx..(waveTopPx + waveHeightPx)) {
+                        val hitAudio = latestAudioSegments.firstOrNull { clamped in it.startFrame until it.endFrame }
+                        if (hitAudio != null) {
+                            latestOnSelectAudio(hitAudio.id)
+                            return@detectTapGestures
+                        }
+                    }
                     latestSlots.firstOrNull { clamped in it.startFrame until it.endFrame }?.let { slot ->
                         latestOnSelect(slot.id)
+                    } ?: run {
+                        latestOnSelectAudio(null)
                     }
                 }
             },
@@ -822,7 +875,32 @@ fun TimelineCanvas(
                 }
             }
 
-            // 3. Audio waveform track
+            // 2b. Subtle progressive beat placeholders in the unfilled video area
+            val filledVideoEnd = slots.lastOrNull()?.endFrame ?: 0L
+            if (hasAudio && filledVideoEnd < totalFrames) {
+                var cursorF = filledVideoEnd
+                val nextBounds = beatMarkerFrames.filter { it in (filledVideoEnd + 1L) until totalFrames } + totalFrames
+                for (bEnd in nextBounds) {
+                    val left = frameToX(cursorF)
+                    val right = frameToX(bEnd)
+                    if (right >= 0f && left <= size.width && right > left) {
+                        drawRect(
+                            color = TenshiSurface.copy(alpha = 0.28f),
+                            topLeft = Offset(left, videoTopPx),
+                            size = Size((right - left).coerceAtLeast(1f), videoHeightPx),
+                        )
+                        drawRect(
+                            color = TenshiBorder.copy(alpha = 0.45f),
+                            topLeft = Offset(left, videoTopPx),
+                            size = Size((right - left).coerceAtLeast(1f), videoHeightPx),
+                            style = normalStroke,
+                        )
+                    }
+                    cursorF = bEnd
+                }
+            }
+
+            // 3. Audio waveform track (segmented, tappable, trimmable)
             drawRect(
                 color = Color(0xFF101015),
                 topLeft = Offset(0f, waveTopPx),
@@ -845,6 +923,103 @@ fun TimelineCanvas(
                 val hx = ((size.width - audioHintLayout.size.width) / 2f).coerceAtLeast(8f)
                 val hy = waveTopPx + (waveHeightPx - audioHintLayout.size.height) / 2f
                 drawText(textLayoutResult = audioHintLayout, topLeft = Offset(hx, hy))
+            } else if (audioSegments.isNotEmpty()) {
+                val waveCenterY = waveTopPx + waveHeightPx / 2f
+                val minHalfBar = waveStrokePx
+                val maxHalfBar = waveHeightPx * 0.40f
+                val totalSourceUs = audioDurationUs.takeIf { it > 0L }
+                    ?: audioSegments.maxOfOrNull { it.sourceEndUs }?.coerceAtLeast(1L)
+                    ?: 1L
+                val bucketCount = waveformPeaks.size
+
+                for (seg in audioSegments) {
+                    val segLeft = frameToX(seg.startFrame)
+                    val segRight = frameToX(seg.endFrame)
+                    if (segRight < 0f || segLeft > size.width) continue
+                    val segWidth = (segRight - segLeft).coerceAtLeast(1f)
+                    val isAudioSelected = seg.id == selectedAudioSegmentId
+
+                    drawRect(
+                        color = when {
+                            seg.muted -> Color(0xFF18141C)
+                            isAudioSelected -> TenshiAccent.copy(alpha = 0.14f)
+                            else -> Color(0xFF151922)
+                        },
+                        topLeft = Offset(segLeft, waveTopPx + 1f),
+                        size = Size(segWidth, (waveHeightPx - 2f).coerceAtLeast(1f)),
+                    )
+
+                    if (bucketCount > 0) {
+                        clipRect(
+                            left = maxOf(0f, segLeft),
+                            top = waveTopPx,
+                            right = minOf(size.width, segRight),
+                            bottom = waveTopPx + waveHeightPx,
+                        ) {
+                            val startFrac = (seg.sourceStartUs.toFloat() / totalSourceUs.toFloat()).coerceIn(0f, 1f)
+                            val endFrac = (seg.sourceEndUs.toFloat() / totalSourceUs.toFloat()).coerceIn(startFrac, 1f)
+                            val startBucket = floor(startFrac * bucketCount).toInt().coerceIn(0, bucketCount - 1)
+                            val endBucket = ceil(endFrac * bucketCount).toInt().coerceIn(startBucket + 1, bucketCount)
+                            val spanBuckets = (endBucket - startBucket).coerceAtLeast(1)
+                            val segFrames = (seg.endFrame - seg.startFrame).coerceAtLeast(1L).toFloat()
+
+                            for (b in startBucket until endBucket) {
+                                val localT = (b - startBucket).toFloat() / spanBuckets.toFloat()
+                                val framePos = seg.startFrame + localT * segFrames
+                                val x = floatFrameToX(framePos)
+                                if (x in 0f..size.width) {
+                                    val peak = waveformPeaks[b].coerceIn(0f, 1f)
+                                    val color = when {
+                                        seg.muted -> TenshiTextTertiary.copy(alpha = 0.25f)
+                                        peak > 0.72f -> TenshiAccent.copy(alpha = 0.88f)
+                                        else -> TenshiTextSecondary.copy(alpha = 0.45f)
+                                    }
+                                    val halfBar = (peak * maxHalfBar).coerceAtLeast(minHalfBar)
+                                    drawLine(
+                                        color = color,
+                                        start = Offset(x, waveCenterY - halfBar),
+                                        end = Offset(x, waveCenterY + halfBar),
+                                        strokeWidth = waveStrokePx,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (seg.muted && segWidth >= badgeMinWidthPx) {
+                        val muteLayout = slotBadgeCache.getOrPut("MUDO") {
+                            textMeasurer.measure("MUDO", style = slotBadgeStyle)
+                        }
+                        val mx = maxOf(segLeft + 6.dp.toPx(), 6.dp.toPx())
+                        if (mx + muteLayout.size.width < segRight - 4.dp.toPx()) {
+                            drawText(
+                                textLayoutResult = muteLayout,
+                                topLeft = Offset(mx, waveTopPx + 4.dp.toPx()),
+                            )
+                        }
+                    }
+
+                    drawRect(
+                        color = if (isAudioSelected) TenshiAccent else TenshiBorder,
+                        topLeft = Offset(segLeft, waveTopPx),
+                        size = Size(segWidth, waveHeightPx),
+                        style = if (isAudioSelected) selectedStroke else normalStroke,
+                    )
+                    if (isAudioSelected && segWidth >= trimHandleWidthPx * 2.5f) {
+                        drawRoundRect(
+                            color = TenshiAccent,
+                            topLeft = Offset(segLeft, waveTopPx + 4.dp.toPx()),
+                            size = Size(trimHandleWidthPx, waveHeightPx - 8.dp.toPx()),
+                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                        )
+                        drawRoundRect(
+                            color = TenshiAccent,
+                            topLeft = Offset(segRight - trimHandleWidthPx, waveTopPx + 4.dp.toPx()),
+                            size = Size(trimHandleWidthPx, waveHeightPx - 8.dp.toPx()),
+                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                        )
+                    }
+                }
             } else if (waveformPeaks.isNotEmpty() && totalFrames > 0L) {
                 val waveCenterY = waveTopPx + waveHeightPx / 2f
                 val framesPerBucket = totalFrames.toFloat() / waveformPeaks.size.toFloat()

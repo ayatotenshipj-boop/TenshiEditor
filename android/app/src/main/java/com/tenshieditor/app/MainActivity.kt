@@ -188,6 +188,28 @@ class MainActivity : ComponentActivity() {
                             onCompleted: (PublishedExport) -> Unit,
                             onFailed: (String) -> Unit,
                         ) {
+                            startExportWithStatus(
+                                plan = plan,
+                                tempOutputFile = tempOutputFile,
+                                finalOutputFile = finalOutputFile,
+                                hardwareCompatMode = hardwareCompatMode,
+                                onProgress = onProgress,
+                                onStatusMessage = {},
+                                onCompleted = onCompleted,
+                                onFailed = onFailed,
+                            )
+                        }
+
+                        override fun startExportWithStatus(
+                            plan: ExportPlan,
+                            tempOutputFile: File,
+                            finalOutputFile: File,
+                            hardwareCompatMode: Boolean,
+                            onProgress: (Float) -> Unit,
+                            onStatusMessage: (String) -> Unit,
+                            onCompleted: (PublishedExport) -> Unit,
+                            onFailed: (String) -> Unit,
+                        ) {
                             ExportService.start(
                                 applicationContext,
                                 ExportService.PendingExportRequest(
@@ -197,6 +219,7 @@ class MainActivity : ComponentActivity() {
                                     outputPublisher = publisher,
                                     hardwareCompatMode = hardwareCompatMode,
                                     onProgress = onProgress,
+                                    onStatusMessage = onStatusMessage,
                                     onCompleted = onCompleted,
                                     onFailed = onFailed,
                                 ),
@@ -1095,6 +1118,14 @@ private fun ExportStatusDialog(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text("${(state.progress * 100).toInt()}% concluído", style = TenshiMonoStyle)
+                    state.statusMessage?.let { status ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TenshiAccent,
+                        )
+                    }
                 }
             },
             confirmButton = {

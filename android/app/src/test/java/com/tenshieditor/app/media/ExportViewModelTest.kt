@@ -68,6 +68,8 @@ class ExportViewModelTest {
             audioIsAacCompatible = false,
             audioVolume = 1.0f,
             audioMuted = false,
+            audioDurationUs = 0L,
+            audioSegments = emptyList(),
             updatedAtEpochMs = 0L,
             boxes = listOf(ClipBox("b1", "Caixa 1", false, clip, clip, 0L, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, true, 0L, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, true)),
             slots = listOf(

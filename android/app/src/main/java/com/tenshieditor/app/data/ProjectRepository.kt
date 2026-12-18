@@ -69,6 +69,8 @@ class FileProjectRepository(
                 audioIsAacCompatible = false,
                 audioVolume = 1.0f,
                 audioMuted = false,
+                audioDurationUs = 0L,
+                audioSegments = emptyList(),
                 updatedAtEpochMs = clockMs(),
                 boxes = emptyList(),
                 slots = emptyList(),

@@ -69,7 +69,7 @@ class ExportService : Service() {
                 lastNotifiedText = "Renderizando: 0%"
                 val runner = Media3VideoExporter(applicationContext)
                 exporter = runner
-                runner.startExport(
+                runner.startExportWithStatus(
                     plan = request.plan,
                     outputFile = request.tempOutputFile,
                     hardwareCompatMode = request.hardwareCompatMode,
@@ -78,13 +78,17 @@ class ExportService : Service() {
                         updateNotification(pct)
                         request.onProgress(progress)
                     },
+                    onStatusMessage = { msg ->
+                        updateNotification(0, msg)
+                        request.onStatusMessage(msg)
+                    },
                     onCompleted = { renderedFile ->
                         if (exporter === runner) {
                             exporter = null
                         }
                         if (activeRequest !== request) {
                             if (renderedFile.exists()) renderedFile.delete()
-                            return@startExport
+                            return@startExportWithStatus
                         }
                         updateNotification(100, "Salvando na Galeria...")
                         activePublishJob = serviceScope.launch {
@@ -242,6 +246,7 @@ class ExportService : Service() {
         val outputPublisher: ExportOutputPublisher,
         val hardwareCompatMode: Boolean,
         val onProgress: (Float) -> Unit,
+        val onStatusMessage: (String) -> Unit = {},
         val onCompleted: (PublishedExport) -> Unit,
         val onFailed: (String) -> Unit,
     )

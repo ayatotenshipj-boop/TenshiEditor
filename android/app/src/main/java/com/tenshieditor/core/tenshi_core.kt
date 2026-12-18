@@ -777,6 +777,14 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -814,9 +822,13 @@ fun uniffi_tenshi_core_checksum_func_ffi_compute_box_split_rects(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_compute_consumed_source_us(
 ): Short
+fun uniffi_tenshi_core_checksum_func_ffi_compute_next_beat_slot_range(
+): Short
 fun uniffi_tenshi_core_checksum_func_ffi_compute_waveform_peaks(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_compute_waveform_peaks_i16_bytes(
+): Short
+fun uniffi_tenshi_core_checksum_func_ffi_delete_audio_segment_ripple(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_delete_slot_ripple(
 ): Short
@@ -848,7 +860,11 @@ fun uniffi_tenshi_core_checksum_func_ffi_serialize_project_json(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_snap_us_to_frame(
 ): Short
+fun uniffi_tenshi_core_checksum_func_ffi_split_audio_segment_at_frame(
+): Short
 fun uniffi_tenshi_core_checksum_func_ffi_split_slot_at_frame(
+): Short
+fun uniffi_tenshi_core_checksum_func_ffi_trim_audio_segment_ripple(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_trim_slot_ripple(
 ): Short
@@ -925,9 +941,13 @@ fun uniffi_tenshi_core_fn_func_ffi_compute_box_split_rects(`canvasW`: Int,`canva
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_compute_consumed_source_us(`slotDurationUs`: Long,`speed`: Float,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
+fun uniffi_tenshi_core_fn_func_ffi_compute_next_beat_slot_range(`beatFrames`: RustBuffer.ByValue,`currentEndFrame`: Long,`totalFrames`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_compute_waveform_peaks(`monoSamples`: RustBuffer.ByValue,`bucketCount`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_compute_waveform_peaks_i16_bytes(`pcmI16Le`: RustBuffer.ByValue,`bucketCount`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_tenshi_core_fn_func_ffi_delete_audio_segment_ripple(`segments`: RustBuffer.ByValue,`beatFrames`: RustBuffer.ByValue,`segmentId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_delete_slot_ripple(`project`: RustBuffer.ByValue,`slotId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -959,7 +979,11 @@ fun uniffi_tenshi_core_fn_func_ffi_serialize_project_json(`project`: RustBuffer.
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_snap_us_to_frame(`timestampUs`: Long,`fps`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
+fun uniffi_tenshi_core_fn_func_ffi_split_audio_segment_at_frame(`segments`: RustBuffer.ByValue,`segmentId`: RustBuffer.ByValue,`splitFrame`: Long,`newSegmentId`: RustBuffer.ByValue,`fps`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_split_slot_at_frame(`project`: RustBuffer.ByValue,`slotId`: RustBuffer.ByValue,`splitFrame`: Long,`newSlotId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_tenshi_core_fn_func_ffi_trim_audio_segment_ripple(`segments`: RustBuffer.ByValue,`beatFrames`: RustBuffer.ByValue,`segmentId`: RustBuffer.ByValue,`trimStart`: Byte,`deltaFrames`: Long,`fps`: Int,`maxSourceDurationUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_trim_slot_ripple(`project`: RustBuffer.ByValue,`slotId`: RustBuffer.ByValue,`trimStart`: Byte,`deltaFrames`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1128,10 +1152,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_consumed_source_us() != 53082.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_next_beat_slot_range() != 41814.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_waveform_peaks() != 54682.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_waveform_peaks_i16_bytes() != 292.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_delete_audio_segment_ripple() != 16073.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_delete_slot_ripple() != 30188.toShort()) {
@@ -1179,7 +1209,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_tenshi_core_checksum_func_ffi_snap_us_to_frame() != 7382.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_split_audio_segment_at_frame() != 12248.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_split_slot_at_frame() != 24731.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_trim_audio_segment_ripple() != 65243.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_trim_slot_ripple() != 29621.toShort()) {
@@ -1461,6 +1497,94 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
     override fun write(value: ByteArray, buf: ByteBuffer) {
         buf.putInt(value.size)
         buf.put(value)
+    }
+}
+
+
+
+data class AudioEditResult (
+    var `segments`: List<AudioSegment>, 
+    var `beatMarkerFrames`: List<kotlin.Long>, 
+    var `totalAudioFrames`: kotlin.Long
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAudioEditResult: FfiConverterRustBuffer<AudioEditResult> {
+    override fun read(buf: ByteBuffer): AudioEditResult {
+        return AudioEditResult(
+            FfiConverterSequenceTypeAudioSegment.read(buf),
+            FfiConverterSequenceLong.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AudioEditResult) = (
+            FfiConverterSequenceTypeAudioSegment.allocationSize(value.`segments`) +
+            FfiConverterSequenceLong.allocationSize(value.`beatMarkerFrames`) +
+            FfiConverterLong.allocationSize(value.`totalAudioFrames`)
+    )
+
+    override fun write(value: AudioEditResult, buf: ByteBuffer) {
+            FfiConverterSequenceTypeAudioSegment.write(value.`segments`, buf)
+            FfiConverterSequenceLong.write(value.`beatMarkerFrames`, buf)
+            FfiConverterLong.write(value.`totalAudioFrames`, buf)
+    }
+}
+
+
+
+data class AudioSegment (
+    var `id`: kotlin.String, 
+    var `startFrame`: kotlin.Long, 
+    var `endFrame`: kotlin.Long, 
+    var `sourceStartUs`: kotlin.Long, 
+    var `sourceEndUs`: kotlin.Long, 
+    var `volume`: kotlin.Float, 
+    var `muted`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAudioSegment: FfiConverterRustBuffer<AudioSegment> {
+    override fun read(buf: ByteBuffer): AudioSegment {
+        return AudioSegment(
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AudioSegment) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterLong.allocationSize(value.`startFrame`) +
+            FfiConverterLong.allocationSize(value.`endFrame`) +
+            FfiConverterLong.allocationSize(value.`sourceStartUs`) +
+            FfiConverterLong.allocationSize(value.`sourceEndUs`) +
+            FfiConverterFloat.allocationSize(value.`volume`) +
+            FfiConverterBoolean.allocationSize(value.`muted`)
+    )
+
+    override fun write(value: AudioSegment, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterLong.write(value.`startFrame`, buf)
+            FfiConverterLong.write(value.`endFrame`, buf)
+            FfiConverterLong.write(value.`sourceStartUs`, buf)
+            FfiConverterLong.write(value.`sourceEndUs`, buf)
+            FfiConverterFloat.write(value.`volume`, buf)
+            FfiConverterBoolean.write(value.`muted`, buf)
     }
 }
 
@@ -1798,6 +1922,54 @@ public object FfiConverterTypeDeviceCapabilities: FfiConverterRustBuffer<DeviceC
 
 
 
+data class ExportAudioSegment (
+    var `startUs`: kotlin.Long, 
+    var `endUs`: kotlin.Long, 
+    var `sourceStartUs`: kotlin.Long, 
+    var `sourceEndUs`: kotlin.Long, 
+    var `volume`: kotlin.Float, 
+    var `muted`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeExportAudioSegment: FfiConverterRustBuffer<ExportAudioSegment> {
+    override fun read(buf: ByteBuffer): ExportAudioSegment {
+        return ExportAudioSegment(
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ExportAudioSegment) = (
+            FfiConverterLong.allocationSize(value.`startUs`) +
+            FfiConverterLong.allocationSize(value.`endUs`) +
+            FfiConverterLong.allocationSize(value.`sourceStartUs`) +
+            FfiConverterLong.allocationSize(value.`sourceEndUs`) +
+            FfiConverterFloat.allocationSize(value.`volume`) +
+            FfiConverterBoolean.allocationSize(value.`muted`)
+    )
+
+    override fun write(value: ExportAudioSegment, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`startUs`, buf)
+            FfiConverterLong.write(value.`endUs`, buf)
+            FfiConverterLong.write(value.`sourceStartUs`, buf)
+            FfiConverterLong.write(value.`sourceEndUs`, buf)
+            FfiConverterFloat.write(value.`volume`, buf)
+            FfiConverterBoolean.write(value.`muted`, buf)
+    }
+}
+
+
+
 data class ExportPlan (
     var `width`: kotlin.UInt, 
     var `height`: kotlin.UInt, 
@@ -1808,6 +1980,7 @@ data class ExportPlan (
     var `audioUri`: kotlin.String?, 
     var `audioVolume`: kotlin.Float, 
     var `audioMuted`: kotlin.Boolean, 
+    var `audioSegments`: List<ExportAudioSegment>, 
     var `totalFrames`: kotlin.Long, 
     var `totalDurationUs`: kotlin.Long, 
     var `slots`: List<ExportSlotPlan>
@@ -1831,6 +2004,7 @@ public object FfiConverterTypeExportPlan: FfiConverterRustBuffer<ExportPlan> {
             FfiConverterOptionalString.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterSequenceTypeExportAudioSegment.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterSequenceTypeExportSlotPlan.read(buf),
@@ -1847,6 +2021,7 @@ public object FfiConverterTypeExportPlan: FfiConverterRustBuffer<ExportPlan> {
             FfiConverterOptionalString.allocationSize(value.`audioUri`) +
             FfiConverterFloat.allocationSize(value.`audioVolume`) +
             FfiConverterBoolean.allocationSize(value.`audioMuted`) +
+            FfiConverterSequenceTypeExportAudioSegment.allocationSize(value.`audioSegments`) +
             FfiConverterLong.allocationSize(value.`totalFrames`) +
             FfiConverterLong.allocationSize(value.`totalDurationUs`) +
             FfiConverterSequenceTypeExportSlotPlan.allocationSize(value.`slots`)
@@ -1862,6 +2037,7 @@ public object FfiConverterTypeExportPlan: FfiConverterRustBuffer<ExportPlan> {
             FfiConverterOptionalString.write(value.`audioUri`, buf)
             FfiConverterFloat.write(value.`audioVolume`, buf)
             FfiConverterBoolean.write(value.`audioMuted`, buf)
+            FfiConverterSequenceTypeExportAudioSegment.write(value.`audioSegments`, buf)
             FfiConverterLong.write(value.`totalFrames`, buf)
             FfiConverterLong.write(value.`totalDurationUs`, buf)
             FfiConverterSequenceTypeExportSlotPlan.write(value.`slots`, buf)
@@ -1909,6 +2085,38 @@ public object FfiConverterTypeExportSlotPlan: FfiConverterRustBuffer<ExportSlotP
             FfiConverterLong.write(value.`endUs`, buf)
             FfiConverterLong.write(value.`durationUs`, buf)
             FfiConverterTypeExportSlotKind.write(value.`kind`, buf)
+    }
+}
+
+
+
+data class FrameRange (
+    var `startFrame`: kotlin.Long, 
+    var `endFrame`: kotlin.Long
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFrameRange: FfiConverterRustBuffer<FrameRange> {
+    override fun read(buf: ByteBuffer): FrameRange {
+        return FrameRange(
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FrameRange) = (
+            FfiConverterLong.allocationSize(value.`startFrame`) +
+            FfiConverterLong.allocationSize(value.`endFrame`)
+    )
+
+    override fun write(value: FrameRange, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`startFrame`, buf)
+            FfiConverterLong.write(value.`endFrame`, buf)
     }
 }
 
@@ -2057,6 +2265,8 @@ data class ProjectState (
     var `audioIsAacCompatible`: kotlin.Boolean, 
     var `audioVolume`: kotlin.Float, 
     var `audioMuted`: kotlin.Boolean, 
+    var `audioDurationUs`: kotlin.Long, 
+    var `audioSegments`: List<AudioSegment>, 
     var `updatedAtEpochMs`: kotlin.Long, 
     var `boxes`: List<ClipBox>, 
     var `slots`: List<TimelineSlot>, 
@@ -2088,6 +2298,8 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterFloat.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterLong.read(buf),
+            FfiConverterSequenceTypeAudioSegment.read(buf),
+            FfiConverterLong.read(buf),
             FfiConverterSequenceTypeClipBox.read(buf),
             FfiConverterSequenceTypeTimelineSlot.read(buf),
             FfiConverterSequenceTypeClipRef.read(buf),
@@ -2110,6 +2322,8 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterBoolean.allocationSize(value.`audioIsAacCompatible`) +
             FfiConverterFloat.allocationSize(value.`audioVolume`) +
             FfiConverterBoolean.allocationSize(value.`audioMuted`) +
+            FfiConverterLong.allocationSize(value.`audioDurationUs`) +
+            FfiConverterSequenceTypeAudioSegment.allocationSize(value.`audioSegments`) +
             FfiConverterLong.allocationSize(value.`updatedAtEpochMs`) +
             FfiConverterSequenceTypeClipBox.allocationSize(value.`boxes`) +
             FfiConverterSequenceTypeTimelineSlot.allocationSize(value.`slots`) +
@@ -2132,6 +2346,8 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterBoolean.write(value.`audioIsAacCompatible`, buf)
             FfiConverterFloat.write(value.`audioVolume`, buf)
             FfiConverterBoolean.write(value.`audioMuted`, buf)
+            FfiConverterLong.write(value.`audioDurationUs`, buf)
+            FfiConverterSequenceTypeAudioSegment.write(value.`audioSegments`, buf)
             FfiConverterLong.write(value.`updatedAtEpochMs`, buf)
             FfiConverterSequenceTypeClipBox.write(value.`boxes`, buf)
             FfiConverterSequenceTypeTimelineSlot.write(value.`slots`, buf)
@@ -3188,6 +3404,38 @@ public object FfiConverterOptionalTypeClipRef: FfiConverterRustBuffer<ClipRef?> 
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeFrameRange: FfiConverterRustBuffer<FrameRange?> {
+    override fun read(buf: ByteBuffer): FrameRange? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFrameRange.read(buf)
+    }
+
+    override fun allocationSize(value: FrameRange?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFrameRange.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FrameRange?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFrameRange.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeUpdateInfo: FfiConverterRustBuffer<UpdateInfo?> {
     override fun read(buf: ByteBuffer): UpdateInfo? {
         if (buf.get().toInt() == 0) {
@@ -3276,6 +3524,34 @@ public object FfiConverterSequenceFloat: FfiConverterRustBuffer<List<kotlin.Floa
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeAudioSegment: FfiConverterRustBuffer<List<AudioSegment>> {
+    override fun read(buf: ByteBuffer): List<AudioSegment> {
+        val len = buf.getInt()
+        return List<AudioSegment>(len) {
+            FfiConverterTypeAudioSegment.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AudioSegment>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAudioSegment.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AudioSegment>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAudioSegment.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeBeatOnset: FfiConverterRustBuffer<List<BeatOnset>> {
     override fun read(buf: ByteBuffer): List<BeatOnset> {
         val len = buf.getInt()
@@ -3350,6 +3626,34 @@ public object FfiConverterSequenceTypeClipRef: FfiConverterRustBuffer<List<ClipR
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeClipRef.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeExportAudioSegment: FfiConverterRustBuffer<List<ExportAudioSegment>> {
+    override fun read(buf: ByteBuffer): List<ExportAudioSegment> {
+        val len = buf.getInt()
+        return List<ExportAudioSegment>(len) {
+            FfiConverterTypeExportAudioSegment.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<ExportAudioSegment>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeExportAudioSegment.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<ExportAudioSegment>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeExportAudioSegment.write(it, buf)
         }
     }
 }
@@ -3510,6 +3814,15 @@ public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<
     )
     }
     
+ fun `ffiComputeNextBeatSlotRange`(`beatFrames`: List<kotlin.Long>, `currentEndFrame`: kotlin.Long, `totalFrames`: kotlin.Long): FrameRange? {
+            return FfiConverterOptionalTypeFrameRange.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_compute_next_beat_slot_range(
+        FfiConverterSequenceLong.lower(`beatFrames`),FfiConverterLong.lower(`currentEndFrame`),FfiConverterLong.lower(`totalFrames`),_status)
+}
+    )
+    }
+    
  fun `ffiComputeWaveformPeaks`(`monoSamples`: List<kotlin.Float>, `bucketCount`: kotlin.UInt): List<kotlin.Float> {
             return FfiConverterSequenceFloat.lift(
     uniffiRustCall() { _status ->
@@ -3524,6 +3837,16 @@ public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_compute_waveform_peaks_i16_bytes(
         FfiConverterByteArray.lower(`pcmI16Le`),FfiConverterUInt.lower(`bucketCount`),_status)
+}
+    )
+    }
+    
+
+    @Throws(CoreException::class) fun `ffiDeleteAudioSegmentRipple`(`segments`: List<AudioSegment>, `beatFrames`: List<kotlin.Long>, `segmentId`: kotlin.String): AudioEditResult {
+            return FfiConverterTypeAudioEditResult.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_delete_audio_segment_ripple(
+        FfiConverterSequenceTypeAudioSegment.lower(`segments`),FfiConverterSequenceLong.lower(`beatFrames`),FfiConverterString.lower(`segmentId`),_status)
 }
     )
     }
@@ -3677,11 +4000,31 @@ public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<
     }
     
 
+    @Throws(CoreException::class) fun `ffiSplitAudioSegmentAtFrame`(`segments`: List<AudioSegment>, `segmentId`: kotlin.String, `splitFrame`: kotlin.Long, `newSegmentId`: kotlin.String, `fps`: kotlin.UInt): List<AudioSegment> {
+            return FfiConverterSequenceTypeAudioSegment.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_split_audio_segment_at_frame(
+        FfiConverterSequenceTypeAudioSegment.lower(`segments`),FfiConverterString.lower(`segmentId`),FfiConverterLong.lower(`splitFrame`),FfiConverterString.lower(`newSegmentId`),FfiConverterUInt.lower(`fps`),_status)
+}
+    )
+    }
+    
+
     @Throws(CoreException::class) fun `ffiSplitSlotAtFrame`(`project`: ProjectState, `slotId`: kotlin.String, `splitFrame`: kotlin.Long, `newSlotId`: kotlin.String): List<TimelineSlot> {
             return FfiConverterSequenceTypeTimelineSlot.lift(
     uniffiRustCallWithError(CoreException) { _status ->
     UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_split_slot_at_frame(
         FfiConverterTypeProjectState.lower(`project`),FfiConverterString.lower(`slotId`),FfiConverterLong.lower(`splitFrame`),FfiConverterString.lower(`newSlotId`),_status)
+}
+    )
+    }
+    
+
+    @Throws(CoreException::class) fun `ffiTrimAudioSegmentRipple`(`segments`: List<AudioSegment>, `beatFrames`: List<kotlin.Long>, `segmentId`: kotlin.String, `trimStart`: kotlin.Boolean, `deltaFrames`: kotlin.Long, `fps`: kotlin.UInt, `maxSourceDurationUs`: kotlin.Long): AudioEditResult {
+            return FfiConverterTypeAudioEditResult.lift(
+    uniffiRustCallWithError(CoreException) { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_trim_audio_segment_ripple(
+        FfiConverterSequenceTypeAudioSegment.lower(`segments`),FfiConverterSequenceLong.lower(`beatFrames`),FfiConverterString.lower(`segmentId`),FfiConverterBoolean.lower(`trimStart`),FfiConverterLong.lower(`deltaFrames`),FfiConverterUInt.lower(`fps`),FfiConverterLong.lower(`maxSourceDurationUs`),_status)
 }
     )
     }

@@ -2,6 +2,8 @@ package com.tenshieditor.app.testing
 
 import com.tenshieditor.app.core.CoreBridge
 import com.tenshieditor.core.AspectRatio
+import com.tenshieditor.core.AudioEditResult
+import com.tenshieditor.core.AudioSegment
 import com.tenshieditor.core.BeatAnalysisResult
 import com.tenshieditor.core.BeatOnset
 import com.tenshieditor.core.BoxSide
@@ -9,11 +11,13 @@ import com.tenshieditor.core.BoxSplitGeometry
 import com.tenshieditor.core.ClipRef
 import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.DeviceCapabilities
+import com.tenshieditor.core.ExportAudioSegment
 import com.tenshieditor.core.ExportPlan
 import com.tenshieditor.core.ExportProfile
 import com.tenshieditor.core.ExportSlotKind
 import com.tenshieditor.core.ExportSlotPlan
 import com.tenshieditor.core.Fps
+import com.tenshieditor.core.FrameRange
 import com.tenshieditor.core.Mp4Metadata
 import com.tenshieditor.core.OnsetBand
 import com.tenshieditor.core.ParsedBeatSheet
@@ -132,7 +136,7 @@ class FakeCoreBridge(
         if (speed.isFinite()) speed.coerceIn(0.25f, 4.0f) else 1.0f
 
     override fun clampBoxCropY(cropY: Float): Float =
-        if (cropY.isFinite()) cropY.coerceIn(-0.5f, 0.5f) else 0.0f
+        if (cropY.isFinite()) cropY.coerceIn(-1.5f, 1.5f) else 0.0f
 
     override fun computeConsumedSourceUs(slotDurationUs: Long, speed: Float): Long {
         if (slotDurationUs <= 0L) return 0L
@@ -190,6 +194,120 @@ class FakeCoreBridge(
                 ),
             )
         }
+    }
+
+    override fun computeNextBeatSlotRange(
+        beatFrames: List<Long>,
+        currentEndFrame: Long,
+        totalFrames: Long,
+    ): FrameRange? {
+        val start = currentEndFrame.coerceAtLeast(0L)
+        if (totalFrames <= 0L || start >= totalFrames) return null
+        val next = beatFrames.filter { it in (start + 1L) until totalFrames }.minOrNull()
+        return FrameRange(start, next ?: totalFrames)
+    }
+
+    override fun splitAudioSegmentAtFrame(
+        segments: List<AudioSegment>,
+        segmentId: String,
+        splitFrame: Long,
+        newSegmentId: String,
+        fps: Int,
+    ): List<AudioSegment> {
+        val idx = segments.indexOfFirst { it.id == segmentId }
+        require(idx >= 0) { "audio segment not found" }
+        val seg = segments[idx]
+        require(splitFrame > seg.startFrame && splitFrame < seg.endFrame) { "splitFrame out of bounds" }
+        val deltaUs = (splitFrame - seg.startFrame) * 1_000_000L / fps.coerceAtLeast(1)
+        val midUs = (seg.sourceStartUs + deltaUs).coerceIn(seg.sourceStartUs + 1L, (seg.sourceEndUs - 1L).coerceAtLeast(seg.sourceStartUs + 1L))
+        val left = seg.copy(endFrame = splitFrame, sourceEndUs = midUs)
+        val right = seg.copy(id = newSegmentId, startFrame = splitFrame, sourceStartUs = midUs)
+        return segments.subList(0, idx) + listOf(left, right) + segments.subList(idx + 1, segments.size)
+    }
+
+    override fun deleteAudioSegmentRipple(
+        segments: List<AudioSegment>,
+        beatFrames: List<Long>,
+        segmentId: String,
+    ): AudioEditResult {
+        val idx = segments.indexOfFirst { it.id == segmentId }
+        require(idx >= 0) { "audio segment not found" }
+        val removed = segments[idx]
+        val dur = (removed.endFrame - removed.startFrame).coerceAtLeast(0L)
+        var cursor = 0L
+        val out = segments.filterIndexed { i, _ -> i != idx }.map { s ->
+            val len = (s.endFrame - s.startFrame).coerceAtLeast(1L)
+            val next = s.copy(startFrame = cursor, endFrame = cursor + len)
+            cursor += len
+            next
+        }
+        val beats = beatFrames.mapNotNull { b ->
+            when {
+                b <= removed.startFrame -> b
+                b <= removed.endFrame -> null
+                else -> b - dur
+            }
+        }.filter { it in 1L until cursor }.distinct().sorted()
+        return AudioEditResult(out, beats, cursor)
+    }
+
+    override fun trimAudioSegmentRipple(
+        segments: List<AudioSegment>,
+        beatFrames: List<Long>,
+        segmentId: String,
+        trimStart: Boolean,
+        deltaFrames: Long,
+        fps: Int,
+        maxSourceDurationUs: Long,
+    ): AudioEditResult {
+        val idx = segments.indexOfFirst { it.id == segmentId }
+        require(idx >= 0) { "audio segment not found" }
+        val seg = segments[idx]
+        val oldLen = (seg.endFrame - seg.startFrame).coerceAtLeast(1L)
+        val minLen = oldLen.coerceIn(1L, 6L)
+        val safeFps = fps.coerceAtLeast(1)
+        val applied = if (trimStart) {
+            val maxExtend = snapUsToFrame(seg.sourceStartUs, safeFps)
+            deltaFrames.coerceIn(-maxExtend, oldLen - minLen)
+        } else {
+            val cap = maxOf(maxSourceDurationUs, seg.sourceEndUs)
+            val maxExtend = snapUsToFrame(cap - seg.sourceEndUs, safeFps)
+            deltaFrames.coerceIn(-(oldLen - minLen), maxExtend)
+        }
+        val newLen = if (trimStart) oldLen - applied else oldLen + applied
+        val deltaUs = applied * 1_000_000L / safeFps
+        val nextSrcStart = if (trimStart) (seg.sourceStartUs + deltaUs).coerceIn(0L, (seg.sourceEndUs - 1L).coerceAtLeast(0L)) else seg.sourceStartUs
+        val nextSrcEnd = if (!trimStart) (seg.sourceEndUs + deltaUs).coerceIn(seg.sourceStartUs + 1L, maxOf(maxSourceDurationUs, seg.sourceEndUs)) else seg.sourceEndUs
+        var cursor = 0L
+        val out = segments.mapIndexed { i, s ->
+            if (i == idx) {
+                val n = s.copy(startFrame = cursor, endFrame = cursor + newLen, sourceStartUs = nextSrcStart, sourceEndUs = nextSrcEnd)
+                cursor += newLen
+                n
+            } else {
+                val len = (s.endFrame - s.startFrame).coerceAtLeast(1L)
+                val n = s.copy(startFrame = cursor, endFrame = cursor + len)
+                cursor += len
+                n
+            }
+        }
+        val shift = newLen - oldLen
+        val beats = beatFrames.mapNotNull { b ->
+            if (trimStart) {
+                when {
+                    b < seg.startFrame -> b
+                    applied > 0 && b > seg.startFrame && b <= seg.startFrame + applied -> null
+                    else -> b + shift
+                }
+            } else {
+                when {
+                    b <= (if (applied < 0) seg.startFrame + newLen else seg.endFrame) -> b
+                    b <= seg.endFrame -> null
+                    else -> b + shift
+                }
+            }
+        }.filter { it in 1L until cursor }.distinct().sorted()
+        return AudioEditResult(out, beats, cursor)
     }
 
     override fun splitSlotAtFrame(
@@ -399,18 +517,50 @@ class FakeCoreBridge(
             ExportSlotPlan(slot.id, startUs, endUs, endUs - startUs, kind)
         }
         val totalFrames = project.slots.last().endFrame
+        val totalDurationUs = totalFrames * 1_000_000L / fps
+        val audioSegments = if (project.audioUri != null) {
+            if (project.audioSegments.isEmpty()) {
+                listOf(
+                    ExportAudioSegment(
+                        startUs = 0L,
+                        endUs = totalDurationUs,
+                        sourceStartUs = 0L,
+                        sourceEndUs = totalDurationUs,
+                        volume = project.audioVolume.coerceIn(0f, 1.5f),
+                        muted = project.audioMuted,
+                    )
+                )
+            } else {
+                project.audioSegments.mapNotNull { seg ->
+                    val sUs = seg.startFrame * 1_000_000L / fps
+                    val eUs = (seg.endFrame * 1_000_000L / fps).coerceAtMost(totalDurationUs)
+                    if (sUs >= totalDurationUs || eUs <= sUs) return@mapNotNull null
+                    ExportAudioSegment(
+                        startUs = sUs,
+                        endUs = eUs,
+                        sourceStartUs = seg.sourceStartUs,
+                        sourceEndUs = (seg.sourceStartUs + (eUs - sUs)).coerceAtMost(seg.sourceEndUs).coerceAtLeast(seg.sourceStartUs + 1L),
+                        volume = (project.audioVolume * seg.volume).coerceIn(0f, 1.5f),
+                        muted = project.audioMuted || seg.muted,
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
         return ExportPlan(
             width = w.toUInt(),
             height = h.toUInt(),
             fps = fps.toUInt(),
             codec = project.codec,
             keyframeIntervalFrames = if (profile == ExportProfile.SMOOTH_EDITING) (fps / 2).toUInt() else (fps * 2).toUInt(),
-            canCopyAudio = project.audioUri != null && project.audioIsAacCompatible && !project.audioMuted,
+            canCopyAudio = project.audioUri != null && project.audioIsAacCompatible && !project.audioMuted && audioSegments.size == 1 && audioSegments[0].sourceStartUs == 0L,
             audioUri = project.audioUri,
             audioVolume = project.audioVolume.coerceIn(0f, 1.5f),
             audioMuted = project.audioMuted,
+            audioSegments = audioSegments,
             totalFrames = totalFrames,
-            totalDurationUs = totalFrames * 1_000_000L / fps,
+            totalDurationUs = totalDurationUs,
             slots = slots,
         )
     }

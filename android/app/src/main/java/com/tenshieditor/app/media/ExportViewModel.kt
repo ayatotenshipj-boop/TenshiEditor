@@ -126,6 +126,27 @@ interface PublishingExportRunner {
         onFailed: (String) -> Unit,
     )
 
+    fun startExportWithStatus(
+        plan: ExportPlan,
+        tempOutputFile: File,
+        finalOutputFile: File,
+        hardwareCompatMode: Boolean,
+        onProgress: (Float) -> Unit,
+        onStatusMessage: (String) -> Unit,
+        onCompleted: (PublishedExport) -> Unit,
+        onFailed: (String) -> Unit,
+    ) {
+        startExport(
+            plan,
+            tempOutputFile,
+            finalOutputFile,
+            hardwareCompatMode,
+            onProgress,
+            onCompleted,
+            onFailed,
+        )
+    }
+
     fun cancel()
 }
 
@@ -167,6 +188,7 @@ enum class ExportResolutionPreset(
 data class ExportUiState(
     val isExporting: Boolean = false,
     val progress: Float = 0f,
+    val statusMessage: String? = null,
     val completedFilePath: String? = null,
     val completedContentUri: String? = null,
     val errorMessage: String? = null,
@@ -238,13 +260,16 @@ class ExportViewModel(
 
         val serviceRunner = publishingRunner
         if (serviceRunner != null) {
-            serviceRunner.startExport(
+            serviceRunner.startExportWithStatus(
                 plan = plan,
                 tempOutputFile = tempFile,
                 finalOutputFile = finalOutputFile,
                 hardwareCompatMode = currentSettings.hardwareCompatibilityMode,
                 onProgress = { progress ->
                     _state.update { it.copy(progress = progress.coerceIn(0f, 1f)) }
+                },
+                onStatusMessage = { msg ->
+                    _state.update { it.copy(statusMessage = msg) }
                 },
                 onCompleted = { published ->
                     activeTempOutput = null
@@ -253,6 +278,7 @@ class ExportViewModel(
                         it.copy(
                             isExporting = false,
                             progress = 1f,
+                            statusMessage = null,
                             completedFilePath = published.displayPath,
                             completedContentUri = published.contentUri,
                             errorMessage = null,
@@ -266,6 +292,7 @@ class ExportViewModel(
                         it.copy(
                             isExporting = false,
                             progress = 0f,
+                            statusMessage = null,
                             completedFilePath = null,
                             completedContentUri = null,
                             errorMessage = error,
@@ -280,12 +307,15 @@ class ExportViewModel(
             onExportActiveChanged(false)
             return
         }
-        directRunner.startExport(
+        directRunner.startExportWithStatus(
             plan = plan,
             outputFile = tempFile,
             hardwareCompatMode = currentSettings.hardwareCompatibilityMode,
             onProgress = { progress ->
                 _state.update { it.copy(progress = progress.coerceIn(0f, 1f)) }
+            },
+            onStatusMessage = { msg ->
+                _state.update { it.copy(statusMessage = msg) }
             },
             onCompleted = { renderedFile ->
                 viewModelScope.launch {
@@ -302,6 +332,7 @@ class ExportViewModel(
                                 it.copy(
                                     isExporting = false,
                                     progress = 1f,
+                                    statusMessage = null,
                                     completedFilePath = published.displayPath,
                                     completedContentUri = published.contentUri,
                                     errorMessage = null,
@@ -314,6 +345,7 @@ class ExportViewModel(
                                 it.copy(
                                     isExporting = false,
                                     progress = 0f,
+                                    statusMessage = null,
                                     completedFilePath = null,
                                     completedContentUri = null,
                                     errorMessage = "Falha ao salvar MP4 final: ${err.message}",
@@ -329,6 +361,7 @@ class ExportViewModel(
                     it.copy(
                         isExporting = false,
                         progress = 0f,
+                        statusMessage = null,
                         completedFilePath = null,
                         completedContentUri = null,
                         errorMessage = error,

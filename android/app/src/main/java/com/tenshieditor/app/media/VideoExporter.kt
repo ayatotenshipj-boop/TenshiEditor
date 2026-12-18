@@ -52,8 +52,22 @@ interface VideoExportRunner {
         onFailed: (String) -> Unit,
     )
 
+    fun startExportWithStatus(
+        plan: ExportPlan,
+        outputFile: File,
+        hardwareCompatMode: Boolean,
+        onProgress: (Float) -> Unit,
+        onStatusMessage: (String) -> Unit,
+        onCompleted: (File) -> Unit,
+        onFailed: (String) -> Unit,
+    ) {
+        startExport(plan, outputFile, hardwareCompatMode, onProgress, onCompleted, onFailed)
+    }
+
     fun cancel()
 }
+
+private const val ANTI_SEAM_MICRO_OVERSCAN = 1.004f
 
 /**
  * Single-pass OpenGL center-crop effect that always outputs constant [canvasWidth]x[canvasHeight]
@@ -82,8 +96,9 @@ class SlotCenterCropToCanvasEffect(
             cropY = cropY,
             scale = scale,
         )
+        val overscan = if (framing.withinNaturalCover) ANTI_SEAM_MICRO_OVERSCAN else 1.0f
         matrix.reset()
-        matrix.setScale(framing.scaleX, framing.scaleY)
+        matrix.setScale(framing.scaleX * overscan, framing.scaleY * overscan)
         // Normalized screen fraction -> OpenGL NDC span (2.0); invert Y for OpenGL Y-up.
         if (abs(framing.translateXFraction) > 0.0001f || abs(framing.translateYFraction) > 0.0001f) {
             matrix.postTranslate(framing.translateXFraction * 2f, -framing.translateYFraction * 2f)
@@ -115,8 +130,9 @@ class WinnerCropToCanvasEffect(
             canvasAspect = canvasAspect,
             crop = crop,
         )
+        val overscan = if (framing.withinNaturalCover) ANTI_SEAM_MICRO_OVERSCAN else 1.0f
         matrix.reset()
-        matrix.setScale(framing.scaleX, framing.scaleY)
+        matrix.setScale(framing.scaleX * overscan, framing.scaleY * overscan)
         // Normalized screen fraction -> OpenGL NDC span (2.0); invert Y for OpenGL Y-up.
         if (abs(framing.translateXFraction) > 0.0001f || abs(framing.translateYFraction) > 0.0001f) {
             matrix.postTranslate(framing.translateXFraction * 2f, -framing.translateYFraction * 2f)
@@ -188,6 +204,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
     private var activeTransformer: Transformer? = null
     private var activeOutputFile: File? = null
     private var progressRunnable: Runnable? = null
+    private var activeRunGeneration: Long = 0L
 
     override fun startExport(
         plan: ExportPlan,
@@ -197,87 +214,185 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
         onCompleted: (File) -> Unit,
         onFailed: (String) -> Unit,
     ) {
+        startExportWithStatus(
+            plan = plan,
+            outputFile = outputFile,
+            hardwareCompatMode = hardwareCompatMode,
+            onProgress = onProgress,
+            onStatusMessage = {},
+            onCompleted = onCompleted,
+            onFailed = onFailed,
+        )
+    }
+
+    override fun startExportWithStatus(
+        plan: ExportPlan,
+        outputFile: File,
+        hardwareCompatMode: Boolean,
+        onProgress: (Float) -> Unit,
+        onStatusMessage: (String) -> Unit,
+        onCompleted: (File) -> Unit,
+        onFailed: (String) -> Unit,
+    ) {
         mainHandler.post {
-            try {
-                cancelOnMainThread()
-                outputFile.parentFile?.mkdirs()
-                if (outputFile.exists()) {
-                    outputFile.delete()
-                }
-                activeOutputFile = outputFile
+            cancelOnMainThread()
+            val runGen = ++activeRunGeneration
+            val retriedKeys = LinkedHashSet<String>()
+            launchAttemptOnMainThread(
+                runGen = runGen,
+                plan = plan,
+                outputFile = outputFile,
+                hardwareCompatMode = hardwareCompatMode,
+                retriedKeys = retriedKeys,
+                onProgress = onProgress,
+                onStatusMessage = onStatusMessage,
+                onCompleted = onCompleted,
+                onFailed = onFailed,
+            )
+        }
+    }
 
-                val composition = buildComposition(plan)
-                val mimeType = when (plan.codec) {
-                    VideoCodec.H264 -> MimeTypes.VIDEO_H264
-                    VideoCodec.HEVC -> MimeTypes.VIDEO_H265
-                    VideoCodec.AV1 -> MimeTypes.VIDEO_AV1
-                }
-
-                val iFrameIntervalSec = (plan.keyframeIntervalFrames.toFloat() / plan.fps.toFloat())
-                    .coerceAtLeast(0.25f)
-
-                val targetBitrateBps = computeTargetBitrateBps(
-                    width = plan.width.toInt(),
-                    height = plan.height.toInt(),
-                    fps = plan.fps.toInt(),
-                    isSmoothEditing = plan.keyframeIntervalFrames <= plan.fps,
-                    compatMode = hardwareCompatMode,
-                )
-
-                val encoderFactory = DefaultEncoderFactory.Builder(context.applicationContext)
-                    // Always allow encoder fallback so non-mod-16 ratios like 4:5 (1080x1350)
-                    // never fail hard on strict hardware encoders.
-                    .setEnableFallback(true)
-                    .setRequestedVideoEncoderSettings(
-                        VideoEncoderSettings.Builder()
-                            .setiFrameIntervalSeconds(iFrameIntervalSec)
-                            .setBitrate(targetBitrateBps)
-                            .build()
-                    )
-                    .build()
-
-                val transformerBuilder = Transformer.Builder(context.applicationContext)
-                    .setVideoMimeType(mimeType)
-                    .setEncoderFactory(encoderFactory)
-
-                if (plan.audioUri != null && !plan.canCopyAudio) {
-                    transformerBuilder.setAudioMimeType(MimeTypes.AUDIO_AAC)
-                }
-
-                val transformer = transformerBuilder
-                    .addListener(
-                        object : Transformer.Listener {
-                            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                                stopProgressPolling()
-                                activeTransformer = null
-                                activeOutputFile = null
-                                onProgress(1f)
-                                onCompleted(outputFile)
-                            }
-
-                            override fun onError(
-                                composition: Composition,
-                                exportResult: ExportResult,
-                                exportException: ExportException,
-                            ) {
-                                stopProgressPolling()
-                                activeTransformer = null
-                                cleanupPartialFile()
-                                onFailed(exportException.message ?: "Erro na exportação Media3")
-                            }
-                        }
-                    )
-                    .build()
-
-                activeTransformer = transformer
-                transformer.start(composition, outputFile.absolutePath)
-                startProgressPolling(transformer, onProgress)
-            } catch (err: Throwable) {
-                stopProgressPolling()
-                activeTransformer = null
-                cleanupPartialFile()
-                onFailed(err.message ?: "Falha ao iniciar exportação Media3")
+    private fun launchAttemptOnMainThread(
+        runGen: Long,
+        plan: ExportPlan,
+        outputFile: File,
+        hardwareCompatMode: Boolean,
+        retriedKeys: MutableSet<String>,
+        onProgress: (Float) -> Unit,
+        onStatusMessage: (String) -> Unit,
+        onCompleted: (File) -> Unit,
+        onFailed: (String) -> Unit,
+    ) {
+        if (runGen != activeRunGeneration) return
+        try {
+            stopProgressPolling()
+            activeTransformer?.let { runCatching { it.cancel() } }
+            activeTransformer = null
+            outputFile.parentFile?.mkdirs()
+            if (outputFile.exists()) {
+                outputFile.delete()
             }
+            activeOutputFile = outputFile
+
+            var incidentHandled = false
+            val onBlackClipDetected: (BlackClipIncident) -> Unit = { incident ->
+                mainHandler.post {
+                    if (runGen != activeRunGeneration || incidentHandled) return@post
+                    incidentHandled = true
+                    stopProgressPolling()
+                    val current = activeTransformer
+                    activeTransformer = null
+                    runCatching { current?.cancel() }
+                    cleanupPartialFile()
+
+                    val key = ExportBlackFrameGuard.retryKey(incident.slotId, incident.side)
+                    val alreadyTriedThis = retriedKeys.contains(key)
+                    val adjustment = ExportBlackFrameGuard.tryShiftClipBackOneSecond(
+                        plan = plan,
+                        incident = incident,
+                        alreadyRetried = retriedKeys,
+                    )
+                    if (adjustment != null) {
+                        retriedKeys.add(adjustment.retryKey)
+                        onStatusMessage(adjustment.statusMessage)
+                        onProgress(0f)
+                        launchAttemptOnMainThread(
+                            runGen = runGen,
+                            plan = adjustment.updatedPlan,
+                            outputFile = outputFile,
+                            hardwareCompatMode = hardwareCompatMode,
+                            retriedKeys = retriedKeys,
+                            onProgress = onProgress,
+                            onStatusMessage = onStatusMessage,
+                            onCompleted = onCompleted,
+                            onFailed = onFailed,
+                        )
+                    } else {
+                        onFailed(
+                            ExportBlackFrameGuard.formatBlackClipError(
+                                plan = plan,
+                                incident = incident,
+                                triedAutoShift = alreadyTriedThis,
+                            )
+                        )
+                    }
+                }
+            }
+
+            val composition = buildComposition(plan, onBlackClipDetected)
+            val mimeType = when (plan.codec) {
+                VideoCodec.H264 -> MimeTypes.VIDEO_H264
+                VideoCodec.HEVC -> MimeTypes.VIDEO_H265
+                VideoCodec.AV1 -> MimeTypes.VIDEO_AV1
+            }
+
+            val iFrameIntervalSec = (plan.keyframeIntervalFrames.toFloat() / plan.fps.toFloat())
+                .coerceAtLeast(0.25f)
+
+            val targetBitrateBps = computeTargetBitrateBps(
+                width = plan.width.toInt(),
+                height = plan.height.toInt(),
+                fps = plan.fps.toInt(),
+                isSmoothEditing = plan.keyframeIntervalFrames <= plan.fps,
+                compatMode = hardwareCompatMode,
+            )
+
+            val encoderFactory = DefaultEncoderFactory.Builder(context.applicationContext)
+                // Always allow encoder fallback so non-mod-16 ratios like 4:5 (1080x1350)
+                // never fail hard on strict hardware encoders.
+                .setEnableFallback(true)
+                .setRequestedVideoEncoderSettings(
+                    VideoEncoderSettings.Builder()
+                        .setiFrameIntervalSeconds(iFrameIntervalSec)
+                        .setBitrate(targetBitrateBps)
+                        .build()
+                )
+                .build()
+
+            val transformerBuilder = Transformer.Builder(context.applicationContext)
+                .setVideoMimeType(mimeType)
+                .setEncoderFactory(encoderFactory)
+
+            if (plan.audioUri != null && !plan.canCopyAudio) {
+                transformerBuilder.setAudioMimeType(MimeTypes.AUDIO_AAC)
+            }
+
+            val transformer = transformerBuilder
+                .addListener(
+                    object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            if (runGen != activeRunGeneration || incidentHandled) return
+                            stopProgressPolling()
+                            activeTransformer = null
+                            activeOutputFile = null
+                            onProgress(1f)
+                            onCompleted(outputFile)
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException,
+                        ) {
+                            if (runGen != activeRunGeneration || incidentHandled) return
+                            stopProgressPolling()
+                            activeTransformer = null
+                            cleanupPartialFile()
+                            onFailed(exportException.message ?: "Erro na exportação Media3")
+                        }
+                    }
+                )
+                .build()
+
+            activeTransformer = transformer
+            transformer.start(composition, outputFile.absolutePath)
+            startProgressPolling(transformer, onProgress)
+        } catch (err: Throwable) {
+            if (runGen != activeRunGeneration) return
+            stopProgressPolling()
+            activeTransformer = null
+            cleanupPartialFile()
+            onFailed(err.message ?: "Falha ao iniciar exportação Media3")
         }
     }
 
@@ -286,6 +401,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
     }
 
     private fun cancelOnMainThread() {
+        activeRunGeneration++
         stopProgressPolling()
         val current = activeTransformer
         activeTransformer = null
@@ -293,7 +409,10 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
         cleanupPartialFile()
     }
 
-    private fun buildComposition(plan: ExportPlan): Composition {
+    private fun buildComposition(
+        plan: ExportPlan,
+        onBlackClipDetected: (BlackClipIncident) -> Unit,
+    ): Composition {
         val allowedRoots = listOf(context.cacheDir, File(context.filesDir, "projects"))
         fun requireAllowedUri(uri: String) {
             require(MediaUriValidator.isAllowedUri(uri, allowedRoots)) {
@@ -448,35 +567,81 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
 
         plan.audioUri?.let { audioUri ->
             if (!plan.audioMuted && plan.audioVolume > 0.001f) {
-                val audioDurationUs = plan.totalDurationUs.coerceAtLeast(16_667L)
-                val baseAudioProcessors = if (abs(plan.audioVolume - 1f) > 0.01f) {
-                    listOf<AudioProcessor>(GainAudioProcessor(plan.audioVolume))
-                } else {
-                    emptyList()
-                }
-                val audioItem = EditedMediaItem.Builder(
-                    MediaItem.Builder()
-                        .setUri(Uri.parse(audioUri))
-                        .setClippingConfiguration(
-                            MediaItem.ClippingConfiguration.Builder()
-                                .setStartPositionUs(0L)
-                                .setEndPositionUs(audioDurationUs)
+                val segments = plan.audioSegments
+                val hasActiveSegment = segments.any { !it.muted && it.volume > 0.001f && it.endUs > it.startUs }
+                if (segments.isNotEmpty() && hasActiveSegment) {
+                    val audioSeqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+                    var cursorUs = 0L
+                    for (seg in segments) {
+                        val segDurUs = (seg.endUs - seg.startUs).coerceAtLeast(0L)
+                        if (segDurUs <= 0L) continue
+                        if (seg.startUs > cursorUs) {
+                            audioSeqBuilder.addGap(seg.startUs - cursorUs)
+                        }
+                        if (seg.muted || seg.volume <= 0.001f) {
+                            audioSeqBuilder.addGap(segDurUs)
+                        } else {
+                            val segProcessors = if (abs(seg.volume - 1f) > 0.01f) {
+                                listOf<AudioProcessor>(GainAudioProcessor(seg.volume))
+                            } else {
+                                emptyList()
+                            }
+                            val clipStart = seg.sourceStartUs.coerceAtLeast(0L)
+                            val clipEnd = seg.sourceEndUs.coerceAtLeast(clipStart + 1_000L)
+                            val audioItem = EditedMediaItem.Builder(
+                                MediaItem.Builder()
+                                    .setUri(Uri.parse(audioUri))
+                                    .setClippingConfiguration(
+                                        MediaItem.ClippingConfiguration.Builder()
+                                            .setStartPositionUs(clipStart)
+                                            .setEndPositionUs(clipEnd)
+                                            .build()
+                                    )
+                                    .build()
+                            )
+                                .setRemoveVideo(true)
+                                .setEffects(Effects(segProcessors, emptyList()))
                                 .build()
-                        )
+                            audioSeqBuilder.addItem(audioItem)
+                        }
+                        cursorUs = seg.endUs
+                    }
+                    sequences += audioSeqBuilder.build()
+                } else if (segments.isEmpty()) {
+                    val audioDurationUs = plan.totalDurationUs.coerceAtLeast(16_667L)
+                    val baseAudioProcessors = if (abs(plan.audioVolume - 1f) > 0.01f) {
+                        listOf<AudioProcessor>(GainAudioProcessor(plan.audioVolume))
+                    } else {
+                        emptyList()
+                    }
+                    val audioItem = EditedMediaItem.Builder(
+                        MediaItem.Builder()
+                            .setUri(Uri.parse(audioUri))
+                            .setClippingConfiguration(
+                                MediaItem.ClippingConfiguration.Builder()
+                                    .setStartPositionUs(0L)
+                                    .setEndPositionUs(audioDurationUs)
+                                    .build()
+                            )
+                            .build()
+                    )
+                        .setRemoveVideo(true)
+                        .setEffects(Effects(baseAudioProcessors, emptyList()))
                         .build()
-                )
-                    .setRemoveVideo(true)
-                    .setEffects(Effects(baseAudioProcessors, emptyList()))
-                    .build()
-                sequences += EditedMediaItemSequence.withAudioFrom(listOf(audioItem))
+                    sequences += EditedMediaItemSequence.withAudioFrom(listOf(audioItem))
+                }
             }
         }
 
         val targetFps = plan.fps.toFloat().coerceIn(24f, 60f)
-        val compositionEffects = Effects(
-            emptyList(),
-            listOf(FrameDropEffect.createDefaultFrameDropEffect(targetFps)),
-        )
+        val inspectionSchedules = ExportBlackFrameGuard.buildSchedules(plan)
+        val videoCompositionEffects = buildList<Effect> {
+            add(FrameDropEffect.createDefaultFrameDropEffect(targetFps))
+            if (inspectionSchedules.isNotEmpty()) {
+                add(BlackFrameDetectorGlEffect(inspectionSchedules, onBlackClipDetected))
+            }
+        }
+        val compositionEffects = Effects(emptyList(), videoCompositionEffects)
 
         val builder = Composition.Builder(sequences)
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)

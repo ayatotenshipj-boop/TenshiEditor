@@ -1,5 +1,7 @@
 package com.tenshieditor.app.core
 
+import com.tenshieditor.core.AudioEditResult
+import com.tenshieditor.core.AudioSegment
 import com.tenshieditor.core.BeatAnalysisResult
 import com.tenshieditor.core.BeatOnset
 import com.tenshieditor.core.BoxSplitGeometry
@@ -8,6 +10,7 @@ import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.DeviceCapabilities
 import com.tenshieditor.core.ExportPlan
 import com.tenshieditor.core.ExportProfile
+import com.tenshieditor.core.FrameRange
 import com.tenshieditor.core.Mp4Metadata
 import com.tenshieditor.core.ParsedBeatSheet
 import com.tenshieditor.core.ProjectState
@@ -24,8 +27,10 @@ import com.tenshieditor.core.ffiClampSlipFrame
 import com.tenshieditor.core.ffiClampSlipFrameWithSpeed
 import com.tenshieditor.core.ffiComputeBoxSplitRects
 import com.tenshieditor.core.ffiComputeConsumedSourceUs
+import com.tenshieditor.core.ffiComputeNextBeatSlotRange
 import com.tenshieditor.core.ffiComputeWaveformPeaks
 import com.tenshieditor.core.ffiComputeWaveformPeaksI16Bytes
+import com.tenshieditor.core.ffiDeleteAudioSegmentRipple
 import com.tenshieditor.core.ffiDeleteSlotRipple
 import com.tenshieditor.core.ffiDeserializeProjectJson
 import com.tenshieditor.core.ffiDetectBeatsPcm
@@ -41,7 +46,9 @@ import com.tenshieditor.core.ffiParseGithubRelease
 import com.tenshieditor.core.ffiParseSha256ChecksumFile
 import com.tenshieditor.core.ffiSerializeProjectJson
 import com.tenshieditor.core.ffiSnapUsToFrame
+import com.tenshieditor.core.ffiSplitAudioSegmentAtFrame
 import com.tenshieditor.core.ffiSplitSlotAtFrame
+import com.tenshieditor.core.ffiTrimAudioSegmentRipple
 import com.tenshieditor.core.ffiTrimSlotRipple
 import com.tenshieditor.core.ffiTrimSlotRoll
 import com.tenshieditor.core.ffiValidateTimeline
@@ -90,6 +97,32 @@ interface CoreBridge {
         totalFrames: Long,
         defaultBoxId: String,
     ): List<TimelineSlot>
+    fun computeNextBeatSlotRange(
+        beatFrames: List<Long>,
+        currentEndFrame: Long,
+        totalFrames: Long,
+    ): FrameRange?
+    fun splitAudioSegmentAtFrame(
+        segments: List<AudioSegment>,
+        segmentId: String,
+        splitFrame: Long,
+        newSegmentId: String,
+        fps: Int,
+    ): List<AudioSegment>
+    fun deleteAudioSegmentRipple(
+        segments: List<AudioSegment>,
+        beatFrames: List<Long>,
+        segmentId: String,
+    ): AudioEditResult
+    fun trimAudioSegmentRipple(
+        segments: List<AudioSegment>,
+        beatFrames: List<Long>,
+        segmentId: String,
+        trimStart: Boolean,
+        deltaFrames: Long,
+        fps: Int,
+        maxSourceDurationUs: Long,
+    ): AudioEditResult
     fun splitSlotAtFrame(
         project: ProjectState,
         slotId: String,
@@ -247,6 +280,50 @@ class UniFfiCoreBridge : CoreBridge {
         defaultBoxId: String,
     ): List<TimelineSlot> =
         ffiBuildContiguousSlotsFromBeats(beatFrames, totalFrames, defaultBoxId)
+
+    override fun computeNextBeatSlotRange(
+        beatFrames: List<Long>,
+        currentEndFrame: Long,
+        totalFrames: Long,
+    ): FrameRange? = ffiComputeNextBeatSlotRange(beatFrames, currentEndFrame, totalFrames)
+
+    override fun splitAudioSegmentAtFrame(
+        segments: List<AudioSegment>,
+        segmentId: String,
+        splitFrame: Long,
+        newSegmentId: String,
+        fps: Int,
+    ): List<AudioSegment> {
+        require(fps > 0) { "fps must be positive: $fps" }
+        return ffiSplitAudioSegmentAtFrame(segments, segmentId, splitFrame, newSegmentId, fps.toUInt())
+    }
+
+    override fun deleteAudioSegmentRipple(
+        segments: List<AudioSegment>,
+        beatFrames: List<Long>,
+        segmentId: String,
+    ): AudioEditResult = ffiDeleteAudioSegmentRipple(segments, beatFrames, segmentId)
+
+    override fun trimAudioSegmentRipple(
+        segments: List<AudioSegment>,
+        beatFrames: List<Long>,
+        segmentId: String,
+        trimStart: Boolean,
+        deltaFrames: Long,
+        fps: Int,
+        maxSourceDurationUs: Long,
+    ): AudioEditResult {
+        require(fps > 0) { "fps must be positive: $fps" }
+        return ffiTrimAudioSegmentRipple(
+            segments,
+            beatFrames,
+            segmentId,
+            trimStart,
+            deltaFrames,
+            fps.toUInt(),
+            maxSourceDurationUs,
+        )
+    }
 
     override fun splitSlotAtFrame(
         project: ProjectState,

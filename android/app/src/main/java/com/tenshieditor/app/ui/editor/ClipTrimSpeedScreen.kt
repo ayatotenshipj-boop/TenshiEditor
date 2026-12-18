@@ -159,8 +159,8 @@ fun ClipTrimSpeedScreen(
     var slipFrame by remember(clipUri, boxSide, initialSlipFrame) { mutableLongStateOf(initialSlipFrame.coerceAtLeast(0L)) }
     var speed by remember(clipUri, boxSide, initialSpeed) { mutableFloatStateOf(initialSpeed.coerceIn(0.25f, 4.0f)) }
     var boxScale by remember(clipUri, boxSide, initialScale) { mutableFloatStateOf(initialScale.coerceIn(1.0f, 3.0f)) }
-    var cropX by remember(clipUri, boxSide, initialCropX) { mutableFloatStateOf(initialCropX.coerceIn(-0.5f, 0.5f)) }
-    var cropY by remember(clipUri, boxSide, initialCropY) { mutableFloatStateOf(initialCropY.coerceIn(-0.5f, 0.5f)) }
+    var cropX by remember(clipUri, boxSide, initialCropX) { mutableFloatStateOf(initialCropX.coerceIn(-1.5f, 1.5f)) }
+    var cropY by remember(clipUri, boxSide, initialCropY) { mutableFloatStateOf(initialCropY.coerceIn(-1.5f, 1.5f)) }
     var isPlaying by remember { mutableStateOf(false) }
 
     val inPointSec = slipFrame.toDouble() / safeFps.toDouble()
@@ -395,9 +395,9 @@ fun ClipTrimSpeedScreen(
                                             val w = size.width.coerceAtLeast(1).toFloat()
                                             val h = (size.height / 2f).coerceAtLeast(1f)
                                             if (axis == 1) {
-                                                cropX = (startX + cumDx / w).coerceIn(-0.5f, 0.5f)
+                                                cropX = (startX + cumDx / w).coerceIn(-1.5f, 1.5f)
                                             } else if (axis == 2) {
-                                                cropY = (startY + cumDy / h).coerceIn(-0.5f, 0.5f)
+                                                cropY = (startY + cumDy / h).coerceIn(-1.5f, 1.5f)
                                             }
                                             textureViewRef?.let { tv ->
                                                 PreviewPlayer.applyBoxSlotVideoTransform(tv, videoSize, cropX, cropY, boxScale)
