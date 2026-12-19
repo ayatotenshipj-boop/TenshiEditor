@@ -359,8 +359,8 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                     is ExportSlotKind.BoxSplit ->
                         (!k.clipAMuted && k.clipAVolume > 0.001f) ||
                             (!k.clipBMuted && k.clipBVolume > 0.001f)
-                    is ExportSlotKind.Winner -> !k.clipMuted && k.clipVolume > 0.001f
-                    is ExportSlotKind.Clip -> !k.clipMuted && k.clipVolume > 0.001f
+                    is ExportSlotKind.Winner -> !k.muted && k.volume > 0.001f
+                    is ExportSlotKind.Clip -> !k.muted && k.volume > 0.001f
                 }
             }
             if ((plan.audioUri != null && !plan.canCopyAudio) || hasActiveClipAudio) {
