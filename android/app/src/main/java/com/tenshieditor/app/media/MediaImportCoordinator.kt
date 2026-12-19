@@ -144,19 +144,42 @@ class MediaImportCoordinator(
         }.getOrNull()
     }
 
-    suspend fun readMediaDurationUs(uri: Uri): Long =
+    suspend fun readMediaDurationUs(uri: Uri): Long? =
         withContext(Dispatchers.IO) {
-            if (!isAllowedMediaUri(uri)) return@withContext 10_000_000L
-            runCatching {
+            if (!isAllowedMediaUri(uri)) return@withContext null
+            val fromRetriever = runCatching {
                 val retriever = MediaMetadataRetriever()
                 try {
                     retriever.setDataSource(context, uri)
-                    val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                        ?.toLongOrNull() ?: 10_000L
-                    ms * 1_000L
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull()
+                        ?.takeIf { it > 0L }
+                        ?.times(1_000L)
                 } finally {
                     retriever.release()
                 }
-            }.getOrDefault(10_000_000L)
+            }.getOrNull()
+            if (fromRetriever != null) return@withContext fromRetriever
+
+            // Fallback: probe KEY_DURATION from MediaExtractor.
+            runCatching {
+                val extractor = android.media.MediaExtractor()
+                try {
+                    extractor.setDataSource(context, uri, null)
+                    var maxDur: Long? = null
+                    for (i in 0 until extractor.trackCount) {
+                        val fmt = extractor.getTrackFormat(i)
+                        if (fmt.containsKey(android.media.MediaFormat.KEY_DURATION)) {
+                            val d = fmt.getLong(android.media.MediaFormat.KEY_DURATION)
+                            if (d > 0L && (maxDur == null || d > maxDur)) {
+                                maxDur = d
+                            }
+                        }
+                    }
+                    maxDur
+                } finally {
+                    extractor.release()
+                }
+            }.getOrNull()
         }
 }

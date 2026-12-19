@@ -450,8 +450,23 @@ class MainActivity : ComponentActivity() {
                             precomputedWaveformPeaks = decoded.waveformPeaks,
                         )
                     )
+                    if (decoded.truncatedByWatchdog) {
+                        editorViewModel.onEvent(
+                            EditorUiEvent.ReportError(
+                                "A análise automática foi truncada por tempo limite em um áudio muito longo."
+                            )
+                        )
+                    }
                 }.onFailure { err ->
                     val durationUs = mediaImportCoordinator.readMediaDurationUs(uri)
+                    if (durationUs == null) {
+                        editorViewModel.onEvent(
+                            EditorUiEvent.ReportError(
+                                "Não foi possível ler a duração do áudio: ${err.message ?: "formato não suportado"}"
+                            )
+                        )
+                        return@launch
+                    }
                     editorViewModel.onEvent(
                         EditorUiEvent.AnalyzeAudioPcmBytes(
                             audioUri = uri.toString(),

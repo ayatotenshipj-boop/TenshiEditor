@@ -10,7 +10,8 @@ pub const MAX_XML_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_XML_DEPTH: usize = 64;
 pub const MAX_BEAT_MARKERS: usize = 50_000;
 pub const MAX_TIMESTAMP_US: i64 = 12 * 3_600 * 1_000_000;
-pub const MAX_AMPROJ_UNCOMPRESSED_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_AMPROJ_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_AMPROJ_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_AMPROJ_ENTRIES: usize = 64;
 pub const MAX_COMPRESSION_RATIO: u64 = 100;
 
@@ -122,7 +123,7 @@ pub fn parse_amproj_bytes(zip_bytes: &[u8], fps: u32) -> Result<ParsedBeatSheet,
             detail: format!("unsupported fps: {fps}"),
         });
     }
-    if zip_bytes.len() as u64 > MAX_AMPROJ_UNCOMPRESSED_BYTES {
+    if zip_bytes.len() as u64 > MAX_AMPROJ_ARCHIVE_BYTES {
         return Err(CoreError::SecurityLimitExceeded {
             detail: "amproj archive exceeds maximum allowed size".to_string(),
         });
@@ -266,11 +267,16 @@ fn extract_marker_timestamp_us(element: &BytesStart<'_>) -> Result<Option<i64>, 
         return Ok(None);
     }
 
+    let mut time_us: Option<i64> = None;
+    let mut time_ms: Option<i64> = None;
+    let mut time_s: Option<i64> = None;
+
     for attr in element.attributes() {
         let attr = attr.map_err(|err| CoreError::XmlParse {
             detail: err.to_string(),
         })?;
-        let key = std::str::from_utf8(attr.key.as_ref()).map_err(|err| CoreError::XmlParse {
+        let key_local = attr.key.local_name();
+        let key = std::str::from_utf8(key_local.as_ref()).map_err(|err| CoreError::XmlParse {
             detail: err.to_string(),
         })?;
         let raw_val = attr
@@ -281,40 +287,30 @@ fn extract_marker_timestamp_us(element: &BytesStart<'_>) -> Result<Option<i64>, 
         let val = raw_val.trim();
 
         match key.to_ascii_lowercase().as_str() {
-            "time_us" => {
-                if let Some(us) = parse_decimal_scaled(val, 1) {
-                    return Ok(Some(us));
-                }
+            "time_us" if time_us.is_none() => {
+                time_us = parse_decimal_scaled(val, 1);
             }
-            "t" | "time_ms" => {
+            "t" | "time_ms" if time_ms.is_none() => {
                 // Alight Motion bookmarks store milliseconds in `t` (with optional `ms`, `us`, or `s` suffix).
                 let lower = val.to_ascii_lowercase();
-                if let Some(stripped) = lower.strip_suffix("ms") {
-                    if let Some(us) = parse_decimal_scaled(stripped, 1_000) {
-                        return Ok(Some(us));
-                    }
+                time_ms = if let Some(stripped) = lower.strip_suffix("ms") {
+                    parse_decimal_scaled(stripped, 1_000)
                 } else if let Some(stripped) = lower.strip_suffix("us") {
-                    if let Some(us) = parse_decimal_scaled(stripped, 1) {
-                        return Ok(Some(us));
-                    }
+                    parse_decimal_scaled(stripped, 1)
                 } else if let Some(stripped) = lower.strip_suffix('s') {
-                    if let Some(us) = parse_decimal_scaled(stripped, 1_000_000) {
-                        return Ok(Some(us));
-                    }
-                } else if let Some(us) = parse_decimal_scaled(val, 1_000) {
-                    return Ok(Some(us));
-                }
+                    parse_decimal_scaled(stripped, 1_000_000)
+                } else {
+                    parse_decimal_scaled(val, 1_000)
+                };
             }
-            "time_s" | "sec" | "seconds" => {
-                if let Some(us) = parse_decimal_scaled(val, 1_000_000) {
-                    return Ok(Some(us));
-                }
+            "time_s" | "sec" | "seconds" if time_s.is_none() => {
+                time_s = parse_decimal_scaled(val, 1_000_000);
             }
             _ => {}
         }
     }
 
-    Ok(None)
+    Ok(time_us.or(time_ms).or(time_s))
 }
 
 /// Parses a finite numeric string and multiplies by `scale` using `f64` only at the

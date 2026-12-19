@@ -353,7 +353,17 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                 .setVideoMimeType(mimeType)
                 .setEncoderFactory(encoderFactory)
 
-            if (plan.audioUri != null && !plan.canCopyAudio) {
+            // #8: Force AAC whenever audio is re-encoded, trimmed, or mixed with clip audio.
+            val hasActiveClipAudio = plan.slots.any { s ->
+                when (val k = s.kind) {
+                    is ExportSlotKind.BoxSplit ->
+                        (!k.clipAMuted && k.clipAVolume > 0.001f) ||
+                            (!k.clipBMuted && k.clipBVolume > 0.001f)
+                    is ExportSlotKind.Winner -> !k.clipMuted && k.clipVolume > 0.001f
+                    is ExportSlotKind.Clip -> !k.clipMuted && k.clipVolume > 0.001f
+                }
+            }
+            if ((plan.audioUri != null && !plan.canCopyAudio) || hasActiveClipAudio) {
                 transformerBuilder.setAudioMimeType(MimeTypes.AUDIO_AAC)
             }
 
@@ -572,11 +582,15 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                 if (segments.isNotEmpty() && hasActiveSegment) {
                     val audioSeqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
                     var cursorUs = 0L
-                    for (seg in segments) {
-                        val segDurUs = (seg.endUs - seg.startUs).coerceAtLeast(0L)
+                    val sortedSegments = segments
+                        .filter { it.endUs > it.startUs && it.sourceEndUs > it.sourceStartUs }
+                        .sortedBy { it.startUs }
+                    for (seg in sortedSegments) {
+                        val effectiveStartUs = maxOf(seg.startUs, cursorUs)
+                        val segDurUs = (seg.endUs - effectiveStartUs).coerceAtLeast(0L)
                         if (segDurUs <= 0L) continue
-                        if (seg.startUs > cursorUs) {
-                            audioSeqBuilder.addGap(seg.startUs - cursorUs)
+                        if (effectiveStartUs > cursorUs) {
+                            audioSeqBuilder.addGap(effectiveStartUs - cursorUs)
                         }
                         if (seg.muted || seg.volume <= 0.001f) {
                             audioSeqBuilder.addGap(segDurUs)
@@ -586,8 +600,10 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                             } else {
                                 emptyList()
                             }
-                            val clipStart = seg.sourceStartUs.coerceAtLeast(0L)
-                            val clipEnd = seg.sourceEndUs.coerceAtLeast(clipStart + 1_000L)
+                            val trimShiftUs = (effectiveStartUs - seg.startUs).coerceAtLeast(0L)
+                            val clipStart = (seg.sourceStartUs + trimShiftUs).coerceAtLeast(0L)
+                            val maxClipEnd = (clipStart + segDurUs).coerceAtLeast(clipStart + 1_000L)
+                            val clipEnd = seg.sourceEndUs.coerceIn(clipStart + 1_000L, maxClipEnd)
                             val audioItem = EditedMediaItem.Builder(
                                 MediaItem.Builder()
                                     .setUri(Uri.parse(audioUri))
@@ -603,8 +619,12 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                                 .setEffects(Effects(segProcessors, emptyList()))
                                 .build()
                             audioSeqBuilder.addItem(audioItem)
+                            val actualDurUs = (clipEnd - clipStart).coerceAtLeast(0L)
+                            if (actualDurUs < segDurUs) {
+                                audioSeqBuilder.addGap(segDurUs - actualDurUs)
+                            }
                         }
-                        cursorUs = seg.endUs
+                        cursorUs = effectiveStartUs + segDurUs
                     }
                     sequences += audioSeqBuilder.build()
                 } else if (segments.isEmpty()) {

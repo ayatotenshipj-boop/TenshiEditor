@@ -596,10 +596,17 @@ class EditorViewModel(
         val markers = if (!previous.audioUri.isNullOrBlank()) previous.beatMarkerFrames else emptyList()
         _playheadFrame.value = _playheadFrame.value.coerceIn(0L, (totalFrames - 1L).coerceAtLeast(0L))
         persistAndPublish(previous, debounce = false, recordUndo = false) { s ->
+            val audioDisplay = previous.audioUri?.let { uri ->
+                if (uri == s.project?.audioUri) s.audioDisplayName
+                else uri.substringAfterLast('/').substringAfterLast(':').ifBlank { "Áudio" }
+            }
             s.copy(
                 currentFrame = _playheadFrame.value,
                 totalFrames = totalFrames,
                 beatMarkerFrames = markers,
+                waveformPeaks = if (!previous.audioUri.isNullOrBlank()) previous.waveformPeaks else emptyList(),
+                detectedBpm = if (!previous.audioUri.isNullOrBlank()) previous.detectedBpm else 0f,
+                audioDisplayName = audioDisplay,
                 selectedSlotId = previous.slots.firstOrNull { it.id == s.selectedSlotId }?.id
                     ?: previous.slots.firstOrNull()?.id,
                 selectedAudioSegmentId = previous.audioSegments.firstOrNull { it.id == s.selectedAudioSegmentId }?.id,
@@ -629,10 +636,17 @@ class EditorViewModel(
         val markers = if (!next.audioUri.isNullOrBlank()) next.beatMarkerFrames else emptyList()
         _playheadFrame.value = _playheadFrame.value.coerceIn(0L, (totalFrames - 1L).coerceAtLeast(0L))
         persistAndPublish(next, debounce = false, recordUndo = false) { s ->
+            val audioDisplay = next.audioUri?.let { uri ->
+                if (uri == s.project?.audioUri) s.audioDisplayName
+                else uri.substringAfterLast('/').substringAfterLast(':').ifBlank { "Áudio" }
+            }
             s.copy(
                 currentFrame = _playheadFrame.value,
                 totalFrames = totalFrames,
                 beatMarkerFrames = markers,
+                waveformPeaks = if (!next.audioUri.isNullOrBlank()) next.waveformPeaks else emptyList(),
+                detectedBpm = if (!next.audioUri.isNullOrBlank()) next.detectedBpm else 0f,
+                audioDisplayName = audioDisplay,
                 selectedSlotId = next.slots.firstOrNull { it.id == s.selectedSlotId }?.id
                     ?: next.slots.firstOrNull()?.id,
                 selectedAudioSegmentId = next.audioSegments.firstOrNull { it.id == s.selectedAudioSegmentId }?.id,
@@ -650,10 +664,17 @@ class EditorViewModel(
         if (current.project?.id == projectId && !current.isLoading && current.errorMessage == null) {
             return
         }
+        // #7: Flush any pending debounced project save before switching projects so edits aren't lost.
+        val pendingToFlush = if (saveJob?.isActive == true) _state.value.project else null
         loadProjectJob?.cancel()
         audioAnalysisJob?.cancel()
         beatImportJob?.cancel()
         saveJob?.cancel()
+        if (pendingToFlush != null) {
+            viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
+                runCatching { projectRepository.saveProject(pendingToFlush) }
+            }
+        }
         undoStack.clear()
         redoStack.clear()
         sensitivityDragStartProject = null
@@ -1372,9 +1393,23 @@ class EditorViewModel(
         val updatedBoxes = project.boxes.map { box ->
             if (box.id == boxId) {
                 val next = if (side == BoxSide.A) {
-                    box.copy(clipA = clip, clipASlipFrame = 0L, clipASpeed = 1.0f, clipACropX = 0.0f, clipACropY = 0.0f)
+                    box.copy(
+                        clipA = clip,
+                        clipASlipFrame = 0L,
+                        clipASpeed = 1.0f,
+                        clipAScale = 1.0f,
+                        clipACropX = 0.0f,
+                        clipACropY = 0.0f,
+                    )
                 } else {
-                    box.copy(clipB = clip, clipBSlipFrame = 0L, clipBSpeed = 1.0f, clipBCropX = 0.0f, clipBCropY = 0.0f)
+                    box.copy(
+                        clipB = clip,
+                        clipBSlipFrame = 0L,
+                        clipBSpeed = 1.0f,
+                        clipBScale = 1.0f,
+                        clipBCropX = 0.0f,
+                        clipBCropY = 0.0f,
+                    )
                 }
                 updatedBoxRef = next
                 next

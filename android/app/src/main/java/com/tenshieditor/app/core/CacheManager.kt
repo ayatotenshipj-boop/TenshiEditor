@@ -8,9 +8,10 @@ data class CacheUsageBreakdown(
     val waveformsAndThumbnailsBytes: Long = 0L,
     val previewProxiesBytes: Long = 0L,
     val exportTempsBytes: Long = 0L,
+    val updatesBytes: Long = 0L,
 ) {
     val totalBytes: Long
-        get() = waveformsAndThumbnailsBytes + previewProxiesBytes + exportTempsBytes
+        get() = waveformsAndThumbnailsBytes + previewProxiesBytes + exportTempsBytes + updatesBytes
 }
 
 /**
@@ -29,6 +30,7 @@ class CacheManager(private val cacheRoot: File) {
             waveformsAndThumbnailsBytes = directorySizeBytes(waveformsDir),
             previewProxiesBytes = directorySizeBytes(proxiesDir),
             exportTempsBytes = directorySizeBytes(exportTempDir),
+            updatesBytes = directorySizeBytes(updatesDir),
         )
     }
 
@@ -36,6 +38,7 @@ class CacheManager(private val cacheRoot: File) {
         clearDirectoryContents(waveformsDir)
         clearDirectoryContents(proxiesDir)
         clearDirectoryContents(exportTempDir)
+        clearDirectoryContents(updatesDir)
         return usageBreakdown()
     }
 
@@ -52,7 +55,7 @@ class CacheManager(private val cacheRoot: File) {
         if (breakdown.totalBytes <= limitBytes) return breakdown
 
         // Evict oldest unprotected files across disposable caches until under limit.
-        val allFiles = listOf(exportTempDir, proxiesDir, waveformsDir)
+        val allFiles = listOf(updatesDir, exportTempDir, proxiesDir, waveformsDir)
             .flatMap { dir -> dir.walkTopDown().filter { it.isFile }.toList() }
             .filterNot { file -> protectedPaths.contains(file.absolutePath) }
             .sortedBy { it.lastModified() }

@@ -249,7 +249,7 @@ fn default_schema_version() -> u32 {
     3
 }
 
-pub const MAX_SUPPORTED_SCHEMA_VERSION: u32 = 5;
+pub const MAX_SUPPORTED_SCHEMA_VERSION: u32 = 3;
 
 fn default_beat_sensitivity() -> f32 {
     0.45
@@ -1501,12 +1501,22 @@ pub fn validate_timeline(project: &ProjectState) -> Result<(), CoreError> {
         }
     }
 
-    for seg in &project.audio_segments {
+    let mut prev_audio_end: i64 = 0;
+    for (idx, seg) in project.audio_segments.iter().enumerate() {
         if seg.start_frame < 0 || seg.end_frame <= seg.start_frame {
             return Err(CoreError::TimelineInvariant {
                 detail: format!("audio segment '{}' has invalid frame range", seg.id),
             });
         }
+        if idx > 0 && seg.start_frame < prev_audio_end {
+            return Err(CoreError::TimelineInvariant {
+                detail: format!(
+                    "audio segment '{}' overlaps or precedes previous segment (start {} < prev end {})",
+                    seg.id, seg.start_frame, prev_audio_end
+                ),
+            });
+        }
+        prev_audio_end = seg.end_frame;
         if seg.source_start_us < 0 || seg.source_end_us <= seg.source_start_us {
             return Err(CoreError::TimelineInvariant {
                 detail: format!("audio segment '{}' has invalid source range", seg.id),
@@ -1802,13 +1812,113 @@ pub fn serialize_project_json(project: &ProjectState) -> Result<String, CoreErro
     Ok(serde_json::to_string(project)?)
 }
 
+/// Migrates legacy project schemas (v1/v2) cleanly forward to schema v3.
+fn migrate_project_schema(project: &mut ProjectState) {
+    if project.schema_version < 3 {
+        project.schema_version = 3;
+    }
+}
+
+/// Normalizes non-finite floats, clamps volume/crop ranges, and sorts/trims overlapping
+/// audio segments on load so mildly damaged saves remain editable while `validate_timeline`
+/// stays strict for export.
+fn sanitize_project_state(project: &mut ProjectState) {
+    if !project.audio_volume.is_finite() {
+        project.audio_volume = default_volume();
+    } else {
+        project.audio_volume = project
+            .audio_volume
+            .clamp(MIN_AUDIO_VOLUME, MAX_AUDIO_VOLUME);
+    }
+
+    if !project.beat_sensitivity.is_finite() {
+        project.beat_sensitivity = default_beat_sensitivity();
+    } else {
+        project.beat_sensitivity = project.beat_sensitivity.clamp(0.0, 1.0);
+    }
+
+    for clip_box in &mut project.boxes {
+        for (scale, crop_x, crop_y, volume) in [
+            (
+                &mut clip_box.clip_a_scale,
+                &mut clip_box.clip_a_crop_x,
+                &mut clip_box.clip_a_crop_y,
+                &mut clip_box.clip_a_volume,
+            ),
+            (
+                &mut clip_box.clip_b_scale,
+                &mut clip_box.clip_b_crop_x,
+                &mut clip_box.clip_b_crop_y,
+                &mut clip_box.clip_b_volume,
+            ),
+        ] {
+            *scale = if scale.is_finite() {
+                scale.clamp(1.0, 4.0)
+            } else {
+                1.0
+            };
+            if !crop_x.is_finite() {
+                *crop_x = 0.0;
+            }
+            if !crop_y.is_finite() {
+                *crop_y = 0.0;
+            }
+            *volume = if volume.is_finite() {
+                volume.clamp(MIN_AUDIO_VOLUME, MAX_AUDIO_VOLUME)
+            } else {
+                default_volume()
+            };
+        }
+    }
+
+    for slot in &mut project.slots {
+        match &mut slot.kind {
+            SlotKind::BoxSplit { .. } => {}
+            SlotKind::Winner { crop, .. } | SlotKind::Clip { crop, .. } => {
+                crop.scale = if crop.scale.is_finite() {
+                    crop.scale.clamp(1.0, 4.0)
+                } else {
+                    1.0
+                };
+                crop.tx = if crop.tx.is_finite() { crop.tx } else { 0.0 };
+                crop.ty = if crop.ty.is_finite() { crop.ty } else { 0.0 };
+            }
+        }
+    }
+
+    // Sort and remove degenerate/overlapping audio segments.
+    project.audio_segments.retain(|s| {
+        s.start_frame >= 0 && s.end_frame > s.start_frame && s.source_end_us > s.source_start_us
+    });
+    project
+        .audio_segments
+        .sort_by_key(|s| (s.start_frame, s.end_frame));
+    let mut cursor = 0i64;
+    let mut cleaned = Vec::with_capacity(project.audio_segments.len());
+    for mut seg in project.audio_segments.drain(..) {
+        seg.volume = if seg.volume.is_finite() {
+            seg.volume.clamp(MIN_AUDIO_VOLUME, MAX_AUDIO_VOLUME)
+        } else {
+            default_volume()
+        };
+        if seg.start_frame < cursor {
+            seg.start_frame = cursor;
+        }
+        if seg.end_frame > seg.start_frame {
+            cursor = seg.end_frame;
+            cleaned.push(seg);
+        }
+    }
+    project.audio_segments = cleaned;
+}
+
 pub fn deserialize_project_json(json: &str) -> Result<ProjectState, CoreError> {
     if json.len() > 8 * 1024 * 1024 {
         return Err(CoreError::SecurityLimitExceeded {
             detail: "project JSON exceeds maximum allowed size".to_string(),
         });
     }
-    let project: ProjectState = serde_json::from_str(json)?;
+    let mut project: ProjectState = serde_json::from_str(json)?;
     if project.schema_version == 0 || project.schema_version > MAX_SUPPORTED_SCHEMA_VERSION {
         return Err(CoreError::InvalidInput {
             detail: format!(
@@ -1817,6 +1927,8 @@ pub fn deserialize_project_json(json: &str) -> Result<ProjectState, CoreError> {
             ),
         });
     }
+    migrate_project_schema(&mut project);
+    sanitize_project_state(&mut project);
     Ok(project)
 }
 

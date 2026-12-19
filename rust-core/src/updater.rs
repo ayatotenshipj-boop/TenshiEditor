@@ -51,6 +51,13 @@ pub fn parse_github_release(
             detail: format!("invalid GitHub release JSON: {err}"),
         })?;
 
+    let tag_trimmed = dto.tag_name.trim();
+    let tag_no_v = tag_trimmed.strip_prefix('v').unwrap_or(tag_trimmed);
+    // Ignore prerelease tags (e.g. -alpha, -beta, -rc1) when checking for stable updates.
+    if tag_no_v.contains('-') {
+        return Ok(None);
+    }
+
     let remote_ver = parse_semver_tuple(&dto.tag_name)?;
     let local_ver = parse_semver_tuple(current_version)?;
 
@@ -58,26 +65,39 @@ pub fn parse_github_release(
         return Ok(None);
     }
 
-    let mut apk_url: Option<String> = None;
-    let mut sha256_url: Option<String> = None;
+    let apk_candidates: Vec<&GitHubAssetDto> = dto
+        .assets
+        .iter()
+        .filter(|a| a.name.to_ascii_lowercase().ends_with(".apk"))
+        .collect();
+    // Prefer arm64-v8a / release APK if multiple APKs are present, otherwise take the first.
+    let selected_apk = apk_candidates
+        .iter()
+        .copied()
+        .find(|a| {
+            let l = a.name.to_ascii_lowercase();
+            l.contains("arm64") || l.contains("release")
+        })
+        .or_else(|| apk_candidates.first().copied())
+        .ok_or_else(|| CoreError::UpdateValidation {
+            detail: "release does not contain an .apk asset".to_string(),
+        })?;
+    validate_github_release_url(&selected_apk.browser_download_url, expected_repo)?;
 
-    for asset in &dto.assets {
-        let lower = asset.name.to_ascii_lowercase();
-        if lower.ends_with(".apk") && apk_url.is_none() {
-            validate_github_release_url(&asset.browser_download_url, expected_repo)?;
-            apk_url = Some(asset.browser_download_url.clone());
-        } else if lower.ends_with(".sha256") && sha256_url.is_none() {
-            validate_github_release_url(&asset.browser_download_url, expected_repo)?;
-            sha256_url = Some(asset.browser_download_url.clone());
-        }
-    }
+    let expected_sha_name = format!("{}.sha256", selected_apk.name).to_ascii_lowercase();
+    let selected_sha = dto
+        .assets
+        .iter()
+        .find(|a| a.name.to_ascii_lowercase() == expected_sha_name)
+        .ok_or_else(|| CoreError::UpdateValidation {
+            detail: format!(
+                "release does not contain matching checksum asset '{expected_sha_name}'"
+            ),
+        })?;
+    validate_github_release_url(&selected_sha.browser_download_url, expected_repo)?;
 
-    let apk_url = apk_url.ok_or_else(|| CoreError::UpdateValidation {
-        detail: "release does not contain an .apk asset".to_string(),
-    })?;
-    let sha256_url = sha256_url.ok_or_else(|| CoreError::UpdateValidation {
-        detail: "release does not contain a .sha256 checksum asset".to_string(),
-    })?;
+    let apk_url = selected_apk.browser_download_url.clone();
+    let sha256_url = selected_sha.browser_download_url.clone();
 
     let clean_version = dto
         .tag_name

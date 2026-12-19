@@ -29,6 +29,7 @@ data class DecodedMonoAudio(
     val isAacCompatible: Boolean,
     val firstPtsUs: Long = 0L,
     val waveformPeaks: List<Float> = emptyList(),
+    val truncatedByWatchdog: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -162,7 +163,7 @@ object AudioPcmDecoder {
             // Streaming full-track waveform peaks: store coarse chunks (~20 ms each) and resample
             // cleanly to `waveformBucketCount` at EOF once true duration is known.
             val safeBuckets = waveformBucketCount.coerceIn(0, 4_096)
-            val coarseChunkFrames = (sourceSampleRate / 50).coerceAtLeast(128)
+            var coarseChunkFrames = (sourceSampleRate / 50).coerceAtLeast(128)
             val coarsePeaks = ArrayList<Float>(1024)
             var chunkFrameCounter = 0
             var chunkMaxAbs = 0f
@@ -175,12 +176,14 @@ object AudioPcmDecoder {
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
+            var truncatedByWatchdog = false
             var stallCount = 0
             val decodeStartMs = SystemClock.elapsedRealtime()
 
             while (!outputDone) {
                 currentCoroutineContext().ensureActive()
                 if (SystemClock.elapsedRealtime() - decodeStartMs > MAX_DECODE_WALL_MS) {
+                    truncatedByWatchdog = true
                     break
                 }
 
@@ -238,6 +241,7 @@ object AudioPcmDecoder {
                             } else {
                                 null
                             }
+                            coarseChunkFrames = (sourceSampleRate / 50).coerceAtLeast(128)
                         }
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             channelCount = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
@@ -328,6 +332,7 @@ object AudioPcmDecoder {
                 isAacCompatible = isAac,
                 firstPtsUs = firstPtsUs ?: 0L,
                 waveformPeaks = peaks,
+                truncatedByWatchdog = truncatedByWatchdog,
             )
         } finally {
             runCatching { codec?.stop() }

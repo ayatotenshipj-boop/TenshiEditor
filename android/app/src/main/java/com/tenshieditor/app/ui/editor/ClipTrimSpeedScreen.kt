@@ -263,18 +263,23 @@ fun ClipTrimSpeedScreen(
             // Debounce rapid filmstrip drag updates so HW decoder stays silky smooth.
             delay(45L)
             exoPlayer.seekTo((inPointSec * 1_000.0).roundToLong())
+        } else {
+            // #31: Debounce slip seeks during playback to prevent decoder stutter.
+            delay(80L)
+            exoPlayer.seekTo((inPointSec * 1_000.0).roundToLong())
         }
     }
 
-    // Loop playback cleanly inside [inPoint, inPoint + consumedSec]
-    LaunchedEffect(isPlaying, slipFrame, speed) {
+    // Loop playback cleanly inside [inPoint, inPoint + consumedSec] without restarting on speed/slip ticks.
+    LaunchedEffect(isPlaying) {
         exoPlayer.playWhenReady = isPlaying
         if (isPlaying) {
-            val startMs = (inPointSec * 1_000.0).roundToLong()
-            val endMs = ((inPointSec + consumedSec) * 1_000.0).roundToLong()
-                .coerceAtMost(safeClipDurUs / 1_000L)
-            exoPlayer.seekTo(startMs)
+            val initialStartMs = (inPointSec * 1_000.0).roundToLong()
+            exoPlayer.seekTo(initialStartMs)
             while (isPlaying) {
+                val startMs = (inPointSec * 1_000.0).roundToLong()
+                val endMs = ((inPointSec + consumedSec) * 1_000.0).roundToLong()
+                    .coerceAtMost(safeClipDurUs / 1_000L)
                 if (endMs > startMs + 60L && exoPlayer.currentPosition >= endMs) {
                     exoPlayer.seekTo(startMs)
                 }

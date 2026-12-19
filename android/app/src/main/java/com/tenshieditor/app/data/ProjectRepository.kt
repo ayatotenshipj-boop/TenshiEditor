@@ -1,5 +1,6 @@
 package com.tenshieditor.app.data
 
+import android.util.Log
 import com.tenshieditor.app.core.CoreBridge
 import com.tenshieditor.core.AspectRatio
 import com.tenshieditor.core.Fps
@@ -11,6 +12,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.util.UUID
 
 interface ProjectRepository {
@@ -108,9 +111,34 @@ class FileProjectRepository(
     override suspend fun duplicateProject(id: String): ProjectState? = withContext(ioDispatcher) {
         writeMutex.withLock {
             val current = getProjectLocked(id) ?: return@withLock null
+            val newId = UUID.randomUUID().toString()
+            val origSafeId = safeProjectDirName(current.id)
+            val newSafeId = safeProjectDirName(newId)
+            val origAssetsDir = File(projectsDir, origSafeId)
+            val newAssetsDir = File(projectsDir, newSafeId)
+
+            var rewrittenAudioUri = current.audioUri
+            if (origAssetsDir.exists() && origAssetsDir.isDirectory) {
+                runCatching {
+                    origAssetsDir.copyRecursively(newAssetsDir, overwrite = true)
+                }.onSuccess {
+                    val origPath = origAssetsDir.absolutePath
+                    val newPath = newAssetsDir.absolutePath
+                    if (rewrittenAudioUri != null) {
+                        rewrittenAudioUri = rewrittenAudioUri
+                            ?.replace("file://$origPath", "file://$newPath")
+                            ?.replace(origPath, newPath)
+                    }
+                }.onFailure { err ->
+                    Log.w("ProjectRepository", "Falha ao copiar assets de '$id' para '$newId': ${err.message}")
+                    newAssetsDir.deleteRecursively()
+                }
+            }
+
             val duplicated = current.copy(
-                id = UUID.randomUUID().toString(),
+                id = newId,
                 name = "${current.name} (cópia)",
+                audioUri = rewrittenAudioUri,
                 updatedAtEpochMs = clockMs(),
             )
             writeProjectAtomicLocked(duplicated)
@@ -139,30 +167,50 @@ class FileProjectRepository(
         } ?: return emptyList()
 
         return files.mapNotNull { file ->
-            runCatching { coreBridge.deserializeProjectJson(file.readText()) }.getOrNull()
+            readProjectOrQuarantineLocked(file)
         }.sortedByDescending { it.updatedAtEpochMs }
     }
 
     private fun getProjectLocked(id: String): ProjectState? {
         val file = projectFile(id)
         if (!file.exists()) return null
-        return runCatching { coreBridge.deserializeProjectJson(file.readText()) }.getOrNull()
+        return readProjectOrQuarantineLocked(file)
     }
 
+    private fun readProjectOrQuarantineLocked(file: File): ProjectState? {
+        return try {
+            coreBridge.deserializeProjectJson(file.readText())
+        } catch (err: Throwable) {
+            Log.w("ProjectRepository", "Projeto corrompido ou incompatível (${file.name}): ${err.message}")
+            runCatching {
+                val corruptDir = File(projectsDir, "corrupt").apply { mkdirs() }
+                val dest = File(corruptDir, "${file.name}.${clockMs()}.bak")
+                file.renameTo(dest)
+            }
+            null
+        }
+    }
+
+    private fun safeProjectDirName(id: String): String =
+        id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+
     private fun projectFile(id: String): File {
-        val safeId = id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        return File(projectsDir, "$safeId.json")
+        return File(projectsDir, "${safeProjectDirName(id)}.json")
     }
 
     private fun writeProjectAtomicLocked(project: ProjectState) {
         val json = coreBridge.serializeProjectJson(project)
+        val bytes = json.toByteArray(Charsets.UTF_8)
         val target = projectFile(project.id)
         val temp = File(projectsDir, "${target.name}.${UUID.randomUUID()}.tmp")
         try {
-            temp.writeText(json)
+            FileOutputStream(temp).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                fos.fd.sync()
+            }
             if (!temp.renameTo(target)) {
-                temp.copyTo(target, overwrite = true)
-                temp.delete()
+                throw IOException("Falha atômica ao mover '${temp.name}' para '${target.name}'")
             }
         } catch (err: Throwable) {
             temp.delete()

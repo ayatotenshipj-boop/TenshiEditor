@@ -928,13 +928,20 @@ class PreviewPlayer(
                     override fun onPlayerError(error: PlaybackException) {
                         val failedUri = currentVideoUriA
                         val fallbackOriginal = originalVideoUriA
-                        if (failedUri != null && fallbackOriginal != null && failedUri != fallbackOriginal) {
+                        if (failedUri != null && fallbackOriginal != null && failedUri != fallbackOriginal &&
+                            com.tenshieditor.app.core.MediaUriValidator.isAllowedUri(
+                                fallbackOriginal,
+                                listOf(context.cacheDir, java.io.File(context.filesDir, "projects")),
+                            )
+                        ) {
                             brokenProxyUris.add(failedUri)
                             onProxyFailed(failedUri)
                             val resumePos = currentPosition.coerceAtLeast(0L)
                             currentVideoUriA = fallbackOriginal
                             setMediaItem(MediaItem.fromUri(Uri.parse(fallbackOriginal)), resumePos)
                             prepare()
+                        } else {
+                            android.util.Log.w("PreviewPlayer", "Erro de vídeo (A): ${error.message}")
                         }
                     }
                 }
@@ -967,13 +974,20 @@ class PreviewPlayer(
                     override fun onPlayerError(error: PlaybackException) {
                         val failedUri = currentVideoUriB
                         val fallbackOriginal = originalVideoUriB
-                        if (failedUri != null && fallbackOriginal != null && failedUri != fallbackOriginal) {
+                        if (failedUri != null && fallbackOriginal != null && failedUri != fallbackOriginal &&
+                            com.tenshieditor.app.core.MediaUriValidator.isAllowedUri(
+                                fallbackOriginal,
+                                listOf(context.cacheDir, java.io.File(context.filesDir, "projects")),
+                            )
+                        ) {
                             brokenProxyUris.add(failedUri)
                             onProxyFailed(failedUri)
                             val resumePos = currentPosition.coerceAtLeast(0L)
                             currentVideoUriB = fallbackOriginal
                             setMediaItem(MediaItem.fromUri(Uri.parse(fallbackOriginal)), resumePos)
                             prepare()
+                        } else {
+                            android.util.Log.w("PreviewPlayer", "Erro de vídeo (B): ${error.message}")
                         }
                     }
                 }

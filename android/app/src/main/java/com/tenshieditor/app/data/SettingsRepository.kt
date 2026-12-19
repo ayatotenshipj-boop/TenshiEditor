@@ -7,7 +7,7 @@ import com.tenshieditor.core.VideoCodec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 
 enum class PreviewQuality {
     LIGHT_540P,
@@ -49,11 +49,8 @@ class SharedPrefsSettingsRepository(context: Context) : SettingsRepository {
     override val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     override fun update(transform: (AppSettings) -> AppSettings) {
-        _settings.update { current ->
-            val next = transform(current)
-            persist(next)
-            next
-        }
+        val next = _settings.updateAndGet(transform)
+        persist(next)
     }
 
     private fun loadInitial(): AppSettings {

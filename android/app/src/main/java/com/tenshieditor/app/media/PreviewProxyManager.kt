@@ -285,15 +285,41 @@ class PreviewProxyManager(
             return
         }
 
+        val mediaItem = MediaItem.fromUri(Uri.parse(next.originalUri))
         activeTask = next
         _isBuilding.value = true
 
-        try {
-            cacheManager.proxiesDir.mkdirs()
-            if (next.tempFile.exists()) next.tempFile.delete()
+        // #29: Probe disk cleanup and MediaExtractor audio track off the Main Thread.
+        if (ioExecutor.isShutdown) {
+            activeTask = null
+            _isBuilding.value = false
+            return
+        }
+        runCatching {
+            ioExecutor.execute {
+                val hasAudio = sourceHasAudioTrack(next.originalUri)
+                cacheManager.proxiesDir.mkdirs()
+                if (next.tempFile.exists()) next.tempFile.delete()
+                mainHandler.post {
+                    if (activeTask?.cacheKey != next.cacheKey || pausedForExport || pausedForPlayback) {
+                        return@post
+                    }
+                    startProxyTransformerOnMain(next, mediaItem, hasAudio)
+                }
+            }
+        }.onFailure { err ->
+            android.util.Log.w("PreviewProxyManager", "Falha ao agendar proxy: ${err.message}")
+            activeTask = null
+            _isBuilding.value = false
+        }
+    }
 
-            val mediaItem = MediaItem.fromUri(Uri.parse(next.originalUri))
-            val hasAudio = sourceHasAudioTrack(next.originalUri)
+    private fun startProxyTransformerOnMain(
+        next: ProxyTask,
+        mediaItem: MediaItem,
+        hasAudio: Boolean,
+    ) {
+        try {
             val videoEffects = listOf(
                 ProxyScaleEffect(
                     maxShortSide = next.profile.maxShortSide,
@@ -350,12 +376,18 @@ class PreviewProxyManager(
                                 readyByOriginalUri[next.originalUri] = Uri.fromFile(next.targetFile).toString()
                                 _proxies.value = LinkedHashMap(readyByOriginalUri)
                                 val protectedPaths = buildProtectedPathsSnapshotOnMain()
-                                ioExecutor.execute {
+                                if (!ioExecutor.isShutdown) {
                                     runCatching {
-                                        cacheManager.enforceLimit(
-                                            limitBytes = cacheLimitBytesProvider(),
-                                            protectedPaths = protectedPaths,
-                                        )
+                                        ioExecutor.execute {
+                                            runCatching {
+                                                cacheManager.enforceLimit(
+                                                    limitBytes = cacheLimitBytesProvider(),
+                                                    protectedPaths = protectedPaths,
+                                                )
+                                            }
+                                        }
+                                    }.onFailure { err ->
+                                        android.util.Log.w("PreviewProxyManager", "enforceLimit ignorado: ${err.message}")
                                     }
                                 }
                             } else {
@@ -371,6 +403,10 @@ class PreviewProxyManager(
                             exportException: ExportException,
                         ) {
                             if (activeTask?.cacheKey != next.cacheKey) return
+                            android.util.Log.w(
+                                "PreviewProxyManager",
+                                "Erro ao gerar proxy (${next.cacheKey}): ${exportException.message}",
+                            )
                             activeTransformer = null
                             activeTask = null
                             if (next.tempFile.exists()) next.tempFile.delete()
@@ -383,7 +419,11 @@ class PreviewProxyManager(
 
             activeTransformer = transformer
             transformer.start(composition, next.tempFile.absolutePath)
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            android.util.Log.w(
+                "PreviewProxyManager",
+                "Falha ao iniciar proxy (${next.cacheKey}): ${err.message}",
+            )
             activeTransformer = null
             activeTask = null
             if (next.tempFile.exists()) next.tempFile.delete()

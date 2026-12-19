@@ -235,13 +235,41 @@ class ExportViewModel(
             return
         }
 
-        val plan = applyExportPreset(
+        val rawPlan = applyExportPreset(
             basePlan = basePlan,
             aspectRatio = project.aspectRatio,
             resolutionPreset = resolutionPreset,
             targetFpsOverride = targetFpsOverride,
             profile = currentSettings.exportProfile,
         )
+        // #27: Validate size & frame rate against actual hardware encoder; fall back to H.264/30fps.
+        val requestedMime = when (rawPlan.codec) {
+            com.tenshieditor.core.VideoCodec.H264 -> "video/avc"
+            com.tenshieditor.core.VideoCodec.HEVC -> "video/hevc"
+            com.tenshieditor.core.VideoCodec.AV1 -> "video/av01"
+        }
+        val plan = if (codecDetector.supportsSizeAndRate(
+                requestedMime,
+                rawPlan.width.toInt(),
+                rawPlan.height.toInt(),
+                rawPlan.fps.toDouble(),
+            )
+        ) {
+            rawPlan
+        } else if (codecDetector.supportsSizeAndRate(
+                "video/avc",
+                rawPlan.width.toInt(),
+                rawPlan.height.toInt(),
+                rawPlan.fps.toDouble(),
+            )
+        ) {
+            rawPlan.copy(codec = com.tenshieditor.core.VideoCodec.H264)
+        } else {
+            rawPlan.copy(
+                codec = com.tenshieditor.core.VideoCodec.H264,
+                fps = rawPlan.fps.coerceAtMost(30u),
+            )
+        }
 
         val safeProjectId = project.id.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "project" }
         val tempFile = File(cacheManager.exportTempDir, "${safeProjectId}_render.mp4")

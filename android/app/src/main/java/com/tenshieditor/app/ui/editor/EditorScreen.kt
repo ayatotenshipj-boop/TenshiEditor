@@ -14,6 +14,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -36,6 +38,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -1400,17 +1403,18 @@ private fun BoxContextBar(
             .fillMaxWidth()
             .background(TenshiSurface)
             .border(0.5.dp, TenshiBorder)
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        ContextActionPill("▲ A", TenshiClipA, TenshiClipA.copy(alpha = 0.5f), Modifier.weight(0.8f), onAdjustA)
-        ContextActionPill("▼ B", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.weight(0.8f), onAdjustB)
-        ContextActionPill("⇄", TenshiAccent, TenshiAccent.copy(alpha = 0.45f), Modifier.weight(0.55f), onInvertSides)
-        ContextActionPill("Caixas", TenshiTextPrimary, TenshiBorder, Modifier.weight(0.9f), onOpenBoxes)
-        ContextActionPill("★ A", TenshiClipA, TenshiClipA.copy(alpha = 0.35f), Modifier.weight(0.7f), onSetWinnerA)
-        ContextActionPill("★ B", TenshiClipB, TenshiClipB.copy(alpha = 0.35f), Modifier.weight(0.7f), onSetWinnerB)
-        ContextActionPill("✕", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.weight(0.5f), onDelete)
+        ContextActionPill("▲ A", TenshiClipA, TenshiClipA.copy(alpha = 0.5f), Modifier.widthIn(min = 52.dp), onAdjustA)
+        ContextActionPill("▼ B", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.widthIn(min = 52.dp), onAdjustB)
+        ContextActionPill("⇄", TenshiAccent, TenshiAccent.copy(alpha = 0.45f), Modifier.widthIn(min = 44.dp), onInvertSides)
+        ContextActionPill("Caixas", TenshiTextPrimary, TenshiBorder, Modifier.widthIn(min = 66.dp), onOpenBoxes)
+        ContextActionPill("★ A", TenshiClipA, TenshiClipA.copy(alpha = 0.35f), Modifier.widthIn(min = 50.dp), onSetWinnerA)
+        ContextActionPill("★ B", TenshiClipB, TenshiClipB.copy(alpha = 0.35f), Modifier.widthIn(min = 50.dp), onSetWinnerB)
+        ContextActionPill("✕", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.widthIn(min = 44.dp), onDelete)
     }
 }
 

@@ -562,6 +562,9 @@ fun SyncSheet(
                                 .padding(vertical = 8.dp),
                         )
                     } else {
+                        val uniqueBeatFrames = remember(beatMarkerFrames) {
+                            beatMarkerFrames.distinct().sorted()
+                        }
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -569,7 +572,7 @@ fun SyncSheet(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             itemsIndexed(
-                                items = beatMarkerFrames,
+                                items = uniqueBeatFrames,
                                 key = { _, frame -> frame },
                             ) { idx, frame ->
                                 val sec = frame.toDouble() / safeFps.toDouble()

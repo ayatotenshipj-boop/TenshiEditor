@@ -40,7 +40,7 @@ val TenshiBeatGold = TenshiAccent            // Beat markers unified to #00E5B8
 val TenshiPrimary = Color(0xFFF4F4F7)
 val TenshiTextPrimary = Color(0xFFF4F4F7)
 val TenshiTextSecondary = Color(0xFF8A8A9A)
-val TenshiTextTertiary = Color(0xFF555563)
+val TenshiTextTertiary = Color(0xFF757586)
 
 /**
  * Dynamic motion timings bound to the user's [AnimationPreference] in Settings.

@@ -82,8 +82,8 @@ pub fn compute_waveform_peaks_i16_bytes(pcm_i16_le: &[u8], bucket_count: u32) ->
 
     let mut peaks = vec![0.0_f32; buckets];
     for (b, slot) in peaks.iter_mut().enumerate() {
-        let start = (b * sample_count) / buckets;
-        let end = (((b + 1) * sample_count) / buckets)
+        let start = ((b as u64 * sample_count as u64) / buckets as u64) as usize;
+        let end = ((((b + 1) as u64 * sample_count as u64) / buckets as u64) as usize)
             .max(start + 1)
             .min(sample_count);
         let mut peak_i32: i32 = 0;
@@ -173,21 +173,22 @@ fn detect_beats_pcm_clean(
         _ => (0.0, 0.0, None),
     };
 
-    // 2. Zero-phase multi-band isolation (0 ms group delay via forward+reverse Butterworth biquads):
-    //    - Kick band: 40–140 Hz (isolates kick punch/body & 808 attack; rejects hi-hats/vocals)
-    //    - Snare band: 220–2200 Hz (isolates snare/clap body; rejects >4 kHz hi-hats & sibilance)
+    // 2-3. Zero-phase multi-band isolation processed sequentially to halve peak native RAM:
+    //      Kick band (40-140 Hz) is enveloped and dropped before allocating the Snare band buffer.
     let sr = f64::from(sample_rate);
-    let kick_sig = bandpass_zero_phase(clean, sr, 40.0, 140.0);
-    let snare_sig = bandpass_zero_phase(clean, sr, 220.0, 2_200.0);
-
-    // 3. Smooth centered RMS envelopes (28 ms for Kick > 1 cycle of 50 Hz -> kills 808 ripples).
     let hop = ((sr * HOP_SECONDS).round() as usize).max(16);
     let hop_sec = hop as f64 / sr;
     let kick_win = ((sr * KICK_RMS_WINDOW_SEC).round() as usize).max(hop);
     let snare_win = ((sr * SNARE_RMS_WINDOW_SEC).round() as usize).max(hop);
 
+    let kick_sig = bandpass_zero_phase(clean, sr, 40.0, 140.0);
     let kick_rms = centered_rms_envelope(&kick_sig, hop, kick_win);
+    drop(kick_sig);
+
+    let snare_sig = bandpass_zero_phase(clean, sr, 220.0, 2_200.0);
     let snare_rms = centered_rms_envelope(&snare_sig, hop, snare_win);
+    drop(snare_sig);
+
     let frame_count = kick_rms.len().min(snare_rms.len());
     if frame_count < 6 {
         return Ok(BeatAnalysisResult {
@@ -473,25 +474,50 @@ fn centered_rms_envelope(signal: &[f32], hop: usize, window: usize) -> Vec<f32> 
     if n == 0 || hop == 0 || window == 0 {
         return Vec::new();
     }
-    // Prefix sum of squares in f64 for O(N) exact centered RMS with zero precision drift.
-    let mut prefix_sq = Vec::with_capacity(n + 1);
-    prefix_sq.push(0.0_f64);
-    let mut acc = 0.0_f64;
-    for &s in signal {
-        let v = f64::from(s);
-        acc += v * v;
-        prefix_sq.push(acc);
-    }
-
+    // O(1) memory sliding-window sum of squares in f64 (avoids allocating an n+1 prefix Vec<f64>).
+    // Periodically recompute to eliminate floating-point drift on long tracks.
     let half = window / 2;
     let frames = n / hop;
     let mut out = Vec::with_capacity(frames);
+
+    let mut cur_lo = 0usize;
+    let mut cur_hi = half.min(n);
+    let mut win_sum_sq: f64 = signal[cur_lo..cur_hi]
+        .iter()
+        .map(|&s| {
+            let v = f64::from(s);
+            v * v
+        })
+        .sum();
+
     for f in 0..frames {
         let center = f * hop;
         let lo = center.saturating_sub(half);
         let hi = (center + half).min(n);
+
+        if f > 0 && f % 1024 == 0 {
+            win_sum_sq = signal[lo..hi]
+                .iter()
+                .map(|&s| {
+                    let v = f64::from(s);
+                    v * v
+                })
+                .sum();
+        } else {
+            for &s in &signal[cur_lo..lo.min(cur_hi)] {
+                let v = f64::from(s);
+                win_sum_sq -= v * v;
+            }
+            for &s in &signal[cur_hi.max(lo)..hi] {
+                let v = f64::from(s);
+                win_sum_sq += v * v;
+            }
+        }
+        cur_lo = lo;
+        cur_hi = hi;
+
         let count = (hi - lo).max(1) as f64;
-        let mean_sq = ((prefix_sq[hi] - prefix_sq[lo]) / count).max(0.0);
+        let mean_sq = (win_sum_sq / count).max(0.0);
         out.push(mean_sq.sqrt() as f32);
     }
     out
@@ -654,8 +680,10 @@ pub fn compute_waveform_peaks(mono_samples: &[f32], bucket_count: u32) -> Vec<f3
     let mut peaks = vec![0.0_f32; buckets];
 
     for (b, slot) in peaks.iter_mut().enumerate() {
-        let start = (b * len) / buckets;
-        let end = (((b + 1) * len) / buckets).max(start + 1).min(len);
+        let start = ((b as u64 * len as u64) / buckets as u64) as usize;
+        let end = ((((b + 1) as u64 * len as u64) / buckets as u64) as usize)
+            .max(start + 1)
+            .min(len);
         let mut peak: f32 = 0.0;
         for &s in &mono_samples[start..end] {
             if s.is_finite() {

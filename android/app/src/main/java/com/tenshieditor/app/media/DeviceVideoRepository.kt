@@ -78,7 +78,7 @@ object DeviceVideoRepository {
     private const val MAX_STRIP_CACHE_KB = 8 * 1024 // 8 MB
     private const val FRAME_EXTRACT_TIMEOUT_SEC = 4L
 
-    private val extractSemaphore = Semaphore(permits = 3)
+    private val extractSemaphore = Semaphore(permits = 1)
 
     private fun imageBitmapSizeKb(bmp: ImageBitmap): Int =
         ((bmp.width.toLong() * bmp.height.toLong() * 4L) / 1024L).toInt().coerceAtLeast(1)
@@ -385,9 +385,16 @@ object DeviceVideoRepository {
                     val timeMs = ((i.toDouble() + 0.5) / count.toDouble() * durationMs.toDouble())
                         .toLong()
                         .coerceIn(0L, durationMs)
-                    val frame = runCatching {
-                        extractor.getFrame(timeMs).get(FRAME_EXTRACT_TIMEOUT_SEC, TimeUnit.SECONDS)
-                    }.getOrNull()
+                    val future = extractor.getFrame(timeMs)
+                    val frame = try {
+                        future.get(FRAME_EXTRACT_TIMEOUT_SEC, TimeUnit.SECONDS)
+                    } catch (ce: CancellationException) {
+                        future.cancel(true)
+                        throw ce
+                    } catch (_: Throwable) {
+                        future.cancel(true)
+                        null
+                    }
                     if (frame != null) {
                         out += frame.bitmap.asImageBitmap()
                     }

@@ -20,13 +20,15 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * ForegroundService keeping 60 fps hardware exports AND final MediaStore publishing alive
  * when the screen turns off or the user switches apps.
  *
- * - Uses `mediaProcessing` on Android 15+ and `shortService` on Android 14 (API 34).
- * - Implements `onTimeout` for both Android 14 (`shortService`) and Android 15+ (`mediaProcessing`).
+ * - Uses `mediaProcessing` on Android 15+ and `dataSync` on Android 14 (API 34).
+ * - Implements `onTimeout` for Android 15+ (`mediaProcessing`).
  * - Publishes the rendered MP4 to `MediaStore` (`Movies/TenshiEditor`) BEFORE stopping foreground,
  *   preventing App Freezer kills or orphaned `IS_PENDING=1` entries.
  */
@@ -53,8 +55,8 @@ class ExportService : Service() {
 
         when (intent?.action) {
             ACTION_START -> {
-                val request = pendingRequest
-                pendingRequest = null
+                val requestId = intent.getStringExtra(EXTRA_REQUEST_ID)
+                val request = requestId?.let { pendingRequests.remove(it) }
                 if (request == null) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -64,6 +66,7 @@ class ExportService : Service() {
                 activePublishJob?.cancel()
                 activePublishJob = null
                 exporter?.cancel()
+                activeRequest?.onFailed?.invoke("Exportação substituída por uma nova solicitação.")
                 activeRequest = request
                 lastNotifiedPercent = 0
                 lastNotifiedText = "Renderizando: 0%"
@@ -255,23 +258,25 @@ class ExportService : Service() {
         private const val CHANNEL_ID = "tenshi_export_channel"
         private const val NOTIFICATION_ID = 4101
         private const val ACTION_START = "com.tenshieditor.app.action.START_EXPORT"
+        private const val EXTRA_REQUEST_ID = "extra_export_request_id"
 
-        @Volatile
-        private var pendingRequest: PendingExportRequest? = null
+        private val pendingRequests = ConcurrentHashMap<String, PendingExportRequest>()
 
         @Volatile
         private var activeInstance: ExportService? = null
 
         fun start(context: Context, request: PendingExportRequest) {
-            pendingRequest = request
+            val requestId = UUID.randomUUID().toString()
+            pendingRequests[requestId] = request
             val intent = Intent(context, ExportService::class.java).apply {
                 action = ACTION_START
+                putExtra(EXTRA_REQUEST_ID, requestId)
             }
             context.startForegroundService(intent)
         }
 
         fun cancel(context: Context) {
-            pendingRequest = null
+            pendingRequests.clear()
             val instance = activeInstance
             if (instance != null) {
                 instance.cancelActiveExport()

@@ -65,12 +65,7 @@ class VideoAudioExtractor(
         mainHandler.post {
             try {
                 cancelOnMain()
-                val usableBytes = projectsRootDir.usableSpace
-                if (usableBytes in 1L until MIN_FREE_SPACE_BYTES) {
-                    onFailed("Espaço em disco insuficiente para extrair áudio.")
-                    return@post
-                }
-
+                val runGen = ++activeRunGeneration
                 if (tempFile.exists()) tempFile.delete()
                 activeTempFile = tempFile
 
@@ -86,6 +81,7 @@ class VideoAudioExtractor(
                     .addListener(
                         object : Transformer.Listener {
                             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                if (runGen != activeRunGeneration) return
                                 stopPolling()
                                 activeTransformer = null
                                 activeTempFile = null
@@ -118,6 +114,7 @@ class VideoAudioExtractor(
                                 exportResult: ExportResult,
                                 exportException: ExportException,
                             ) {
+                                if (runGen != activeRunGeneration) return
                                 stopPolling()
                                 activeTransformer = null
                                 cleanupTemp()
@@ -143,7 +140,10 @@ class VideoAudioExtractor(
         mainHandler.post { cancelOnMain() }
     }
 
+    private var activeRunGeneration: Long = 0L
+
     private fun cancelOnMain() {
+        activeRunGeneration++
         stopPolling()
         val current = activeTransformer
         activeTransformer = null

@@ -47,7 +47,6 @@ pub fn inspect_mp4_reader<R: Read + Seek>(reader: &mut R) -> Result<Mp4Metadata,
     let mut demuxer = Mp4FileDemuxer::new();
     let mut total_read: usize = 0;
     let mut steps: usize = 0;
-    let mut moov_bytes: Option<Vec<u8>> = None;
 
     while let Some(required) = demuxer.required_input() {
         steps += 1;
@@ -93,14 +92,6 @@ pub fn inspect_mp4_reader<R: Read + Seek>(reader: &mut R) -> Result<Mp4Metadata,
             .map_err(|err| CoreError::Mp4Inspect {
                 detail: format!("failed to read MP4 header bytes: {err}"),
             })?;
-
-        // Keep the `moov` box bytes if observed (even when `ftyp` precedes `moov` in the same read)
-        // so we can extract tkhd rotation angle cleanly.
-        if moov_bytes.is_none() {
-            if let Some(moov_slice) = find_top_level_moov_slice(&buf) {
-                moov_bytes = Some(moov_slice.to_vec());
-            }
-        }
 
         demuxer.handle_input(Input {
             position: required.position,
@@ -200,10 +191,7 @@ pub fn inspect_mp4_reader<R: Read + Seek>(reader: &mut R) -> Result<Mp4Metadata,
         });
     }
 
-    let rotation_deg = moov_bytes
-        .as_deref()
-        .and_then(|moov| extract_tkhd_rotation_deg(moov, video_id))
-        .unwrap_or(0);
+    let rotation_deg = scan_stream_for_tkhd_rotation(reader, file_len, video_id).unwrap_or(0);
 
     Ok(Mp4Metadata {
         duration_us,
@@ -240,116 +228,141 @@ fn codec_name_from_entry(entry: &SampleEntry) -> &'static str {
     }
 }
 
-/// Finds a top-level `moov` box inside a read buffer that may begin with `ftyp` or other boxes.
-fn find_top_level_moov_slice(buf: &[u8]) -> Option<&[u8]> {
-    let mut offset = 0usize;
-    while offset.checked_add(8).is_some_and(|end| end <= buf.len()) {
-        let size32 = u32::from_be_bytes(buf[offset..offset + 4].try_into().ok()?) as usize;
-        let kind = &buf[offset + 4..offset + 8];
-        let box_size = if size32 == 0 {
-            buf.len().checked_sub(offset)?
-        } else if size32 == 1 {
-            if offset.checked_add(16).is_none_or(|end| end > buf.len()) {
-                break;
+/// Streaming scan directly on `reader` through top-level boxes -> `moov` -> `trak` -> `tkhd`.
+/// Handles 64-bit `largesize` headers and split reads without buffering the full `moov` box in RAM.
+fn read_box_header<R: Read + Seek>(
+    reader: &mut R,
+    offset: u64,
+    limit: u64,
+) -> Option<([u8; 4], u64, u64)> {
+    if offset.checked_add(8).is_none_or(|end| end > limit) {
+        return None;
+    }
+    reader.seek(SeekFrom::Start(offset)).ok()?;
+    let mut hdr = [0u8; 8];
+    reader.read_exact(&mut hdr).ok()?;
+    let size32 = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as u64;
+    let kind = [hdr[4], hdr[5], hdr[6], hdr[7]];
+    let (header_len, box_size) = if size32 == 0 {
+        (8u64, limit.checked_sub(offset)?)
+    } else if size32 == 1 {
+        if offset.checked_add(16).is_none_or(|end| end > limit) {
+            return None;
+        }
+        let mut ext = [0u8; 8];
+        reader.read_exact(&mut ext).ok()?;
+        let large = u64::from_be_bytes(ext);
+        if large < 16 {
+            return None;
+        }
+        (16u64, large)
+    } else {
+        if size32 < 8 {
+            return None;
+        }
+        (8u64, size32)
+    };
+    let payload_start = offset.checked_add(header_len)?;
+    let box_end = offset.checked_add(box_size)?.min(limit);
+    if box_end < payload_start {
+        return None;
+    }
+    Some((kind, payload_start, box_end))
+}
+
+fn scan_stream_for_tkhd_rotation<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+    target_track_id: u32,
+) -> Option<u16> {
+    let mut offset = 0u64;
+    let mut steps = 0usize;
+    while offset < file_len && steps < MAX_DEMUX_STEPS {
+        steps += 1;
+        let (kind, payload_start, box_end) = read_box_header(reader, offset, file_len)?;
+        if &kind == b"moov" {
+            let mut moov_off = payload_start;
+            let mut moov_steps = 0usize;
+            while moov_off < box_end && moov_steps < MAX_DEMUX_STEPS {
+                moov_steps += 1;
+                let (ckind, cstart, cend) = read_box_header(reader, moov_off, box_end)?;
+                if &ckind == b"trak" {
+                    let mut trak_off = cstart;
+                    let mut trak_steps = 0usize;
+                    while trak_off < cend && trak_steps < MAX_DEMUX_STEPS {
+                        trak_steps += 1;
+                        let (tkind, tstart, tend) = read_box_header(reader, trak_off, cend)?;
+                        if &tkind == b"tkhd" {
+                            let body_len = tend.checked_sub(tstart)? as usize;
+                            // tkhd is tiny (<= 104 bytes); cap read safely.
+                            if body_len <= 1024 {
+                                reader.seek(SeekFrom::Start(tstart)).ok()?;
+                                let mut body = vec![0u8; body_len];
+                                if reader.read_exact(&mut body).is_ok() {
+                                    if let Some(deg) = parse_tkhd_rotation(&body, target_track_id) {
+                                        return Some(deg);
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                        if tend <= trak_off {
+                            break;
+                        }
+                        trak_off = tend;
+                    }
+                }
+                if cend <= moov_off {
+                    break;
+                }
+                moov_off = cend;
             }
-            usize::try_from(u64::from_be_bytes(
-                buf[offset + 8..offset + 16].try_into().ok()?,
-            ))
-            .ok()?
-        } else {
-            size32
+            return None;
+        }
+        if box_end <= offset {
+            break;
+        }
+        offset = box_end;
+    }
+    None
+}
+
+fn parse_tkhd_rotation(body: &[u8], target_track_id: u32) -> Option<u16> {
+    if body.is_empty() {
+        return None;
+    }
+    let version = body[0];
+    // track_id offset inside tkhd fullbox payload:
+    // v0: 4 (ver/flags) + 4 (creation) + 4 (modification) = 12
+    // v1: 4 (ver/flags) + 8 (creation) + 8 (modification) = 20
+    let track_id_offset = if version == 1 { 20 } else { 12 };
+    if track_id_offset + 4 > body.len() {
+        return None;
+    }
+    let track_id = u32::from_be_bytes(body[track_id_offset..track_id_offset + 4].try_into().ok()?);
+    if track_id != target_track_id {
+        return None;
+    }
+
+    // Offset of 3x3 matrix inside tkhd fullbox payload:
+    // v0: 4 (ver/flags) + 4+4+4+4+4 (times/id/res/dur) + 8+2+2+2+2 = 40
+    // v1: 4 + 8+8+4+4+8 + 8+2+2+2+2 = 52
+    let matrix_offset = if version == 1 { 52 } else { 40 };
+    if matrix_offset + 16 <= body.len() {
+        let a = i32::from_be_bytes(body[matrix_offset..matrix_offset + 4].try_into().ok()?);
+        let b = i32::from_be_bytes(body[matrix_offset + 4..matrix_offset + 8].try_into().ok()?);
+        let c = i32::from_be_bytes(
+            body[matrix_offset + 12..matrix_offset + 16]
+                .try_into()
+                .ok()?,
+        );
+        let deg = match (a.signum(), b.signum(), c.signum()) {
+            (0, 1, -1) => 90,
+            (-1, 0, 0) => 180,
+            (0, -1, 1) => 270,
+            _ => 0,
         };
-        if box_size < 8 {
-            break;
-        }
-        let end = offset.checked_add(box_size)?;
-        if end > buf.len() {
-            break;
-        }
-        if kind == b"moov" {
-            return Some(&buf[offset..end]);
-        }
-        offset = end;
-    }
-    None
-}
-
-/// Scans `moov` -> `trak` -> `tkhd` transformation matrix for the matching `target_track_id`
-/// to determine display rotation (0, 90, 180, or 270 degrees clockwise per ISO/IEC 14496-12).
-fn extract_tkhd_rotation_deg(moov: &[u8], target_track_id: u32) -> Option<u16> {
-    let mut offset = 8usize;
-    while offset.checked_add(8).is_some_and(|end| end <= moov.len()) {
-        let size = u32::from_be_bytes(moov[offset..offset + 4].try_into().ok()?) as usize;
-        let kind = &moov[offset + 4..offset + 8];
-        let end = offset.checked_add(size)?;
-        if size < 8 || end > moov.len() {
-            break;
-        }
-        if kind == b"trak" {
-            if let Some(deg) = scan_trak_for_tkhd_rotation(&moov[offset + 8..end], target_track_id)
-            {
-                return Some(deg);
-            }
-        }
-        offset = end;
-    }
-    None
-}
-
-fn scan_trak_for_tkhd_rotation(trak_payload: &[u8], target_track_id: u32) -> Option<u16> {
-    let mut offset = 0usize;
-    while offset
-        .checked_add(8)
-        .is_some_and(|end| end <= trak_payload.len())
-    {
-        let size = u32::from_be_bytes(trak_payload[offset..offset + 4].try_into().ok()?) as usize;
-        let kind = &trak_payload[offset + 4..offset + 8];
-        let end = offset.checked_add(size)?;
-        if size < 8 || end > trak_payload.len() {
-            break;
-        }
-        if kind == b"tkhd" {
-            let body = &trak_payload[offset + 8..end];
-            if body.is_empty() {
-                return None;
-            }
-            let version = body[0];
-            // track_id offset inside tkhd fullbox payload:
-            // v0: 4 (ver/flags) + 4 (creation) + 4 (modification) = 12
-            // v1: 4 (ver/flags) + 8 (creation) + 8 (modification) = 20
-            let track_id_offset = if version == 1 { 20 } else { 12 };
-            if track_id_offset + 4 > body.len() {
-                return None;
-            }
-            let track_id =
-                u32::from_be_bytes(body[track_id_offset..track_id_offset + 4].try_into().ok()?);
-            if track_id != target_track_id {
-                return None;
-            }
-
-            // Offset of 3x3 matrix inside tkhd fullbox payload:
-            // v0: 4 (ver/flags) + 4+4+4+4+4 (times/id/res/dur) + 8+2+2+2+2 = 40
-            // v1: 4 + 8+8+4+4+8 + 8+2+2+2+2 = 52
-            let matrix_offset = if version == 1 { 52 } else { 40 };
-            if matrix_offset + 16 <= body.len() {
-                let a = i32::from_be_bytes(body[matrix_offset..matrix_offset + 4].try_into().ok()?);
-                let b =
-                    i32::from_be_bytes(body[matrix_offset + 4..matrix_offset + 8].try_into().ok()?);
-                let c = i32::from_be_bytes(
-                    body[matrix_offset + 12..matrix_offset + 16]
-                        .try_into()
-                        .ok()?,
-                );
-                let deg = match (a.signum(), b.signum(), c.signum()) {
-                    (0, 1, -1) => 90,
-                    (-1, 0, 0) => 180,
-                    (0, -1, 1) => 270,
-                    _ => 0,
-                };
-                return Some(deg);
-            }
-        }
-        offset = end;
+        return Some(deg);
     }
     None
 }
@@ -494,8 +507,10 @@ mod tests {
         moov.extend_from_slice(&audio_trak);
         moov.extend_from_slice(&video_trak);
 
-        assert_eq!(extract_tkhd_rotation_deg(&moov, 2), Some(90));
-        assert_eq!(extract_tkhd_rotation_deg(&moov, 1), Some(0));
+        let len = moov.len() as u64;
+        let mut cursor = Cursor::new(moov);
+        assert_eq!(scan_stream_for_tkhd_rotation(&mut cursor, len, 2), Some(90));
+        assert_eq!(scan_stream_for_tkhd_rotation(&mut cursor, len, 1), Some(0));
     }
 
     #[test]
@@ -524,7 +539,8 @@ mod tests {
         combined.extend_from_slice(b"tkhd");
         combined.extend_from_slice(&tkhd_body);
 
-        let moov = find_top_level_moov_slice(&combined).expect("moov slice");
-        assert_eq!(extract_tkhd_rotation_deg(moov, 1), Some(90));
+        let len = combined.len() as u64;
+        let mut cursor = Cursor::new(combined);
+        assert_eq!(scan_stream_for_tkhd_rotation(&mut cursor, len, 1), Some(90));
     }
 }

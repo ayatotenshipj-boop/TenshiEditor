@@ -1,5 +1,6 @@
 package com.tenshieditor.app.ui.editor
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +34,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -157,10 +160,10 @@ fun BoxSheet(
             }
 
             if (boxes.isNotEmpty()) {
-                FlowRow(
+                Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     FilterChip(
                         selected = !favoritesOnly,
@@ -172,18 +175,49 @@ fun BoxSheet(
                         onClick = { favoritesOnly = true },
                         label = { Text("★ Favoritas ($favoriteCount)") },
                     )
-                    if (selectedSlot != null) {
-                        val currentKind = selectedSlot.kind
-                        FilterChip(
-                            selected = currentKind is SlotKind.Winner && currentKind.side == BoxSide.A,
+                }
+                if (selectedSlot != null) {
+                    val currentKind = selectedSlot.kind
+                    val isWinA = currentKind is SlotKind.Winner && currentKind.side == BoxSide.A
+                    val isWinB = currentKind is SlotKind.Winner && currentKind.side == BoxSide.B
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(TenshiSurfaceElevated)
+                            .border(1.dp, TenshiBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Vencedor do corte:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TenshiTextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
                             onClick = { onAssignWinner(selectedSlot.id, BoxSide.A) },
-                            label = { Text("Vencedor A") },
-                        )
-                        FilterChip(
-                            selected = currentKind is SlotKind.Winner && currentKind.side == BoxSide.B,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            border = BorderStroke(1.dp, if (isWinA) TenshiClipA else TenshiBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isWinA) TenshiClipA.copy(alpha = 0.16f) else Color.Transparent,
+                                contentColor = TenshiClipA,
+                            ),
+                        ) {
+                            Text("★ A", style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
                             onClick = { onAssignWinner(selectedSlot.id, BoxSide.B) },
-                            label = { Text("Vencedor B") },
-                        )
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            border = BorderStroke(1.dp, if (isWinB) TenshiClipB else TenshiBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isWinB) TenshiClipB.copy(alpha = 0.16f) else Color.Transparent,
+                                contentColor = TenshiClipB,
+                            ),
+                        ) {
+                            Text("★ B", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             }
