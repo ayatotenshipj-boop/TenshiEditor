@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,6 +75,7 @@ import com.tenshieditor.app.ui.theme.TenshiTextPrimary
 import com.tenshieditor.app.ui.theme.TenshiTextSecondary
 import com.tenshieditor.core.BoxSide
 import com.tenshieditor.core.ClipBox
+import com.tenshieditor.core.SavedCombo
 import com.tenshieditor.core.SlotKind
 import com.tenshieditor.core.TimelineSlot
 
@@ -91,11 +93,23 @@ fun BoxSheet(
     slots: List<TimelineSlot> = emptyList(),
     selectedSlot: TimelineSlot?,
     fps: Int,
+    savedCombos: List<SavedCombo> = emptyList(),
+    hasUnfilledBeatSpace: Boolean = false,
+    hasAudio: Boolean = false,
+    activeRepeatBox: ClipBox? = null,
+    inline: Boolean = false,
     onCreateNewBox: () -> Unit,
     onAssignBoxToSlot: (slotId: String, boxId: String) -> Unit,
     onReplaceBoxClip: (boxId: String, side: BoxSide) -> Unit,
     onAdjustBoxClip: (boxId: String, side: BoxSide) -> Unit,
     onAssignWinner: (slotId: String, side: BoxSide) -> Unit,
+    onSelectSlot: (slotId: String, startFrame: Long) -> Unit = { _, _ -> },
+    onAppendBoxToNextBeat: (boxId: String) -> Unit = {},
+    onAppendWinnerToNextBeat: (side: BoxSide, sourceBoxId: String?) -> Unit = { _, _ -> },
+    onFillRemainingBeatsWithBox: (boxId: String) -> Unit = {},
+    onApplySavedCombo: (slotId: String, comboId: String) -> Unit = { _, _ -> },
+    onAddFreeClip: () -> Unit = {},
+    onDeleteSelectedSlot: () -> Unit = {},
     onRenameBox: (boxId: String, newName: String) -> Unit = { _, _ -> },
     onToggleFavorite: (boxId: String) -> Unit = {},
     onDuplicateBox: (boxId: String) -> Unit = {},
@@ -133,29 +147,178 @@ fun BoxSheet(
         filtered.sortedByDescending { it.isFavorite }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = TenshiSurface,
-        modifier = modifier,
-    ) {
+    val sheetBody: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (inline) Modifier.heightIn(max = 380.dp) else Modifier)
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Estúdio de Caixas", style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = onCreateNewBox) {
-                    Text("+ Nova Caixa", color = TenshiAccent, fontWeight = FontWeight.SemiBold)
+                Text("Caixas", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = onAddFreeClip,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text("+ Vídeo livre", color = TenshiTextSecondary, fontSize = 12.sp)
+                    }
+                    TextButton(
+                        onClick = onCreateNewBox,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text("+ Nova Caixa", color = TenshiAccent, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (inline) {
+                        TextButton(
+                            onClick = onDismiss,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text("✕", color = TenshiTextSecondary, fontSize = 16.sp)
+                        }
+                    }
+                }
+            }
+
+            // Beat pills row: quick jump across timeline slots without hiding the live preview
+            if (slots.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    slots.forEachIndexed { index, slot ->
+                        val isSelected = selectedSlot?.id == slot.id
+                        val dotColor = when (val k = slot.kind) {
+                            is SlotKind.BoxSplit -> TenshiAccent
+                            is SlotKind.Winner -> if (k.side == BoxSide.A) TenshiClipA else TenshiClipB
+                            is SlotKind.Clip -> TenshiTextSecondary
+                        }
+                        Surface(
+                            color = if (isSelected) dotColor.copy(alpha = 0.22f) else TenshiSurfaceElevated,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) dotColor else TenshiBorder,
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSelectSlot(slot.id, slot.startFrame) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(dotColor),
+                                )
+                                Text(
+                                    text = "${index + 1}",
+                                    style = TenshiMonoStyle.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = if (isSelected) TenshiTextPrimary else TenshiTextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Segmented mode selector for the currently selected slot: Cima/Baixo | Só A | Só B
+            if (boxes.isNotEmpty() && selectedSlot != null) {
+                val currentKind = selectedSlot.kind
+                val isSplit = currentKind is SlotKind.BoxSplit
+                val isWinA = currentKind is SlotKind.Winner && currentKind.side == BoxSide.A
+                val isWinB = currentKind is SlotKind.Winner && currentKind.side == BoxSide.B
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(TenshiSurfaceElevated)
+                        .border(1.dp, TenshiBorder, RoundedCornerShape(10.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val splitTargetBoxId = activeSlotBoxId ?: activeRepeatBox?.id ?: boxes.last().id
+                    ModeSegmentButton(
+                        label = "Cima / Baixo",
+                        selected = isSplit,
+                        accent = TenshiAccent,
+                        modifier = Modifier.weight(1.25f),
+                        onClick = { onAssignBoxToSlot(selectedSlot.id, splitTargetBoxId) },
+                    )
+                    ModeSegmentButton(
+                        label = "Só A",
+                        selected = isWinA,
+                        accent = TenshiClipA,
+                        modifier = Modifier.weight(0.9f),
+                        onClick = { onAssignWinner(selectedSlot.id, BoxSide.A) },
+                    )
+                    ModeSegmentButton(
+                        label = "Só B",
+                        selected = isWinB,
+                        accent = TenshiClipB,
+                        modifier = Modifier.weight(0.9f),
+                        onClick = { onAssignWinner(selectedSlot.id, BoxSide.B) },
+                    )
+                }
+            }
+
+            // "Usar de novo" saved combos strip
+            if (savedCombos.isNotEmpty() && selectedSlot != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Usar de novo",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TenshiTextSecondary,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        savedCombos.forEach { combo ->
+                            Surface(
+                                color = TenshiSurfaceElevated,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, TenshiBorderStrong),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onApplySavedCombo(selectedSlot.id, combo.id) },
+                            ) {
+                                Text(
+                                    text = combo.label.ifBlank { "Combo" },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TenshiTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -175,48 +338,13 @@ fun BoxSheet(
                         onClick = { favoritesOnly = true },
                         label = { Text("★ Favoritas ($favoriteCount)") },
                     )
-                }
-                if (selectedSlot != null) {
-                    val currentKind = selectedSlot.kind
-                    val isWinA = currentKind is SlotKind.Winner && currentKind.side == BoxSide.A
-                    val isWinB = currentKind is SlotKind.Winner && currentKind.side == BoxSide.B
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(TenshiSurfaceElevated)
-                            .border(1.dp, TenshiBorder, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Vencedor do corte:",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TenshiTextSecondary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedButton(
-                            onClick = { onAssignWinner(selectedSlot.id, BoxSide.A) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            border = BorderStroke(1.dp, if (isWinA) TenshiClipA else TenshiBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (isWinA) TenshiClipA.copy(alpha = 0.16f) else Color.Transparent,
-                                contentColor = TenshiClipA,
-                            ),
+                    if (hasUnfilledBeatSpace && activeRepeatBox != null) {
+                        Spacer(modifier = Modifier.weight(1f))
+                        TextButton(
+                            onClick = { onFillRemainingBeatsWithBox(activeRepeatBox.id) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         ) {
-                            Text("★ A", style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(
-                            onClick = { onAssignWinner(selectedSlot.id, BoxSide.B) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            border = BorderStroke(1.dp, if (isWinB) TenshiClipB else TenshiBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (isWinB) TenshiClipB.copy(alpha = 0.16f) else Color.Transparent,
-                                contentColor = TenshiClipB,
-                            ),
-                        ) {
-                            Text("★ B", style = MaterialTheme.typography.labelMedium)
+                            Text("Repetir p/ vazias", color = TenshiAccent, fontSize = 12.sp)
                         }
                     }
                 }
@@ -278,7 +406,6 @@ fun BoxSheet(
                             onUseInSlot = {
                                 selectedSlot?.let { slot ->
                                     onAssignBoxToSlot(slot.id, box.id)
-                                    onDismiss()
                                 }
                             },
                             onToggleFavorite = { onToggleFavorite(box.id) },
@@ -297,7 +424,93 @@ fun BoxSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            // Footer: Limpar | Próxima batida → (or Concluir ✓)
+            HorizontalDivider(color = TenshiBorder)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = onDeleteSelectedSlot,
+                    enabled = slots.size > 1 && selectedSlot != null,
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    border = BorderStroke(1.dp, TenshiBorder),
+                ) {
+                    Text("Limpar", color = TenshiTextSecondary)
+                }
+                if (hasUnfilledBeatSpace && activeRepeatBox != null) {
+                    OutlinedButton(
+                        onClick = { onAppendWinnerToNextBeat(BoxSide.A, activeSlotBoxId ?: activeRepeatBox.id) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        border = BorderStroke(1.dp, TenshiClipA.copy(alpha = 0.5f)),
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) {
+                        Text("+★A", color = TenshiClipA, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { onAppendWinnerToNextBeat(BoxSide.B, activeSlotBoxId ?: activeRepeatBox.id) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        border = BorderStroke(1.dp, TenshiClipB.copy(alpha = 0.5f)),
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) {
+                        Text("+★B", color = TenshiClipB, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = { onAppendBoxToNextBeat(activeRepeatBox.id) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TenshiAccent,
+                            contentColor = TenshiOnAccent,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp),
+                    ) {
+                        Text(
+                            text = if (hasAudio) "Próx. batida →" else "+ Bloco →",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TenshiAccent,
+                            contentColor = TenshiOnAccent,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp),
+                    ) {
+                        Text("Concluir ✓")
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+
+    if (inline) {
+        Surface(
+            color = TenshiSurface,
+            tonalElevation = 0.dp,
+            shadowElevation = 8.dp,
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+            border = BorderStroke(1.dp, TenshiBorder),
+            modifier = modifier.fillMaxWidth(),
+        ) {
+            sheetBody()
+        }
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            containerColor = TenshiSurface,
+            modifier = modifier,
+        ) {
+            sheetBody()
         }
     }
 
@@ -750,6 +963,37 @@ private fun BoxClipRow(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ModeSegmentButton(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = if (selected) accent.copy(alpha = 0.22f) else Color.Transparent,
+        shape = RoundedCornerShape(8.dp),
+        border = if (selected) BorderStroke(1.dp, accent) else null,
+        modifier = modifier
+            .heightIn(min = 38.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = if (selected) accent else TenshiTextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

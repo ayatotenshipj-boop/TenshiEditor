@@ -246,10 +246,10 @@ impl Default for TimelineSlot {
 }
 
 fn default_schema_version() -> u32 {
-    3
+    4
 }
 
-pub const MAX_SUPPORTED_SCHEMA_VERSION: u32 = 3;
+pub const MAX_SUPPORTED_SCHEMA_VERSION: u32 = 4;
 
 fn default_beat_sensitivity() -> f32 {
     0.45
@@ -308,6 +308,38 @@ pub struct ExportAudioSegment {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 #[serde(default)]
+pub struct SavedCombo {
+    pub id: String,
+    pub label: String,
+    pub clip_a: ClipRef,
+    pub clip_b: ClipRef,
+    pub clip_a_slip_frame: i64,
+    #[serde(default = "default_speed")]
+    pub clip_a_speed: f32,
+    pub clip_b_slip_frame: i64,
+    #[serde(default = "default_speed")]
+    pub clip_b_speed: f32,
+    pub used_at_epoch_ms: i64,
+}
+
+impl Default for SavedCombo {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            clip_a: ClipRef::default(),
+            clip_b: ClipRef::default(),
+            clip_a_slip_frame: 0,
+            clip_a_speed: default_speed(),
+            clip_b_slip_frame: 0,
+            clip_b_speed: default_speed(),
+            used_at_epoch_ms: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(default)]
 pub struct ProjectState {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
@@ -317,6 +349,8 @@ pub struct ProjectState {
     pub fps: Fps,
     pub codec: VideoCodec,
     pub audio_uri: Option<String>,
+    #[serde(default)]
+    pub audio_display_name: Option<String>,
     pub audio_is_aac_compatible: bool,
     #[serde(default = "default_volume")]
     pub audio_volume: f32,
@@ -338,6 +372,8 @@ pub struct ProjectState {
     pub beat_sensitivity: f32,
     #[serde(default)]
     pub cached_onsets: Vec<BeatOnset>,
+    #[serde(default)]
+    pub saved_combos: Vec<SavedCombo>,
 }
 
 impl Default for ProjectState {
@@ -350,6 +386,7 @@ impl Default for ProjectState {
             fps: Fps::Fps60,
             codec: VideoCodec::H264,
             audio_uri: None,
+            audio_display_name: None,
             audio_is_aac_compatible: false,
             audio_volume: default_volume(),
             audio_muted: false,
@@ -364,6 +401,7 @@ impl Default for ProjectState {
             detected_bpm: 0.0,
             beat_sensitivity: default_beat_sensitivity(),
             cached_onsets: Vec::new(),
+            saved_combos: Vec::new(),
         }
     }
 }
@@ -1812,10 +1850,10 @@ pub fn serialize_project_json(project: &ProjectState) -> Result<String, CoreErro
     Ok(serde_json::to_string(project)?)
 }
 
-/// Migrates legacy project schemas (v1/v2) cleanly forward to schema v3.
+/// Migrates legacy project schemas (v1/v2/v3) cleanly forward to schema v4.
 fn migrate_project_schema(project: &mut ProjectState) {
-    if project.schema_version < 3 {
-        project.schema_version = 3;
+    if project.schema_version < 4 {
+        project.schema_version = 4;
     }
 }
 
@@ -1910,6 +1948,19 @@ fn sanitize_project_state(project: &mut ProjectState) {
         }
     }
     project.audio_segments = cleaned;
+
+    for combo in &mut project.saved_combos {
+        combo.clip_a_speed = if combo.clip_a_speed.is_finite() {
+            combo.clip_a_speed.clamp(0.25, 4.0)
+        } else {
+            default_speed()
+        };
+        combo.clip_b_speed = if combo.clip_b_speed.is_finite() {
+            combo.clip_b_speed.clamp(0.25, 4.0)
+        } else {
+            default_speed()
+        };
+    }
 }
 
 pub fn deserialize_project_json(json: &str) -> Result<ProjectState, CoreError> {
@@ -1975,13 +2026,14 @@ mod tests {
             clip_b_muted: true,
         };
         ProjectState {
-            schema_version: 3,
+            schema_version: 4,
             id: "proj-1".to_string(),
             name: "Goku vs Saitama".to_string(),
             aspect_ratio: AspectRatio::Ratio3x4,
             fps: Fps::Fps60,
             codec: VideoCodec::H264,
             audio_uri: Some("content://media/external/audio/1".to_string()),
+            audio_display_name: None,
             audio_is_aac_compatible: true,
             audio_volume: 1.0,
             audio_muted: false,
@@ -2029,6 +2081,7 @@ mod tests {
             detected_bpm: 120.0,
             beat_sensitivity: 0.45,
             cached_onsets: Vec::new(),
+            saved_combos: Vec::new(),
         }
     }
 
@@ -2193,7 +2246,9 @@ mod tests {
         }"#;
         let parsed = deserialize_project_json(legacy_json).expect("legacy json must deserialize");
         assert_eq!(parsed.id, "legacy-1");
-        assert_eq!(parsed.schema_version, 3);
+        assert_eq!(parsed.schema_version, 4);
+        assert!(parsed.audio_display_name.is_none());
+        assert!(parsed.saved_combos.is_empty());
         assert_eq!(parsed.boxes.len(), 1);
         assert!((parsed.boxes[0].clip_a_speed - 1.0).abs() < 1e-6);
         assert!((parsed.boxes[0].clip_b_speed - 1.0).abs() < 1e-6);
@@ -2507,5 +2562,39 @@ mod tests {
         assert!(!cut_plan.can_copy_audio);
         assert_eq!(cut_plan.audio_segments.len(), 2);
         assert_eq!(cut_plan.audio_segments[1].source_start_us, 2_000_000);
+    }
+
+    #[test]
+    fn legacy_v3_project_json_migrates_to_v4_with_default_combos_and_audio_name() {
+        let mut proj = sample_project();
+        proj.schema_version = 3;
+        proj.audio_display_name = None;
+        proj.saved_combos.clear();
+
+        let v3_json = serialize_project_json(&proj)
+            .expect("serialize v3")
+            .replace(r#""audio_display_name":null,"#, "")
+            .replace(r#","saved_combos":[]"#, "");
+        let migrated = deserialize_project_json(&v3_json).expect("v3 must migrate cleanly to v4");
+        assert_eq!(migrated.schema_version, 4);
+        assert!(migrated.audio_display_name.is_none());
+        assert!(migrated.saved_combos.is_empty());
+
+        let mut with_combos = migrated;
+        with_combos.audio_display_name = Some("Phonk Beat.m4a".to_string());
+        with_combos.saved_combos.push(SavedCombo {
+            id: "combo-1".to_string(),
+            label: "Goku vs Saitama".to_string(),
+            clip_a: sample_clip("a1", 5_000_000),
+            clip_b: sample_clip("b1", 5_000_000),
+            clip_a_slip_frame: 5,
+            clip_a_speed: 1.5,
+            clip_b_slip_frame: 2,
+            clip_b_speed: 0.75,
+            used_at_epoch_ms: 1_700_000_123_456,
+        });
+        let roundtrip_json = serialize_project_json(&with_combos).expect("serialize v4");
+        let parsed = deserialize_project_json(&roundtrip_json).expect("deserialize v4");
+        assert_eq!(parsed, with_combos);
     }
 }

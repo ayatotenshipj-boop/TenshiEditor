@@ -39,6 +39,23 @@ object TenshiIcons {
         }.build()
     }
 
+    val PlayTriangle: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "PlayTriangle",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(8f, 5.2f)
+                lineTo(19.2f, 12f)
+                lineTo(8f, 18.8f)
+                close()
+            }
+        }.build()
+    }
+
     val Undo: ImageVector by lazy {
         ImageVector.Builder(
             name = "Undo",

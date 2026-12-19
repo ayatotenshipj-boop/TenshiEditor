@@ -44,7 +44,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -587,125 +586,15 @@ fun EditorScreenContent(
                         modifier = Modifier
                             .size(46.dp)
                             .clip(CircleShape)
-                            .clickable(enabled = project != null) { quickAddMenuOpen = true },
+                            .clickable(enabled = project != null) {
+                                onEvent(EditorUiEvent.OpenSheet(EditorActiveSheet.BOXES))
+                            },
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.Add,
-                                contentDescription = "Ação rápida",
+                                contentDescription = "Abrir Caixas",
                                 tint = TenshiOnAccent,
-                            )
-                        }
-                    }
-                    DropdownMenu(
-                        expanded = quickAddMenuOpen,
-                        onDismissRequest = { quickAddMenuOpen = false },
-                    ) {
-                        val repeatBox = state.activeRepeatBox
-                        val winnerBox = state.activeWinnerSourceBox
-                        if (repeatBox != null) {
-                            if (state.hasUnfilledBeatSpace) {
-                                DropdownMenuItem(
-                                    text = { Text("+ Próx. batida (${repeatBox.name})", color = TenshiAccent) },
-                                    onClick = {
-                                        quickAddMenuOpen = false
-                                        onEvent(EditorUiEvent.AppendNextBeatSlotWithBox(repeatBox.id))
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        val label = winnerBox?.let { "+ Próx. Vencedor A (${it.name})" } ?: "+ Próx. Vencedor A"
-                                        Text(label, color = TenshiClipA)
-                                    },
-                                    onClick = {
-                                        quickAddMenuOpen = false
-                                        onEvent(EditorUiEvent.AppendNextBeatSlotWithWinner(BoxSide.A))
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        val label = winnerBox?.let { "+ Próx. Vencedor B (${it.name})" } ?: "+ Próx. Vencedor B"
-                                        Text(label, color = TenshiClipB)
-                                    },
-                                    onClick = {
-                                        quickAddMenuOpen = false
-                                        onEvent(EditorUiEvent.AppendNextBeatSlotWithWinner(BoxSide.B))
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Preencher resto com ${repeatBox.name}", color = TenshiTextSecondary) },
-                                    onClick = {
-                                        quickAddMenuOpen = false
-                                        onEvent(EditorUiEvent.FillRemainingBeatsWithBox(repeatBox.id))
-                                    },
-                                )
-                                HorizontalDivider(color = TenshiBorder)
-                            }
-                            DropdownMenuItem(
-                                text = { Text("Repetir ${repeatBox.name}") },
-                                onClick = {
-                                    quickAddMenuOpen = false
-                                    val slot = state.selectedSlot
-                                    if (slot != null) {
-                                        onEvent(EditorUiEvent.AssignBoxToSlot(slot.id, repeatBox.id))
-                                    } else {
-                                        onCreateNewBox()
-                                    }
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    val label = winnerBox?.let { "Vencedor A (${it.name})" } ?: "Vencedor A"
-                                    Text(label, color = TenshiClipA)
-                                },
-                                onClick = {
-                                    quickAddMenuOpen = false
-                                    state.selectedSlot?.let {
-                                        onEvent(EditorUiEvent.AssignWinnerToSlot(it.id, BoxSide.A))
-                                    }
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    val label = winnerBox?.let { "Vencedor B (${it.name})" } ?: "Vencedor B"
-                                    Text(label, color = TenshiClipB)
-                                },
-                                onClick = {
-                                    quickAddMenuOpen = false
-                                    state.selectedSlot?.let {
-                                        onEvent(EditorUiEvent.AssignWinnerToSlot(it.id, BoxSide.B))
-                                    }
-                                },
-                            )
-                            HorizontalDivider(color = TenshiBorder)
-                            DropdownMenuItem(
-                                text = { Text("+ Nova Caixa", color = TenshiAccent) },
-                                onClick = {
-                                    quickAddMenuOpen = false
-                                    onCreateNewBox()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("+ Vídeo livre", color = TenshiTextPrimary) },
-                                onClick = {
-                                    quickAddMenuOpen = false
-                                    onAddFreeClip()
-                                },
-                            )
-                        } else {
-                            DropdownMenuItem(
-                                text = { Text("+ Criar Caixa 1", color = TenshiAccent) },
-                                onClick = {
-                                    quickAddMenuOpen = false
-                                    onCreateNewBox()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("+ Vídeo livre (sem música/XML)", color = TenshiTextPrimary) },
-                                onClick = {
-                                    quickAddMenuOpen = false
-                                    onAddFreeClip()
-                                },
                             )
                         }
                     }
@@ -823,8 +712,20 @@ fun EditorScreenContent(
                                             onAdjustB = { onAdjustBoxClip(boxSlotKind.boxId, BoxSide.B) },
                                             onInvertSides = { onEvent(EditorUiEvent.InvertBoxSides(boxSlotKind.boxId)) },
                                             onOpenBoxes = { onEvent(EditorUiEvent.OpenSheet(EditorActiveSheet.BOXES)) },
-                                            onSetWinnerA = { onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.A)) },
-                                            onSetWinnerB = { onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.B)) },
+                                            onSetWinnerA = {
+                                                if (state.hasUnfilledBeatSpace) {
+                                                    onEvent(EditorUiEvent.AppendNextBeatSlotWithWinner(BoxSide.A, sourceBoxId = boxSlotKind.boxId))
+                                                } else {
+                                                    onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.A, sourceBoxId = boxSlotKind.boxId))
+                                                }
+                                            },
+                                            onSetWinnerB = {
+                                                if (state.hasUnfilledBeatSpace) {
+                                                    onEvent(EditorUiEvent.AppendNextBeatSlotWithWinner(BoxSide.B, sourceBoxId = boxSlotKind.boxId))
+                                                } else {
+                                                    onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.B, sourceBoxId = boxSlotKind.boxId))
+                                                }
+                                            },
                                             onDelete = { onEvent(EditorUiEvent.DeleteSelectedSlot) },
                                         )
                                     }
@@ -983,8 +884,20 @@ fun EditorScreenContent(
                                         onAdjustB = { onAdjustBoxClip(boxSlotKind.boxId, BoxSide.B) },
                                         onInvertSides = { onEvent(EditorUiEvent.InvertBoxSides(boxSlotKind.boxId)) },
                                         onOpenBoxes = { onEvent(EditorUiEvent.OpenSheet(EditorActiveSheet.BOXES)) },
-                                        onSetWinnerA = { onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.A)) },
-                                        onSetWinnerB = { onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.B)) },
+                                        onSetWinnerA = {
+                                            if (state.hasUnfilledBeatSpace) {
+                                                onEvent(EditorUiEvent.AppendNextBeatSlotWithWinner(BoxSide.A, sourceBoxId = boxSlotKind.boxId))
+                                            } else {
+                                                onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.A, sourceBoxId = boxSlotKind.boxId))
+                                            }
+                                        },
+                                        onSetWinnerB = {
+                                            if (state.hasUnfilledBeatSpace) {
+                                                onEvent(EditorUiEvent.AppendNextBeatSlotWithWinner(BoxSide.B, sourceBoxId = boxSlotKind.boxId))
+                                            } else {
+                                                onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.B, sourceBoxId = boxSlotKind.boxId))
+                                            }
+                                        },
                                         onDelete = { onEvent(EditorUiEvent.DeleteSelectedSlot) },
                                     )
                                 }
@@ -1149,28 +1062,59 @@ fun EditorScreenContent(
             )
         }
 
-        EditorActiveSheet.BOXES -> BoxSheet(
-            boxes = project?.boxes.orEmpty(),
-            slots = project?.slots.orEmpty(),
-            selectedSlot = state.selectedSlot,
-            fps = state.fpsInt,
-            onCreateNewBox = onCreateNewBox,
-            onAssignBoxToSlot = { slotId, boxId ->
-                onEvent(EditorUiEvent.AssignBoxToSlot(slotId, boxId))
-            },
-            onReplaceBoxClip = onReplaceBoxClip,
-            onAdjustBoxClip = onAdjustBoxClip,
-            onAssignWinner = { slotId, side ->
-                onEvent(EditorUiEvent.AssignWinnerToSlot(slotId, side))
-            },
-            onRenameBox = { boxId, newName -> onEvent(EditorUiEvent.RenameBox(boxId, newName)) },
-            onToggleFavorite = { boxId -> onEvent(EditorUiEvent.ToggleBoxFavorite(boxId)) },
-            onDuplicateBox = { boxId -> onEvent(EditorUiEvent.DuplicateBox(boxId)) },
-            onInvertBoxSides = { boxId -> onEvent(EditorUiEvent.InvertBoxSides(boxId)) },
-            onDeleteBox = { boxId -> onEvent(EditorUiEvent.DeleteBox(boxId)) },
-            onToggleBoxSideMute = { boxId, side -> onEvent(EditorUiEvent.ToggleBoxSideMute(boxId, side)) },
-            onDismiss = { onEvent(EditorUiEvent.DismissSheet) },
-        )
+        EditorActiveSheet.BOXES -> Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            BoxSheet(
+                boxes = project?.boxes.orEmpty(),
+                slots = project?.slots.orEmpty(),
+                selectedSlot = state.selectedSlot,
+                fps = state.fpsInt,
+                savedCombos = project?.savedCombos.orEmpty(),
+                hasUnfilledBeatSpace = state.hasUnfilledBeatSpace,
+                hasAudio = state.hasAudio,
+                activeRepeatBox = state.activeRepeatBox,
+                inline = true,
+                onCreateNewBox = onCreateNewBox,
+                onAssignBoxToSlot = { slotId, boxId ->
+                    onEvent(EditorUiEvent.AssignBoxToSlot(slotId, boxId))
+                },
+                onReplaceBoxClip = onReplaceBoxClip,
+                onAdjustBoxClip = onAdjustBoxClip,
+                onAssignWinner = { slotId, side ->
+                    onEvent(EditorUiEvent.AssignWinnerToSlot(slotId, side))
+                },
+                onSelectSlot = { slotId, startFrame ->
+                    onEvent(EditorUiEvent.SelectSlot(slotId))
+                    onEvent(EditorUiEvent.ScrubToFrame(startFrame))
+                },
+                onAppendBoxToNextBeat = { boxId ->
+                    onEvent(EditorUiEvent.AppendNextBeatSlotWithBox(boxId))
+                },
+                onAppendWinnerToNextBeat = { side, sourceBoxId ->
+                    onEvent(EditorUiEvent.AppendNextBeatSlotWithWinner(side, sourceBoxId))
+                },
+                onFillRemainingBeatsWithBox = { boxId ->
+                    onEvent(EditorUiEvent.FillRemainingBeatsWithBox(boxId))
+                },
+                onApplySavedCombo = { slotId, comboId ->
+                    onEvent(EditorUiEvent.ApplySavedCombo(slotId, comboId))
+                },
+                onAddFreeClip = {
+                    onEvent(EditorUiEvent.DismissSheet)
+                    onAddFreeClip()
+                },
+                onDeleteSelectedSlot = { onEvent(EditorUiEvent.DeleteSelectedSlot) },
+                onRenameBox = { boxId, newName -> onEvent(EditorUiEvent.RenameBox(boxId, newName)) },
+                onToggleFavorite = { boxId -> onEvent(EditorUiEvent.ToggleBoxFavorite(boxId)) },
+                onDuplicateBox = { boxId -> onEvent(EditorUiEvent.DuplicateBox(boxId)) },
+                onInvertBoxSides = { boxId -> onEvent(EditorUiEvent.InvertBoxSides(boxId)) },
+                onDeleteBox = { boxId -> onEvent(EditorUiEvent.DeleteBox(boxId)) },
+                onToggleBoxSideMute = { boxId, side -> onEvent(EditorUiEvent.ToggleBoxSideMute(boxId, side)) },
+                onDismiss = { onEvent(EditorUiEvent.DismissSheet) },
+            )
+        }
 
         EditorActiveSheet.NONE -> Unit
     }
@@ -1404,16 +1348,16 @@ private fun BoxContextBar(
             .background(TenshiSurface)
             .border(0.5.dp, TenshiBorder)
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(start = 8.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        ContextActionPill("▲ A", TenshiClipA, TenshiClipA.copy(alpha = 0.5f), Modifier.widthIn(min = 52.dp), onAdjustA)
-        ContextActionPill("▼ B", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.widthIn(min = 52.dp), onAdjustB)
-        ContextActionPill("⇄", TenshiAccent, TenshiAccent.copy(alpha = 0.45f), Modifier.widthIn(min = 44.dp), onInvertSides)
-        ContextActionPill("Caixas", TenshiTextPrimary, TenshiBorder, Modifier.widthIn(min = 66.dp), onOpenBoxes)
-        ContextActionPill("★ A", TenshiClipA, TenshiClipA.copy(alpha = 0.35f), Modifier.widthIn(min = 50.dp), onSetWinnerA)
-        ContextActionPill("★ B", TenshiClipB, TenshiClipB.copy(alpha = 0.35f), Modifier.widthIn(min = 50.dp), onSetWinnerB)
+        ContextActionPill("▲ A", TenshiClipA, TenshiClipA.copy(alpha = 0.5f), Modifier.widthIn(min = 48.dp), onAdjustA)
+        ContextActionPill("▼ B", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.widthIn(min = 48.dp), onAdjustB)
+        ContextActionPill("⇄", TenshiAccent, TenshiAccent.copy(alpha = 0.45f), Modifier.widthIn(min = 42.dp), onInvertSides)
+        ContextActionPill("Caixas", TenshiTextPrimary, TenshiBorder, Modifier.widthIn(min = 60.dp), onOpenBoxes)
+        ContextActionPill("★ A", TenshiClipA, TenshiClipA.copy(alpha = 0.35f), Modifier.widthIn(min = 46.dp), onSetWinnerA)
+        ContextActionPill("★ B", TenshiClipB, TenshiClipB.copy(alpha = 0.35f), Modifier.widthIn(min = 46.dp), onSetWinnerB)
         ContextActionPill("✕", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.widthIn(min = 44.dp), onDelete)
     }
 }
@@ -1613,7 +1557,7 @@ private fun EditorTransportBar(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = if (isPlaying) TenshiIcons.PauseBars else Icons.Default.PlayArrow,
+                        imageVector = if (isPlaying) TenshiIcons.PauseBars else TenshiIcons.PlayTriangle,
                         contentDescription = if (isPlaying) "Pausar" else "Reproduzir",
                         tint = TenshiBackground,
                         modifier = Modifier.size(20.dp),
@@ -1766,7 +1710,7 @@ private fun LiveTapSyncBar(
         ) {
             IconButton(onClick = onTogglePlayback) {
                 Icon(
-                    imageVector = if (isPlaying) TenshiIcons.PauseBars else Icons.Default.PlayArrow,
+                    imageVector = if (isPlaying) TenshiIcons.PauseBars else TenshiIcons.PlayTriangle,
                     contentDescription = if (isPlaying) "Pausar" else "Reproduzir",
                 )
             }
@@ -1877,14 +1821,7 @@ private fun CleanPreviewViewport(
     var cropResetToken by remember(selectedSlot?.id) { mutableIntStateOf(0) }
     var framingGuide by remember(selectedSlot?.id) { mutableStateOf<FramingGuideState?>(null) }
 
-    val effectivePaneMode = when (renderState.paneMode) {
-        ActivePreviewPaneMode.NONE -> when (slotKind) {
-            is SlotKind.BoxSplit -> ActivePreviewPaneMode.BOX_SPLIT
-            is SlotKind.Winner, is SlotKind.Clip -> ActivePreviewPaneMode.WINNER_ON_A
-            null -> ActivePreviewPaneMode.NONE
-        }
-        else -> renderState.paneMode
-    }
+    val effectivePaneMode = renderState.paneMode
 
     Column(
         modifier = modifier.fillMaxWidth(),

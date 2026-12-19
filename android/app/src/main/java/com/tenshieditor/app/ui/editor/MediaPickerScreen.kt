@@ -108,6 +108,7 @@ fun MediaPickerScreen(
     var hasGalleryAccess by remember { mutableStateOf(hasVideoReadAccess(context)) }
     var hasPartialAccess by remember { mutableStateOf(isPartialGalleryAccess(context)) }
     var galleryReloadToken by remember { mutableStateOf(0) }
+    var lastLoadedToken by remember { mutableStateOf(-1) }
     var permissionRequestedOnce by rememberSaveable { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var videos by remember { mutableStateOf<List<DeviceVideoItem>>(emptyList()) }
@@ -129,9 +130,10 @@ fun MediaPickerScreen(
             if (!hasGalleryAccess && !permissionRequestedOnce) {
                 permissionRequestedOnce = true
                 permissionLauncher.launch(requiredGalleryPermissions())
-            } else if (hasGalleryAccess && (videos.isEmpty() || galleryReloadToken > 0)) {
+            } else if (hasGalleryAccess && (videos.isEmpty() || lastLoadedToken != galleryReloadToken)) {
                 isLoading = true
                 videos = DeviceVideoRepository.queryDeviceVideos(context)
+                lastLoadedToken = galleryReloadToken
                 isLoading = false
             }
         }
@@ -495,7 +497,7 @@ private fun RegionTabPill(
         color = if (selected) TenshiAccent.copy(alpha = 0.16f) else TenshiSurface,
         shape = RoundedCornerShape(10.dp),
         modifier = modifier
-            .heightIn(min = 42.dp)
+            .heightIn(min = 48.dp)
             .border(
                 width = 1.dp,
                 color = if (selected) TenshiAccent.copy(alpha = 0.6f) else TenshiBorder,

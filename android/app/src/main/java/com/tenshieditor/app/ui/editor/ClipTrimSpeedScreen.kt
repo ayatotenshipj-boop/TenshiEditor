@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -38,7 +40,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -312,7 +313,7 @@ fun ClipTrimSpeedScreen(
                     }
                 },
                 title = {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Column(horizontalAlignment = Alignment.Start, modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = targetTitle,
                             style = MaterialTheme.typography.titleMedium,
@@ -338,7 +339,7 @@ fun ClipTrimSpeedScreen(
                             containerColor = TenshiAccent,
                             contentColor = TenshiOnAccent,
                         ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier.padding(end = 8.dp),
                     ) {
                         Text("Aplicar", style = MaterialTheme.typography.labelLarge)
@@ -551,7 +552,7 @@ fun ClipTrimSpeedScreen(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = if (isPlaying) TenshiIcons.PauseBars else Icons.Default.PlayArrow,
+                                    imageVector = if (isPlaying) TenshiIcons.PauseBars else TenshiIcons.PlayTriangle,
                                     contentDescription = if (isPlaying) "Pausar" else "Reproduzir",
                                     tint = TenshiBackground,
                                     modifier = Modifier.size(18.dp),
@@ -806,10 +807,11 @@ fun ClipTrimSpeedScreen(
                             ),
                         )
 
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             SPEED_PRESETS.forEach { preset ->
                                 val selected = abs(speed - preset) < 0.02f
@@ -845,7 +847,7 @@ fun ClipTrimSpeedScreen(
 
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.navigationBarsPadding().height(12.dp))
                 }
             }
 

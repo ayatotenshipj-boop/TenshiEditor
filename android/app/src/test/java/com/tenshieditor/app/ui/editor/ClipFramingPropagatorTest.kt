@@ -71,13 +71,14 @@ class ClipFramingPropagatorTest {
         boxes: List<ClipBox> = emptyList(),
         slots: List<TimelineSlot> = emptyList(),
     ) = ProjectState(
-        schemaVersion = 1u,
+        schemaVersion = 4u,
         id = "proj-prop",
         name = "Prop Test",
         aspectRatio = AspectRatio.RATIO3X4,
         fps = Fps.FPS60,
         codec = VideoCodec.H264,
         audioUri = null,
+        audioDisplayName = null,
         audioIsAacCompatible = true,
         audioVolume = 1f,
         audioMuted = false,
@@ -92,6 +93,7 @@ class ClipFramingPropagatorTest {
         detectedBpm = 0f,
         beatSensitivity = 0.5f,
         cachedOnsets = emptyList(),
+        savedCombos = emptyList(),
     )
 
     @Test

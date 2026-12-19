@@ -16,6 +16,7 @@ import com.tenshieditor.core.ClipRef
 import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.Fps
 import com.tenshieditor.core.ProjectState
+import com.tenshieditor.core.SavedCombo
 import com.tenshieditor.core.SlotKind
 import com.tenshieditor.core.TimelineSlot
 import kotlinx.coroutines.CoroutineDispatcher
@@ -350,10 +351,18 @@ sealed interface EditorUiEvent {
     data class InvertBoxSides(val boxId: String) : EditorUiEvent
     data class DeleteBox(val boxId: String) : EditorUiEvent
     data class AssignBoxToSlot(val slotId: String, val boxId: String) : EditorUiEvent
-    data class AssignWinnerToSlot(val slotId: String, val side: BoxSide) : EditorUiEvent
+    data class AssignWinnerToSlot(
+        val slotId: String,
+        val side: BoxSide,
+        val sourceBoxId: String? = null,
+    ) : EditorUiEvent
     data class AppendNextBeatSlotWithBox(val boxId: String) : EditorUiEvent
-    data class AppendNextBeatSlotWithWinner(val side: BoxSide) : EditorUiEvent
+    data class AppendNextBeatSlotWithWinner(
+        val side: BoxSide,
+        val sourceBoxId: String? = null,
+    ) : EditorUiEvent
     data class FillRemainingBeatsWithBox(val boxId: String) : EditorUiEvent
+    data class ApplySavedCombo(val slotId: String, val comboId: String) : EditorUiEvent
     data class SelectAudioSegment(val segmentId: String?) : EditorUiEvent
     data object SplitAudioAtPlayhead : EditorUiEvent
     data class DeleteAudioSegmentRipple(val segmentId: String) : EditorUiEvent
@@ -409,6 +418,12 @@ class EditorViewModel(
     private val _effects = Channel<EditorUiEffect>(Channel.BUFFERED)
     val effects: Flow<EditorUiEffect> = _effects.receiveAsFlow()
 
+    private data class AudioAnalysisCacheEntry(
+        val cachedOnsets: List<BeatOnset>,
+        val waveformPeaks: List<Float>,
+    )
+
+    private val audioAnalysisCache = LinkedHashMap<String, AudioAnalysisCacheEntry>(4, 0.75f, true)
     private val undoStack = ArrayDeque<ProjectState>()
     private val redoStack = ArrayDeque<ProjectState>()
     private var sensitivityDragStartProject: ProjectState? = null
@@ -528,10 +543,11 @@ class EditorViewModel(
             is EditorUiEvent.InvertBoxSides -> invertBoxSides(event.boxId)
             is EditorUiEvent.DeleteBox -> deleteBox(event.boxId)
             is EditorUiEvent.AssignBoxToSlot -> assignBoxToSlot(event.slotId, event.boxId)
-            is EditorUiEvent.AssignWinnerToSlot -> assignWinner(event.slotId, event.side)
+            is EditorUiEvent.AssignWinnerToSlot -> assignWinner(event.slotId, event.side, event.sourceBoxId)
             is EditorUiEvent.AppendNextBeatSlotWithBox -> appendNextBeatSlotWithBox(event.boxId)
-            is EditorUiEvent.AppendNextBeatSlotWithWinner -> appendNextBeatSlotWithWinner(event.side)
+            is EditorUiEvent.AppendNextBeatSlotWithWinner -> appendNextBeatSlotWithWinner(event.side, event.sourceBoxId)
             is EditorUiEvent.FillRemainingBeatsWithBox -> fillRemainingBeatsWithBox(event.boxId)
+            is EditorUiEvent.ApplySavedCombo -> applySavedCombo(event.slotId, event.comboId)
             is EditorUiEvent.SelectAudioSegment -> selectAudioSegment(event.segmentId)
             EditorUiEvent.SplitAudioAtPlayhead -> splitAudioAtPlayhead()
             is EditorUiEvent.DeleteAudioSegmentRipple -> deleteAudioSegmentRipple(event.segmentId)
@@ -571,23 +587,54 @@ class EditorViewModel(
         _state.update { it.copy(selectedAudioSegmentId = segmentId) }
     }
 
+    private fun cacheAudioAnalysis(project: ProjectState) {
+        val uri = project.audioUri?.takeIf { it.isNotBlank() } ?: return
+        if (project.cachedOnsets.isEmpty() && project.waveformPeaks.isEmpty()) return
+        audioAnalysisCache[uri] = AudioAnalysisCacheEntry(
+            cachedOnsets = project.cachedOnsets,
+            waveformPeaks = project.waveformPeaks,
+        )
+        while (audioAnalysisCache.size > 3) {
+            val eldest = audioAnalysisCache.entries.firstOrNull()?.key ?: break
+            audioAnalysisCache.remove(eldest)
+        }
+    }
+
+    private fun stripForUndo(project: ProjectState): ProjectState {
+        cacheAudioAnalysis(project)
+        return project.copy(cachedOnsets = emptyList(), waveformPeaks = emptyList())
+    }
+
+    private fun rehydrateFromCache(project: ProjectState): ProjectState {
+        val uri = project.audioUri?.takeIf { it.isNotBlank() } ?: return project
+        val cached = audioAnalysisCache[uri] ?: return project
+        val onsets = project.cachedOnsets.ifEmpty { cached.cachedOnsets }
+        val peaks = project.waveformPeaks.ifEmpty { cached.waveformPeaks }
+        return if (onsets === project.cachedOnsets && peaks === project.waveformPeaks) {
+            project
+        } else {
+            project.copy(cachedOnsets = onsets, waveformPeaks = peaks)
+        }
+    }
+
     private fun pushUndoSnapshot(project: ProjectState) {
         if (undoStack.size >= 30) {
             undoStack.removeFirst()
         }
-        undoStack.addLast(project)
+        undoStack.addLast(stripForUndo(project))
         redoStack.clear()
     }
 
     private fun performUndo() {
-        val previous = undoStack.removeLastOrNull()
-        if (previous == null) {
+        val rawPrevious = undoStack.removeLastOrNull()
+        if (rawPrevious == null) {
             emitEffect(EditorUiEffect.ShowMessage("Nada para desfazer."))
             return
         }
+        val previous = rehydrateFromCache(rawPrevious)
         _state.value.project?.let { current ->
             if (redoStack.size >= 30) redoStack.removeFirst()
-            redoStack.addLast(current)
+            redoStack.addLast(stripForUndo(current))
         }
         val audioEnd = previous.audioSegments.lastOrNull()?.endFrame ?: 0L
         val slotEnd = previous.slots.lastOrNull()?.endFrame ?: 0L
@@ -598,13 +645,14 @@ class EditorViewModel(
         persistAndPublish(previous, debounce = false, recordUndo = false) { s ->
             val audioDisplay = previous.audioUri?.let { uri ->
                 if (uri == s.project?.audioUri) s.audioDisplayName
-                else uri.substringAfterLast('/').substringAfterLast(':').ifBlank { "Áudio" }
+                else sanitizeAudioDisplayName(previous.audioDisplayName ?: uri)
             }
             s.copy(
                 currentFrame = _playheadFrame.value,
                 totalFrames = totalFrames,
                 beatMarkerFrames = markers,
                 waveformPeaks = if (!previous.audioUri.isNullOrBlank()) previous.waveformPeaks else emptyList(),
+                cachedOnsets = if (!previous.audioUri.isNullOrBlank()) previous.cachedOnsets else emptyList(),
                 detectedBpm = if (!previous.audioUri.isNullOrBlank()) previous.detectedBpm else 0f,
                 audioDisplayName = audioDisplay,
                 selectedSlotId = previous.slots.firstOrNull { it.id == s.selectedSlotId }?.id
@@ -620,14 +668,15 @@ class EditorViewModel(
     }
 
     private fun performRedo() {
-        val next = redoStack.removeLastOrNull()
-        if (next == null) {
+        val rawNext = redoStack.removeLastOrNull()
+        if (rawNext == null) {
             emitEffect(EditorUiEffect.ShowMessage("Nada para refazer."))
             return
         }
+        val next = rehydrateFromCache(rawNext)
         _state.value.project?.let { current ->
             if (undoStack.size >= 30) undoStack.removeFirst()
-            undoStack.addLast(current)
+            undoStack.addLast(stripForUndo(current))
         }
         val audioEnd = next.audioSegments.lastOrNull()?.endFrame ?: 0L
         val slotEnd = next.slots.lastOrNull()?.endFrame ?: 0L
@@ -638,13 +687,14 @@ class EditorViewModel(
         persistAndPublish(next, debounce = false, recordUndo = false) { s ->
             val audioDisplay = next.audioUri?.let { uri ->
                 if (uri == s.project?.audioUri) s.audioDisplayName
-                else uri.substringAfterLast('/').substringAfterLast(':').ifBlank { "Áudio" }
+                else sanitizeAudioDisplayName(next.audioDisplayName ?: uri)
             }
             s.copy(
                 currentFrame = _playheadFrame.value,
                 totalFrames = totalFrames,
                 beatMarkerFrames = markers,
                 waveformPeaks = if (!next.audioUri.isNullOrBlank()) next.waveformPeaks else emptyList(),
+                cachedOnsets = if (!next.audioUri.isNullOrBlank()) next.cachedOnsets else emptyList(),
                 detectedBpm = if (!next.audioUri.isNullOrBlank()) next.detectedBpm else 0f,
                 audioDisplayName = audioDisplay,
                 selectedSlotId = next.slots.firstOrNull { it.id == s.selectedSlotId }?.id
@@ -675,6 +725,7 @@ class EditorViewModel(
                 runCatching { projectRepository.saveProject(pendingToFlush) }
             }
         }
+        audioAnalysisCache.clear()
         undoStack.clear()
         redoStack.clear()
         sensitivityDragStartProject = null
@@ -703,6 +754,7 @@ class EditorViewModel(
             } else {
                 loaded.slots.drop(1).map { it.startFrame }
             }
+            cacheAudioAnalysis(loaded)
             _state.update {
                 EditorUiState(
                     project = loaded,
@@ -733,7 +785,9 @@ class EditorViewModel(
                     importedClips = computeImportedClips(loaded),
                     selectedSlotId = loaded.slots.firstOrNull()?.id,
                     lastActiveBoxId = loaded.boxes.lastOrNull()?.id,
-                    audioDisplayName = loaded.audioUri?.substringAfterLast('/')?.takeIf { it.isNotBlank() },
+                    audioDisplayName = loaded.audioUri?.let { uri ->
+                        sanitizeAudioDisplayName(loaded.audioDisplayName ?: uri)
+                    },
                     hapticsEnabled = settingsRepository.settings.value.hapticFeedbackEnabled,
                     errorMessage = null,
                 )
@@ -1343,7 +1397,7 @@ class EditorViewModel(
         } else {
             val selectedId = current.selectedSlot?.id
             if (selectedId != null) {
-                val assigned = project.slots.map { slot ->
+                project.slots.map { slot ->
                     if (slot.id == selectedId) {
                         slot.copy(
                             kind = SlotKind.BoxSplit(
@@ -1358,12 +1412,6 @@ class EditorViewModel(
                         slot
                     }
                 }
-                val slotIndex = assigned.indexOfFirst { it.id == selectedId }
-                if (slotIndex >= 0) {
-                    cascadeFollowingWinners(assigned, slotIndex, newBox, fps)
-                } else {
-                    assigned
-                }
             } else {
                 project.slots
             }
@@ -1372,6 +1420,7 @@ class EditorViewModel(
             boxes = updatedBoxes,
             slots = updatedSlots,
             importedClips = updatedImported,
+            savedCombos = recordSavedCombo(project.savedCombos, newBox),
         )
         if (newlyCreatedStartFrame != null) {
             _playheadFrame.value = newlyCreatedStartFrame
@@ -1673,21 +1722,27 @@ class EditorViewModel(
                 slot
             }
         }
-        // Cascade immediately following non-overridden Winner slots to inherit the new box's clips & timing
-        val cascadedSlots = cascadeFollowingWinners(assignedSlots, slotIndex, targetBox, fps)
-        persistAndPublish(project.copy(slots = cascadedSlots), debounce = false) { s ->
+        // Do not silently cascade or mutate subsequent Winner slots (Bug 1.1 fix).
+        persistAndPublish(
+            project.copy(
+                slots = assignedSlots,
+                savedCombos = recordSavedCombo(project.savedCombos, targetBox),
+            ),
+            debounce = false,
+        ) { s ->
             s.copy(lastActiveBoxId = boxId)
         }
     }
 
-    private fun assignWinner(slotId: String, side: BoxSide) {
+    private fun assignWinner(slotId: String, side: BoxSide, sourceBoxId: String? = null) {
         val current = _state.value
         val project = current.project ?: return
         val fps = current.fpsInt
         val slotIndex = project.slots.indexOfFirst { it.id == slotId }
         if (slotIndex < 0) return
 
-        val inheritedBoxId = findPrecedingBoxId(project, slotIndex)
+        val inheritedBoxId = sourceBoxId?.takeIf { id -> project.boxes.any { it.id == id } }
+            ?: findPrecedingBoxId(project, slotIndex)
             ?: current.lastActiveBoxId
             ?: project.boxes.lastOrNull()?.id
             ?: return
@@ -1923,31 +1978,85 @@ class EditorViewModel(
             }
     }
 
-    private fun cascadeFollowingWinners(
-        slots: List<TimelineSlot>,
-        boxSlotIndex: Int,
-        box: ClipBox,
-        fps: Int,
-    ): List<TimelineSlot> {
-        val mutable = slots.toMutableList()
-        for (i in (boxSlotIndex + 1) until mutable.size) {
-            val s = mutable[i]
-            val kind = s.kind as? SlotKind.Winner ?: break
-            if (kind.overrideClip != null || !kind.inheritTiming) continue
-            val clip = if (kind.side == BoxSide.A) box.clipA else box.clipB
-            val rawSlip = if (kind.side == BoxSide.A) box.clipASlipFrame else box.clipBSlipFrame
-            val rawSpeed = if (kind.side == BoxSide.A) box.clipASpeed else box.clipBSpeed
-            val safeSpeed = clampSpeed(rawSpeed)
-            val safeSlip = clampSlip(rawSlip, clip.durationUs, s.endFrame - s.startFrame, fps, safeSpeed)
-            mutable[i] = s.copy(
-                kind = kind.copy(
-                    inheritedFromBoxId = box.id,
-                    slipFrame = safeSlip,
-                    speed = safeSpeed,
-                )
-            )
+    private fun applySavedCombo(slotId: String, comboId: String) {
+        val current = _state.value
+        val project = current.project ?: return
+        val combo = project.savedCombos.firstOrNull { it.id == comboId } ?: return
+        val existingBox = project.boxes.firstOrNull {
+            it.clipA.uri == combo.clipA.uri && it.clipB.uri == combo.clipB.uri
         }
-        return mutable
+        val targetBox = existingBox ?: ClipBox(
+            id = "box-${UUID.randomUUID().toString().take(8)}",
+            name = combo.label.ifBlank { "Caixa ${project.boxes.size + 1}" },
+            isFavorite = false,
+            clipA = combo.clipA,
+            clipB = combo.clipB,
+            clipASlipFrame = combo.clipASlipFrame,
+            clipASpeed = clampSpeed(combo.clipASpeed),
+            clipAScale = 1.0f,
+            clipACropX = 0.0f,
+            clipACropY = 0.0f,
+            clipAVolume = 1.0f,
+            clipAMuted = true,
+            clipBSlipFrame = combo.clipBSlipFrame,
+            clipBSpeed = clampSpeed(combo.clipBSpeed),
+            clipBScale = 1.0f,
+            clipBCropX = 0.0f,
+            clipBCropY = 0.0f,
+            clipBVolume = 1.0f,
+            clipBMuted = true,
+        )
+        val updatedBoxes = if (existingBox != null) project.boxes else project.boxes + targetBox
+        val updatedSlots = project.slots.map { slot ->
+            if (slot.id == slotId) {
+                slot.copy(
+                    kind = SlotKind.BoxSplit(
+                        boxId = targetBox.id,
+                        clipASlipOverride = null,
+                        clipBSlipOverride = null,
+                        clipASpeedOverride = null,
+                        clipBSpeedOverride = null,
+                    )
+                )
+            } else {
+                slot
+            }
+        }
+        persistAndPublish(
+            project.copy(
+                boxes = updatedBoxes,
+                slots = updatedSlots,
+                savedCombos = recordSavedCombo(project.savedCombos, targetBox),
+            ),
+            debounce = false,
+        ) { s ->
+            s.copy(lastActiveBoxId = targetBox.id)
+        }
+        if (current.hapticsEnabled) emitEffect(EditorUiEffect.TriggerHapticTick)
+    }
+
+    private fun recordSavedCombo(
+        existing: List<SavedCombo>,
+        box: ClipBox,
+    ): List<SavedCombo> {
+        val nowMs = System.currentTimeMillis()
+        val label = box.name.ifBlank {
+            "${box.clipA.displayName.substringBeforeLast('.')} / ${box.clipB.displayName.substringBeforeLast('.')}"
+        }
+        val entry = SavedCombo(
+            id = "combo-${box.id}",
+            label = label.take(36),
+            clipA = box.clipA,
+            clipB = box.clipB,
+            clipASlipFrame = box.clipASlipFrame,
+            clipASpeed = clampSpeed(box.clipASpeed),
+            clipBSlipFrame = box.clipBSlipFrame,
+            clipBSpeed = clampSpeed(box.clipBSpeed),
+            usedAtEpochMs = nowMs,
+        )
+        return (listOf(entry) + existing.filterNot {
+            it.clipA.uri == box.clipA.uri && it.clipB.uri == box.clipB.uri
+        }).take(12)
     }
 
     private fun syncDependentWinnersForBoxSide(
@@ -2205,13 +2314,16 @@ class EditorViewModel(
         if (current.hapticsEnabled) emitEffect(EditorUiEffect.TriggerHapticTick)
     }
 
-    private fun appendNextBeatSlotWithWinner(side: BoxSide) {
+    private fun appendNextBeatSlotWithWinner(side: BoxSide, sourceBoxId: String? = null) {
         val current = _state.value
         val project = current.project ?: return
-        val sourceBox = current.activeWinnerSourceBox ?: project.boxes.lastOrNull() ?: run {
-            emitEffect(EditorUiEffect.ShowMessage("Crie uma Caixa primeiro."))
-            return
-        }
+        val sourceBox = sourceBoxId?.let { id -> project.boxes.firstOrNull { it.id == id } }
+            ?: current.activeWinnerSourceBox
+            ?: project.boxes.lastOrNull()
+            ?: run {
+                emitEffect(EditorUiEffect.ShowMessage("Crie uma Caixa primeiro."))
+                return
+            }
         val lastEnd = project.slots.lastOrNull()?.endFrame ?: 0L
         val range = coreBridge.computeNextBeatSlotRange(
             beatFrames = if (current.hasAudio) current.beatMarkerFrames else emptyList(),
@@ -2675,5 +2787,21 @@ class EditorViewModel(
 
     private fun emitEffect(effect: EditorUiEffect) {
         viewModelScope.launch { _effects.send(effect) }
+    }
+}
+
+private val EXTRACTED_AUDIO_HASH_REGEX = Regex("^audio_[0-9a-fA-F]{8,}(\\.[a-zA-Z0-9]+)?$")
+
+internal fun sanitizeAudioDisplayName(raw: String?): String {
+    if (raw.isNullOrBlank()) return "Áudio"
+    val decoded = raw
+        .substringAfterLast('/')
+        .substringAfterLast(':')
+        .substringBefore('?')
+        .trim()
+    return when {
+        decoded.isBlank() -> "Áudio"
+        EXTRACTED_AUDIO_HASH_REGEX.matches(decoded) -> "Áudio extraído"
+        else -> decoded
     }
 }

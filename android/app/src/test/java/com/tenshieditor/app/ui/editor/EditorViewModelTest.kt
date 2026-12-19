@@ -163,11 +163,11 @@ class EditorViewModelTest {
         vm.onEvent(EditorUiEvent.UpdateBoxClipTrimSpeed(box2.id, BoxSide.A, 90L, 1.25f, 0.1f))
         advanceUntilIdle()
 
-        // Slot 1 Winner MUST have cascaded to Caixa 2 AND synced slip=90, speed=1.25x!
-        val cascadedWinner = vm.state.value.project!!.slots[1].kind as SlotKind.Winner
-        assertEquals(box2.id, cascadedWinner.inheritedFromBoxId)
-        assertEquals(90L, cascadedWinner.slipFrame)
-        assertEquals(1.25f, cascadedWinner.speed, 1e-5f)
+        // Slot 1 Winner must NOT be silently mutated when Slot 0 changes to Caixa 2 (Bug 1.1 fix)
+        val preservedWinner = vm.state.value.project!!.slots[1].kind as SlotKind.Winner
+        assertEquals(box1.id, preservedWinner.inheritedFromBoxId)
+        assertEquals(45L, preservedWinner.slipFrame)
+        assertEquals(1.5f, preservedWinner.speed, 1e-5f)
 
         // Imported clips region must track all 4 unique imported clips
         assertEquals(4, vm.state.value.importedClips.size)

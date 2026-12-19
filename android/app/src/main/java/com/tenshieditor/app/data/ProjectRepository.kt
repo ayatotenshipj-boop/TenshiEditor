@@ -62,13 +62,14 @@ class FileProjectRepository(
             val existingCount = listProjectsLocked().size
             val resolvedName = name.trim().ifEmpty { "Projeto ${existingCount + 1}" }
             val project = ProjectState(
-                schemaVersion = 3u,
+                schemaVersion = 4u,
                 id = UUID.randomUUID().toString(),
                 name = resolvedName,
                 aspectRatio = aspectRatio,
                 fps = fps,
                 codec = codec,
                 audioUri = null,
+                audioDisplayName = null,
                 audioIsAacCompatible = false,
                 audioVolume = 1.0f,
                 audioMuted = false,
@@ -83,6 +84,7 @@ class FileProjectRepository(
                 detectedBpm = 0f,
                 beatSensitivity = 0.50f,
                 cachedOnsets = emptyList(),
+                savedCombos = emptyList(),
             )
             writeProjectAtomicLocked(project)
             project

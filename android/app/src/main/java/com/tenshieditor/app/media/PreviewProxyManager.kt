@@ -21,6 +21,7 @@ import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import com.tenshieditor.app.core.CacheManager
@@ -53,7 +54,7 @@ private data class ProxyTask(
 )
 
 /**
- * Downscales any input clip to a hardware-friendly multiple-of-16 low-res proxy size while
+ * Downscales any input clip to a hardware-friendly multiple-of-2 low-res proxy size while
  * preserving the exact source aspect ratio so preview framing matches native export 1:1.
  */
 @UnstableApi
@@ -87,12 +88,17 @@ private class ProxyScaleEffect(
 
 /**
  * Generates and caches lightweight low-resolution 30fps H.264 preview proxies with short 0.5s
- * keyframe intervals (audio stripped) so dual-clip WIS playback and timeline scrubbing remain
- * fluid even when source clips are heavy 1080p60 or 4K files.
+ * keyframe intervals (preserves audio as AAC when present) so dual-clip WIS playback and timeline
+ * scrubbing remain fluid even when source clips are heavy 1080p60 or 4K files.
  *
  * IMPORTANT: Only preview players ([PreviewPlayer], [ClipTrimSpeedScreen]) consume proxies.
  * Final export ([Media3VideoExporter]) ALWAYS renders directly from the original native clip URIs.
  */
+data class ProxyBuildProgress(
+    val progressFraction: Float,
+    val remainingCount: Int,
+)
+
 @OptIn(UnstableApi::class)
 class PreviewProxyManager(
     private val context: Context,
@@ -108,6 +114,9 @@ class PreviewProxyManager(
 
     private var activeTask: ProxyTask? = null
     private var activeTransformer: Transformer? = null
+    private var activeTaskToken: Long = 0L
+    private var progressRunnable: Runnable? = null
+    private val progressHolder = ProgressHolder()
     private var pausedForExport: Boolean = false
     private var pausedForPlayback: Boolean = false
     private var lastQuality: PreviewQuality? = null
@@ -117,6 +126,9 @@ class PreviewProxyManager(
 
     private val _isBuilding = MutableStateFlow(false)
     val isBuilding: StateFlow<Boolean> = _isBuilding.asStateFlow()
+
+    private val _buildProgress = MutableStateFlow<ProxyBuildProgress?>(null)
+    val buildProgress: StateFlow<ProxyBuildProgress?> = _buildProgress.asStateFlow()
 
     fun resolveUri(originalUri: String): String =
         _proxies.value[originalUri] ?: originalUri
@@ -235,7 +247,38 @@ class PreviewProxyManager(
         }
     }
 
+    private fun stopProgressPollingOnMain() {
+        progressRunnable?.let { mainHandler.removeCallbacks(it) }
+        progressRunnable = null
+        _buildProgress.value = null
+    }
+
+    private fun startProgressPollingOnMain(token: Long) {
+        stopProgressPollingOnMain()
+        val runnable = object : Runnable {
+            override fun run() {
+                if (token != activeTaskToken) return
+                val transformer = activeTransformer ?: return
+                val state = runCatching { transformer.getProgress(progressHolder) }
+                    .getOrDefault(Transformer.PROGRESS_STATE_UNAVAILABLE)
+                if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                    _buildProgress.value = ProxyBuildProgress(
+                        progressFraction = (progressHolder.progress / 100f).coerceIn(0f, 1f),
+                        remainingCount = pendingQueue.size + 1,
+                    )
+                }
+                if (token == activeTaskToken && activeTransformer != null) {
+                    mainHandler.postDelayed(this, 350L)
+                }
+            }
+        }
+        progressRunnable = runnable
+        mainHandler.postDelayed(runnable, 350L)
+    }
+
     private fun pauseActiveTaskOnMain() {
+        activeTaskToken++
+        stopProgressPollingOnMain()
         val current = activeTask
         if (current != null) {
             val transformer = activeTransformer
@@ -252,6 +295,8 @@ class PreviewProxyManager(
     }
 
     private fun cancelActiveAndClearQueueOnMain() {
+        activeTaskToken++
+        stopProgressPollingOnMain()
         val transformer = activeTransformer
         activeTransformer = null
         val current = activeTask
@@ -286,6 +331,7 @@ class PreviewProxyManager(
         }
 
         val mediaItem = MediaItem.fromUri(Uri.parse(next.originalUri))
+        val token = ++activeTaskToken
         activeTask = next
         _isBuilding.value = true
 
@@ -301,16 +347,18 @@ class PreviewProxyManager(
                 cacheManager.proxiesDir.mkdirs()
                 if (next.tempFile.exists()) next.tempFile.delete()
                 mainHandler.post {
-                    if (activeTask?.cacheKey != next.cacheKey || pausedForExport || pausedForPlayback) {
+                    if (token != activeTaskToken || pausedForExport || pausedForPlayback) {
                         return@post
                     }
-                    startProxyTransformerOnMain(next, mediaItem, hasAudio)
+                    startProxyTransformerOnMain(next, mediaItem, hasAudio, token)
                 }
             }
         }.onFailure { err ->
             android.util.Log.w("PreviewProxyManager", "Falha ao agendar proxy: ${err.message}")
-            activeTask = null
-            _isBuilding.value = false
+            if (token == activeTaskToken) {
+                activeTask = null
+                _isBuilding.value = false
+            }
         }
     }
 
@@ -318,6 +366,7 @@ class PreviewProxyManager(
         next: ProxyTask,
         mediaItem: MediaItem,
         hasAudio: Boolean,
+        token: Long,
     ) {
         try {
             val videoEffects = listOf(
@@ -361,7 +410,8 @@ class PreviewProxyManager(
                 .addListener(
                     object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                            if (activeTask?.cacheKey != next.cacheKey) return
+                            if (token != activeTaskToken) return
+                            stopProgressPollingOnMain()
                             activeTransformer = null
                             activeTask = null
                             val ok = next.tempFile.exists() && next.tempFile.length() > 1_024L &&
@@ -402,7 +452,8 @@ class PreviewProxyManager(
                             exportResult: ExportResult,
                             exportException: ExportException,
                         ) {
-                            if (activeTask?.cacheKey != next.cacheKey) return
+                            if (token != activeTaskToken) return
+                            stopProgressPollingOnMain()
                             android.util.Log.w(
                                 "PreviewProxyManager",
                                 "Erro ao gerar proxy (${next.cacheKey}): ${exportException.message}",
@@ -419,7 +470,9 @@ class PreviewProxyManager(
 
             activeTransformer = transformer
             transformer.start(composition, next.tempFile.absolutePath)
+            startProgressPollingOnMain(token)
         } catch (err: Throwable) {
+            stopProgressPollingOnMain()
             android.util.Log.w(
                 "PreviewProxyManager",
                 "Falha ao iniciar proxy (${next.cacheKey}): ${err.message}",

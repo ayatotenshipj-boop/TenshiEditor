@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "tenshi_core"
-version = "0.7.1"
+version = "1.0.0"
 dependencies = [
  "quick-xml",
  "serde",

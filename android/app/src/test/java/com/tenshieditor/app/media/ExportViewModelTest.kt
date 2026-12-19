@@ -58,13 +58,14 @@ class ExportViewModelTest {
     private fun sampleProject(): ProjectState {
         val clip = ClipRef("c1", "content://video/1", "Clip 1", 5_000_000L, 1920u, 1080u, 0u, listOf(0L))
         return ProjectState(
-            schemaVersion = 3u,
+            schemaVersion = 4u,
             id = "p1",
             name = "Test",
             aspectRatio = AspectRatio.RATIO3X4,
             fps = Fps.FPS60,
             codec = VideoCodec.H264,
             audioUri = null,
+            audioDisplayName = null,
             audioIsAacCompatible = false,
             audioVolume = 1.0f,
             audioMuted = false,
@@ -86,6 +87,7 @@ class ExportViewModelTest {
             detectedBpm = 0f,
             beatSensitivity = 0.50f,
             cachedOnsets = emptyList(),
+            savedCombos = emptyList(),
         )
     }
 

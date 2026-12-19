@@ -2262,6 +2262,7 @@ data class ProjectState (
     var `fps`: Fps, 
     var `codec`: VideoCodec, 
     var `audioUri`: kotlin.String?, 
+    var `audioDisplayName`: kotlin.String?, 
     var `audioIsAacCompatible`: kotlin.Boolean, 
     var `audioVolume`: kotlin.Float, 
     var `audioMuted`: kotlin.Boolean, 
@@ -2275,7 +2276,8 @@ data class ProjectState (
     var `waveformPeaks`: List<kotlin.Float>, 
     var `detectedBpm`: kotlin.Float, 
     var `beatSensitivity`: kotlin.Float, 
-    var `cachedOnsets`: List<BeatOnset>
+    var `cachedOnsets`: List<BeatOnset>, 
+    var `savedCombos`: List<SavedCombo>
 ) {
     
     companion object
@@ -2294,6 +2296,7 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterTypeFps.read(buf),
             FfiConverterTypeVideoCodec.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterBoolean.read(buf),
@@ -2308,6 +2311,7 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterSequenceTypeBeatOnset.read(buf),
+            FfiConverterSequenceTypeSavedCombo.read(buf),
         )
     }
 
@@ -2319,6 +2323,7 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterTypeFps.allocationSize(value.`fps`) +
             FfiConverterTypeVideoCodec.allocationSize(value.`codec`) +
             FfiConverterOptionalString.allocationSize(value.`audioUri`) +
+            FfiConverterOptionalString.allocationSize(value.`audioDisplayName`) +
             FfiConverterBoolean.allocationSize(value.`audioIsAacCompatible`) +
             FfiConverterFloat.allocationSize(value.`audioVolume`) +
             FfiConverterBoolean.allocationSize(value.`audioMuted`) +
@@ -2332,7 +2337,8 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterSequenceFloat.allocationSize(value.`waveformPeaks`) +
             FfiConverterFloat.allocationSize(value.`detectedBpm`) +
             FfiConverterFloat.allocationSize(value.`beatSensitivity`) +
-            FfiConverterSequenceTypeBeatOnset.allocationSize(value.`cachedOnsets`)
+            FfiConverterSequenceTypeBeatOnset.allocationSize(value.`cachedOnsets`) +
+            FfiConverterSequenceTypeSavedCombo.allocationSize(value.`savedCombos`)
     )
 
     override fun write(value: ProjectState, buf: ByteBuffer) {
@@ -2343,6 +2349,7 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterTypeFps.write(value.`fps`, buf)
             FfiConverterTypeVideoCodec.write(value.`codec`, buf)
             FfiConverterOptionalString.write(value.`audioUri`, buf)
+            FfiConverterOptionalString.write(value.`audioDisplayName`, buf)
             FfiConverterBoolean.write(value.`audioIsAacCompatible`, buf)
             FfiConverterFloat.write(value.`audioVolume`, buf)
             FfiConverterBoolean.write(value.`audioMuted`, buf)
@@ -2357,6 +2364,67 @@ public object FfiConverterTypeProjectState: FfiConverterRustBuffer<ProjectState>
             FfiConverterFloat.write(value.`detectedBpm`, buf)
             FfiConverterFloat.write(value.`beatSensitivity`, buf)
             FfiConverterSequenceTypeBeatOnset.write(value.`cachedOnsets`, buf)
+            FfiConverterSequenceTypeSavedCombo.write(value.`savedCombos`, buf)
+    }
+}
+
+
+
+data class SavedCombo (
+    var `id`: kotlin.String, 
+    var `label`: kotlin.String, 
+    var `clipA`: ClipRef, 
+    var `clipB`: ClipRef, 
+    var `clipASlipFrame`: kotlin.Long, 
+    var `clipASpeed`: kotlin.Float, 
+    var `clipBSlipFrame`: kotlin.Long, 
+    var `clipBSpeed`: kotlin.Float, 
+    var `usedAtEpochMs`: kotlin.Long
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSavedCombo: FfiConverterRustBuffer<SavedCombo> {
+    override fun read(buf: ByteBuffer): SavedCombo {
+        return SavedCombo(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterTypeClipRef.read(buf),
+            FfiConverterTypeClipRef.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SavedCombo) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`label`) +
+            FfiConverterTypeClipRef.allocationSize(value.`clipA`) +
+            FfiConverterTypeClipRef.allocationSize(value.`clipB`) +
+            FfiConverterLong.allocationSize(value.`clipASlipFrame`) +
+            FfiConverterFloat.allocationSize(value.`clipASpeed`) +
+            FfiConverterLong.allocationSize(value.`clipBSlipFrame`) +
+            FfiConverterFloat.allocationSize(value.`clipBSpeed`) +
+            FfiConverterLong.allocationSize(value.`usedAtEpochMs`)
+    )
+
+    override fun write(value: SavedCombo, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`label`, buf)
+            FfiConverterTypeClipRef.write(value.`clipA`, buf)
+            FfiConverterTypeClipRef.write(value.`clipB`, buf)
+            FfiConverterLong.write(value.`clipASlipFrame`, buf)
+            FfiConverterFloat.write(value.`clipASpeed`, buf)
+            FfiConverterLong.write(value.`clipBSlipFrame`, buf)
+            FfiConverterFloat.write(value.`clipBSpeed`, buf)
+            FfiConverterLong.write(value.`usedAtEpochMs`, buf)
     }
 }
 
@@ -3682,6 +3750,34 @@ public object FfiConverterSequenceTypeExportSlotPlan: FfiConverterRustBuffer<Lis
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeExportSlotPlan.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeSavedCombo: FfiConverterRustBuffer<List<SavedCombo>> {
+    override fun read(buf: ByteBuffer): List<SavedCombo> {
+        val len = buf.getInt()
+        return List<SavedCombo>(len) {
+            FfiConverterTypeSavedCombo.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<SavedCombo>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeSavedCombo.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<SavedCombo>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeSavedCombo.write(it, buf)
         }
     }
 }

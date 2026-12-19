@@ -219,7 +219,7 @@ fun SyncSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "♪ ${audioDisplayName?.ifBlank { "Áudio do projeto" } ?: "Áudio do projeto"}",
+                            text = "♪ ${sanitizeAudioDisplayName(audioDisplayName)}",
                             style = MaterialTheme.typography.labelMedium,
                             color = TenshiTextPrimary,
                             maxLines = 1,
@@ -251,6 +251,15 @@ fun SyncSheet(
                             onValueChange = onAudioVolumeChange,
                             valueRange = 0f..1.5f,
                             modifier = Modifier.weight(1f),
+                            thumb = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(TenshiAccent)
+                                        .border(2.dp, TenshiSurface, CircleShape),
+                                )
+                            },
                             colors = SliderDefaults.colors(
                                 thumbColor = TenshiAccent,
                                 activeTrackColor = TenshiAccent,
@@ -408,6 +417,15 @@ fun SyncSheet(
                             onValueChangeFinished = onSensitivityCommit,
                             enabled = hasAudio,
                             valueRange = 0f..1f,
+                            thumb = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .background(if (hasAudio) TenshiAccent else TenshiBorderStrong)
+                                        .border(2.dp, TenshiSurface, CircleShape),
+                                )
+                            },
                             colors = SliderDefaults.colors(
                                 thumbColor = TenshiAccent,
                                 activeTrackColor = TenshiAccent,
@@ -422,18 +440,6 @@ fun SyncSheet(
                             Text("Principais", style = MaterialTheme.typography.labelSmall, color = TenshiTextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("+ Snares", style = MaterialTheme.typography.labelSmall, color = TenshiTextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                    }
-
-                    OutlinedButton(
-                        onClick = onPickAudioForAutoSync,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Text(
-                            if (hasAudio) "Trocar áudio" else "Escolher áudio",
-                            color = TenshiAccent,
-                        )
                     }
                 }
 

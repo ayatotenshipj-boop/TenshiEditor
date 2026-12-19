@@ -252,32 +252,34 @@ class PreviewPlayer(
         lastSyncFps = fps
 
         val safeFps = fps.coerceAtLeast(1)
-        if (project == null || slot == null) {
+        val activeSlot = slot?.takeIf { currentFrame in it.startFrame until it.endFrame }
+            ?: project?.slots?.firstOrNull { currentFrame in it.startFrame until it.endFrame }
+        if (project == null || activeSlot == null) {
             clearVideoSlotA()
             clearVideoSlotB()
-            _renderState.update { it.copy(paneMode = ActivePreviewPaneMode.NONE) }
+            _renderState.update { it.copy(paneMode = ActivePreviewPaneMode.NONE, isSlotAReady = false, isSlotBReady = false) }
             lastSyncedSlotId = null
             lastSyncedSlotKind = null
             return
         }
 
-        val slotChanged = lastSyncedSlotId != slot.id
-        val kindChanged = lastSyncedSlotKind != slot.kind
+        val slotChanged = lastSyncedSlotId != activeSlot.id
+        val kindChanged = lastSyncedSlotKind != activeSlot.kind
         val playStateChanged = lastWasPlaying != isPlaying
         val scrubJustEnded = isScrubbingMode && !isScrubbing
         if (pendingProxyUpgrade && (!isPlaying || slotChanged)) {
             pendingProxyUpgrade = false
         }
-        lastSyncedSlotId = slot.id
-        lastSyncedSlotKind = slot.kind
+        lastSyncedSlotId = activeSlot.id
+        lastSyncedSlotKind = activeSlot.kind
         lastWasPlaying = isPlaying
         isScrubbingMode = isScrubbing
 
-        val slotOffsetFrames = (currentFrame - slot.startFrame).coerceAtLeast(0L)
+        val slotOffsetFrames = (currentFrame - activeSlot.startFrame).coerceAtLeast(0L)
         val slotOffsetMs = (slotOffsetFrames * 1_000L) / safeFps
         val nowMs = SystemClock.elapsedRealtime()
 
-        when (val kind = slot.kind) {
+        when (val kind = activeSlot.kind) {
             is SlotKind.BoxSplit -> {
                 val box = project.boxes.firstOrNull { it.id == kind.boxId }
                 if (box == null) {
@@ -1144,8 +1146,9 @@ class PreviewPlayer(
                 crop = crop,
             )
 
+            val overscan = if (framing.withinNaturalCover) 1.004f else 1.0f
             val matrix = Matrix().apply {
-                setScale(framing.scaleX, framing.scaleY, viewW / 2f, viewH / 2f)
+                setScale(framing.scaleX * overscan, framing.scaleY * overscan, viewW / 2f, viewH / 2f)
                 postTranslate(framing.translateXFraction * viewW, framing.translateYFraction * viewH)
             }
             textureView.setTransform(matrix)

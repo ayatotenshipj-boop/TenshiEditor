@@ -66,7 +66,7 @@ data class DeviceVideoItem(
 /**
  * Off-main-thread MediaStore gallery browser and memory-bounded thumbnail / filmstrip extractor:
  * - Filters out `DURATION <= 0` and `IS_PENDING != 0` items in MediaStore queries.
- * - Caps concurrent decoding with `Semaphore(3)` so rapid scrolling never saturates HW decoders.
+ * - Caps concurrent decoding with `Semaphore(1)` so rapid scrolling never saturates HW decoders alongside dual preview decoders.
  * - Uses byte-sized `LruCache`s (measured in KB) with `evictMemoryCache()` hooked into `onTrimMemory`.
  * - Extracts timeline & trim filmstrips via Media3 `FrameExtractor` (`media3-inspector-frame:1.10.1`)
  *   with automatic fallback to `MediaMetadataRetriever` when needed.

@@ -457,13 +457,15 @@ fun TimelineCanvas(
                                 val leftX = cx + (selSlot.startFrame - dragFrame) * pxPerFrame
                                 val rightX = cx + (selSlot.endFrame - dragFrame) * pxPerFrame
                                 val slotWidthPx = (rightX - leftX).coerceAtLeast(1f)
-                                val effectiveHitPx = minOf(trimHandleHitPx, slotWidthPx * 0.28f)
+                                val innerReachPx = minOf(trimHandleHitPx, slotWidthPx * 0.45f)
+                                val inLeftHandle = startOffset.x in (leftX - trimHandleHitPx)..(leftX + innerReachPx)
+                                val inRightHandle = startOffset.x in (rightX - innerReachPx)..(rightX + trimHandleHitPx)
                                 val distLeft = abs(startOffset.x - leftX)
                                 val distRight = abs(startOffset.x - rightX)
-                                if (distLeft <= effectiveHitPx && distLeft <= distRight) {
+                                if (inLeftHandle && (!inRightHandle || distLeft <= distRight)) {
                                     activeTrimSlotId = selSlot.id
                                     activeTrimIsStart = true
-                                } else if (distRight <= effectiveHitPx) {
+                                } else if (inRightHandle) {
                                     activeTrimSlotId = selSlot.id
                                     activeTrimIsStart = false
                                 }

@@ -595,8 +595,9 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         if (seg.muted || seg.volume <= 0.001f) {
                             audioSeqBuilder.addGap(segDurUs)
                         } else {
-                            val segProcessors = if (abs(seg.volume - 1f) > 0.01f) {
-                                listOf<AudioProcessor>(GainAudioProcessor(seg.volume))
+                            val effectiveSegVol = (plan.audioVolume * seg.volume).coerceIn(0f, 1.5f)
+                            val segProcessors = if (abs(effectiveSegVol - 1f) > 0.01f) {
+                                listOf<AudioProcessor>(GainAudioProcessor(effectiveSegVol))
                             } else {
                                 emptyList()
                             }
