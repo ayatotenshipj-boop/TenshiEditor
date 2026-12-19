@@ -20,9 +20,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -63,6 +65,7 @@ import com.tenshieditor.app.ui.theme.LocalTenshiMotion
 import com.tenshieditor.app.ui.theme.TenshiAccent
 import com.tenshieditor.app.ui.theme.TenshiBackground
 import com.tenshieditor.app.ui.theme.TenshiBorder
+import com.tenshieditor.app.ui.theme.TenshiBorderStrong
 import com.tenshieditor.app.ui.theme.TenshiClipB
 import com.tenshieditor.app.ui.theme.TenshiMonoStyle
 import com.tenshieditor.app.ui.theme.TenshiOnAccent
