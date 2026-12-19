@@ -14,11 +14,11 @@ android {
         applicationId = "com.tenshieditor.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("TENSHI_VERSION_CODE") as? String)?.toIntOrNull() ?: 700
+        versionCode = (project.findProperty("TENSHI_VERSION_CODE") as? String)?.toIntOrNull() ?: 701
         versionName = (project.findProperty("TENSHI_VERSION_NAME") as? String)
             ?.removePrefix("v")
-            ?.ifBlank { "0.7.0" }
-            ?: "0.7.0"
+            ?.ifBlank { "0.7.1" }
+            ?: "0.7.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
