@@ -100,6 +100,7 @@ fun BoxSheet(
     inline: Boolean = false,
     onCreateNewBox: () -> Unit,
     onAssignBoxToSlot: (slotId: String, boxId: String) -> Unit,
+    onUseBoxHere: (boxId: String) -> Unit = { boxId -> selectedSlot?.let { onAssignBoxToSlot(it.id, boxId) } },
     onReplaceBoxClip: (boxId: String, side: BoxSide) -> Unit,
     onAdjustBoxClip: (boxId: String, side: BoxSide) -> Unit,
     onAssignWinner: (slotId: String, side: BoxSide) -> Unit,
@@ -402,12 +403,8 @@ fun BoxSheet(
                             fps = safeFps,
                             isActiveInSelectedSlot = activeSlotBoxId == box.id,
                             usageCount = usageCounts[box.id] ?: 0,
-                            canAssignToSlot = selectedSlot != null,
-                            onUseInSlot = {
-                                selectedSlot?.let { slot ->
-                                    onAssignBoxToSlot(slot.id, box.id)
-                                }
-                            },
+                            canAssignToSlot = true,
+                            onUseInSlot = { onUseBoxHere(box.id) },
                             onToggleFavorite = { onToggleFavorite(box.id) },
                             onRequestRename = {
                                 renameTarget = box

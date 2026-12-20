@@ -145,6 +145,7 @@ class PreviewPlayer(
     private var lastSyncSlot: TimelineSlot? = null
     private var lastSyncFrame: Long = 0L
     private var lastSyncFps: Int = 60
+    private var suspendedForExport: Boolean = false
 
     private val _renderState = MutableStateFlow(PreviewRenderState())
     val renderState: StateFlow<PreviewRenderState> = _renderState.asStateFlow()
@@ -250,6 +251,7 @@ class PreviewPlayer(
         lastSyncSlot = slot
         lastSyncFrame = currentFrame
         lastSyncFps = fps
+        if (suspendedForExport) return
 
         val safeFps = fps.coerceAtLeast(1)
         val activeSlot = slot?.takeIf { currentFrame in it.startFrame until it.endFrame }
@@ -298,18 +300,28 @@ class PreviewPlayer(
                     activeBoxScaleB = box.clipBScale.takeIf { it.isFinite() }?.coerceIn(1f, 3f) ?: 1f
                 }
 
-                val speedA = (kind.clipASpeedOverride ?: box.clipASpeed)
+                val slotDurationUs = ((activeSlot.endFrame - activeSlot.startFrame).coerceAtLeast(1L) * 1_000_000L) / safeFps
+                val slotOffsetUs = (slotOffsetFrames * 1_000_000L) / safeFps
+                val normT = (slotOffsetUs.toDouble() / slotDurationUs.coerceAtLeast(1L).toDouble()).toFloat().coerceIn(0f, 1f)
+
+                val baseSpeedA = (kind.clipASpeedOverride ?: box.clipASpeed)
                     .takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
-                val speedB = (kind.clipBSpeedOverride ?: box.clipBSpeed)
+                val baseSpeedB = (kind.clipBSpeedOverride ?: box.clipBSpeed)
                     .takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
+                val rampA = if (kind.clipASpeedOverride != null) null else box.clipASpeedRamp
+                val rampB = if (kind.clipBSpeedOverride != null) null else box.clipBSpeedRamp
+                val speedA = SpeedRampMath.evaluate(rampA, baseSpeedA, normT)
+                val speedB = SpeedRampMath.evaluate(rampB, baseSpeedB, normT)
                 val slipAMs = ((kind.clipASlipOverride ?: box.clipASlipFrame).coerceAtLeast(0L) * 1_000L) / safeFps
                 val slipBMs = ((kind.clipBSlipOverride ?: box.clipBSlipFrame).coerceAtLeast(0L) * 1_000L) / safeFps
+                val offsetAMs = SpeedRampMath.computeSourceOffsetUs(rampA, baseSpeedA, slotDurationUs, slotOffsetUs) / 1_000L
+                val offsetBMs = SpeedRampMath.computeSourceOffsetUs(rampB, baseSpeedB, slotDurationUs, slotOffsetUs) / 1_000L
                 val targetAMs = loopOrClampMs(
-                    slipAMs + (slotOffsetMs * speedA).roundToLong(),
+                    slipAMs + offsetAMs,
                     box.clipA.durationUs,
                 )
                 val targetBMs = loopOrClampMs(
-                    slipBMs + (slotOffsetMs * speedB).roundToLong(),
+                    slipBMs + offsetBMs,
                     box.clipB.durationUs,
                 )
 
@@ -405,10 +417,14 @@ class PreviewPlayer(
                 if (!isLiveFramingDrag) {
                     activeWinnerCrop = kind.crop
                 }
-                val speed = kind.speed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
+                val slotDurationUs = ((activeSlot.endFrame - activeSlot.startFrame).coerceAtLeast(1L) * 1_000_000L) / safeFps
+                val slotOffsetUs = (slotOffsetFrames * 1_000_000L) / safeFps
+                val normT = (slotOffsetUs.toDouble() / slotDurationUs.coerceAtLeast(1L).toDouble()).toFloat().coerceIn(0f, 1f)
+                val baseSpeed = kind.speed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
+                val speed = SpeedRampMath.evaluate(kind.speedRamp, baseSpeed, normT)
                 val slipMs = (kind.slipFrame.coerceAtLeast(0L) * 1_000L) / safeFps
                 val targetMs = loopOrClampMs(
-                    slipMs + (slotOffsetMs * speed).roundToLong(),
+                    slipMs + SpeedRampMath.computeSourceOffsetUs(kind.speedRamp, baseSpeed, slotDurationUs, slotOffsetUs) / 1_000L,
                     clip.durationUs,
                 )
 
@@ -498,10 +514,14 @@ class PreviewPlayer(
                 val playUri = resolvePlaybackUri(clip.uri)
                 val isProxy = playUri != clip.uri
                 val seekParams = chooseSeekParameters(isScrubbing, isPlaying, isProxy = isProxy)
-                val speed = kind.speed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
+                val slotDurationUs = ((activeSlot.endFrame - activeSlot.startFrame).coerceAtLeast(1L) * 1_000_000L) / safeFps
+                val slotOffsetUs = (slotOffsetFrames * 1_000_000L) / safeFps
+                val normT = (slotOffsetUs.toDouble() / slotDurationUs.coerceAtLeast(1L).toDouble()).toFloat().coerceIn(0f, 1f)
+                val baseSpeed = kind.speed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1f
+                val speed = SpeedRampMath.evaluate(kind.speedRamp, baseSpeed, normT)
                 val slipMs = (kind.slipFrame.coerceAtLeast(0L) * 1_000L) / safeFps
                 val targetMs = loopOrClampMs(
-                    slipMs + (slotOffsetMs * speed).roundToLong(),
+                    slipMs + SpeedRampMath.computeSourceOffsetUs(kind.speedRamp, baseSpeed, slotDurationUs, slotOffsetUs) / 1_000L,
                     clip.durationUs,
                 )
                 val allowScrubSeek = !isScrubbing || (nowMs - lastScrubSeekMs >= 32L)
@@ -617,7 +637,7 @@ class PreviewPlayer(
         isPlaying: Boolean,
     ) {
         val audioUri = project?.audioUri?.takeIf { it.isNotBlank() }
-        if (audioUri == null) {
+        if (suspendedForExport || audioUri == null) {
             audioPlayer?.playWhenReady = false
             lastSyncedAudioSegmentId = null
             return
@@ -695,7 +715,37 @@ class PreviewPlayer(
 
     fun isAudioEnded(): Boolean = audioPlayer?.playbackState == Player.STATE_ENDED
 
+    fun suspendForExport() {
+        if (suspendedForExport) return
+        suspendedForExport = true
+        releasePlayersOnly()
+    }
+
+    fun resumeAfterExport() {
+        if (!suspendedForExport) return
+        suspendedForExport = false
+        val proj = lastSyncProject ?: return
+        val slot = lastSyncSlot ?: return
+        if (videoPlayerA == null) {
+            syncToFrame(
+                project = proj,
+                slot = slot,
+                currentFrame = lastSyncFrame,
+                fps = lastSyncFps,
+                isPlaying = false,
+                isScrubbing = false,
+            )
+            syncAudioToFrame(
+                project = proj,
+                currentFrame = lastSyncFrame,
+                fps = lastSyncFps,
+                isPlaying = false,
+            )
+        }
+    }
+
     override fun onStart(owner: LifecycleOwner) {
+        if (suspendedForExport) return
         val proj = lastSyncProject
         val slot = lastSyncSlot
         if (proj != null && slot != null && videoPlayerA == null) {

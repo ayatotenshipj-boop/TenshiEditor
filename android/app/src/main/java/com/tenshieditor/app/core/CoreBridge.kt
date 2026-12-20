@@ -14,12 +14,17 @@ import com.tenshieditor.core.FrameRange
 import com.tenshieditor.core.Mp4Metadata
 import com.tenshieditor.core.ParsedBeatSheet
 import com.tenshieditor.core.ProjectState
+import com.tenshieditor.core.SpeedRamp
+import com.tenshieditor.core.SpeedRampPoint
+import com.tenshieditor.core.SpeedRampPreset
+import com.tenshieditor.core.SpeedRampStep
 import com.tenshieditor.core.TimelineSlot
 import com.tenshieditor.core.UpdateInfo
 import com.tenshieditor.core.coreVersion
 import com.tenshieditor.core.ffiAppendFreeClipSlot
 import com.tenshieditor.core.ffiBuildContiguousSlotsFromBeats
 import com.tenshieditor.core.ffiBuildExportPlan
+import com.tenshieditor.core.ffiBuildSpeedRampSteps
 import com.tenshieditor.core.ffiClampBoxCropY
 import com.tenshieditor.core.ffiClampClipSpeed
 import com.tenshieditor.core.ffiClampCropTransform
@@ -27,7 +32,9 @@ import com.tenshieditor.core.ffiClampSlipFrame
 import com.tenshieditor.core.ffiClampSlipFrameWithSpeed
 import com.tenshieditor.core.ffiComputeBoxSplitRects
 import com.tenshieditor.core.ffiComputeConsumedSourceUs
+import com.tenshieditor.core.ffiComputeConsumedSourceUsWithRamp
 import com.tenshieditor.core.ffiComputeNextBeatSlotRange
+import com.tenshieditor.core.ffiComputeRampSourceOffsetUs
 import com.tenshieditor.core.ffiComputeWaveformPeaks
 import com.tenshieditor.core.ffiComputeWaveformPeaksI16Bytes
 import com.tenshieditor.core.ffiDeleteAudioSegmentRipple
@@ -38,6 +45,7 @@ import com.tenshieditor.core.ffiDetectBeatsPcmI16Bytes
 import com.tenshieditor.core.ffiDetectBeatsPcmI16BytesWithOffset
 import com.tenshieditor.core.ffiDetectBeatsPcmWithOffset
 import com.tenshieditor.core.ffiDuplicateSlot
+import com.tenshieditor.core.ffiEvaluateSpeedRamp
 import com.tenshieditor.core.ffiFilterOnsetsBySensitivity
 import com.tenshieditor.core.ffiInspectMp4File
 import com.tenshieditor.core.ffiParseAmprojBytes
@@ -46,6 +54,7 @@ import com.tenshieditor.core.ffiParseGithubRelease
 import com.tenshieditor.core.ffiParseSha256ChecksumFile
 import com.tenshieditor.core.ffiSerializeProjectJson
 import com.tenshieditor.core.ffiSnapUsToFrame
+import com.tenshieditor.core.ffiSpeedRampPresetPoints
 import com.tenshieditor.core.ffiSplitAudioSegmentAtFrame
 import com.tenshieditor.core.ffiSplitSlotAtFrame
 import com.tenshieditor.core.ffiTrimAudioSegmentRipple
@@ -83,6 +92,41 @@ interface CoreBridge {
     fun clampClipSpeed(speed: Float): Float
     fun clampBoxCropY(cropY: Float): Float
     fun computeConsumedSourceUs(slotDurationUs: Long, speed: Float): Long
+    fun speedRampPresetPoints(preset: SpeedRampPreset): List<SpeedRampPoint> =
+        com.tenshieditor.app.media.SpeedRampMath.presetPoints(preset)
+    fun evaluateSpeedRamp(ramp: SpeedRamp, fallbackSpeed: Float, normT: Float): Float =
+        com.tenshieditor.app.media.SpeedRampMath.evaluate(ramp, fallbackSpeed, normT)
+    fun computeRampSourceOffsetUs(
+        ramp: SpeedRamp,
+        fallbackSpeed: Float,
+        slotDurationUs: Long,
+        outputOffsetUs: Long,
+    ): Long = com.tenshieditor.app.media.SpeedRampMath.computeSourceOffsetUs(
+        ramp,
+        fallbackSpeed,
+        slotDurationUs,
+        outputOffsetUs,
+    )
+    fun computeConsumedSourceUsWithRamp(
+        slotDurationUs: Long,
+        fallbackSpeed: Float,
+        ramp: SpeedRamp,
+    ): Long = com.tenshieditor.app.media.SpeedRampMath.computeConsumedSourceUs(
+        slotDurationUs,
+        fallbackSpeed,
+        ramp,
+    )
+    fun buildSpeedRampSteps(
+        ramp: SpeedRamp,
+        fallbackSpeed: Float,
+        slotDurationUs: Long,
+        stepCount: Int = 24,
+    ): List<SpeedRampStep> = com.tenshieditor.app.media.SpeedRampMath.buildSteps(
+        ramp,
+        fallbackSpeed,
+        slotDurationUs,
+        stepCount,
+    )
     fun clampCropTransform(crop: CropTransform): CropTransform
     fun clampSlipFrame(requestedSlip: Long, clipDurationUs: Long, slotFrames: Long, fps: Int): Long
     fun clampSlipFrameWithSpeed(
@@ -249,6 +293,32 @@ class UniFfiCoreBridge : CoreBridge {
 
     override fun computeConsumedSourceUs(slotDurationUs: Long, speed: Float): Long =
         ffiComputeConsumedSourceUs(slotDurationUs, speed)
+
+    override fun speedRampPresetPoints(preset: SpeedRampPreset): List<SpeedRampPoint> =
+        ffiSpeedRampPresetPoints(preset)
+
+    override fun evaluateSpeedRamp(ramp: SpeedRamp, fallbackSpeed: Float, normT: Float): Float =
+        ffiEvaluateSpeedRamp(ramp, fallbackSpeed, normT)
+
+    override fun computeRampSourceOffsetUs(
+        ramp: SpeedRamp,
+        fallbackSpeed: Float,
+        slotDurationUs: Long,
+        outputOffsetUs: Long,
+    ): Long = ffiComputeRampSourceOffsetUs(ramp, fallbackSpeed, slotDurationUs, outputOffsetUs)
+
+    override fun computeConsumedSourceUsWithRamp(
+        slotDurationUs: Long,
+        fallbackSpeed: Float,
+        ramp: SpeedRamp,
+    ): Long = ffiComputeConsumedSourceUsWithRamp(slotDurationUs, fallbackSpeed, ramp)
+
+    override fun buildSpeedRampSteps(
+        ramp: SpeedRamp,
+        fallbackSpeed: Float,
+        slotDurationUs: Long,
+        stepCount: Int,
+    ): List<SpeedRampStep> = ffiBuildSpeedRampSteps(ramp, fallbackSpeed, slotDurationUs, stepCount.toUInt())
 
     override fun clampCropTransform(crop: CropTransform): CropTransform =
         ffiClampCropTransform(crop)

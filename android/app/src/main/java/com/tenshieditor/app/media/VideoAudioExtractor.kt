@@ -98,7 +98,7 @@ class VideoAudioExtractor(
                                     return
                                 }
                                 onProgress(1f)
-                                val durUs = (exportResult.durationMs.takeIf { it > 0L } ?: 0L) * 1_000L
+                                val durUs = (exportResult.approximateDurationMs.takeIf { it > 0L } ?: 0L) * 1_000L
                                 onCompleted(
                                     ExtractedAudioResult(
                                         fileUri = Uri.fromFile(finalFile).toString(),

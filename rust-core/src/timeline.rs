@@ -66,6 +66,63 @@ pub const MIN_AUDIO_VOLUME: f32 = 0.0;
 pub const MAX_AUDIO_VOLUME: f32 = 1.5;
 pub const MIN_BOX_SCALE: f32 = 1.0;
 pub const MAX_BOX_SCALE: f32 = 3.0;
+pub const MIN_RAMP_INFLUENCE: f32 = 0.05;
+pub const MAX_RAMP_INFLUENCE: f32 = 0.95;
+pub const DEFAULT_RAMP_INFLUENCE: f32 = 0.3333;
+
+fn default_ramp_influence() -> f32 {
+    DEFAULT_RAMP_INFLUENCE
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Enum)]
+pub enum SpeedRampPreset {
+    #[default]
+    None,
+    EaseIn,
+    EaseOut,
+    Bullet,
+    JumpCut,
+    Montage,
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Record)]
+#[serde(default)]
+pub struct SpeedRampPoint {
+    pub position: f32,
+    pub speed: f32,
+    #[serde(default = "default_ramp_influence")]
+    pub in_influence: f32,
+    #[serde(default = "default_ramp_influence")]
+    pub out_influence: f32,
+}
+
+impl Default for SpeedRampPoint {
+    fn default() -> Self {
+        Self {
+            position: 0.0,
+            speed: default_speed(),
+            in_influence: DEFAULT_RAMP_INFLUENCE,
+            out_influence: DEFAULT_RAMP_INFLUENCE,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, uniffi::Record)]
+#[serde(default)]
+pub struct SpeedRamp {
+    pub preset: SpeedRampPreset,
+    pub points: Vec<SpeedRampPoint>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct SpeedRampStep {
+    pub output_start_us: i64,
+    pub output_end_us: i64,
+    pub source_start_us: i64,
+    pub source_end_us: i64,
+    pub speed: f32,
+}
 
 fn default_speed() -> f32 {
     1.0
@@ -110,6 +167,8 @@ pub struct ClipBox {
     pub clip_a_slip_frame: i64,
     #[serde(default = "default_speed")]
     pub clip_a_speed: f32,
+    #[serde(default)]
+    pub clip_a_speed_ramp: SpeedRamp,
     #[serde(default = "default_box_scale")]
     pub clip_a_scale: f32,
     #[serde(default)]
@@ -122,6 +181,8 @@ pub struct ClipBox {
     pub clip_b_slip_frame: i64,
     #[serde(default = "default_speed")]
     pub clip_b_speed: f32,
+    #[serde(default)]
+    pub clip_b_speed_ramp: SpeedRamp,
     #[serde(default = "default_box_scale")]
     pub clip_b_scale: f32,
     #[serde(default)]
@@ -143,6 +204,7 @@ impl Default for ClipBox {
             clip_b: ClipRef::default(),
             clip_a_slip_frame: 0,
             clip_a_speed: default_speed(),
+            clip_a_speed_ramp: SpeedRamp::default(),
             clip_a_scale: default_box_scale(),
             clip_a_crop_x: 0.0,
             clip_a_crop_y: 0.0,
@@ -150,6 +212,7 @@ impl Default for ClipBox {
             clip_a_muted: true,
             clip_b_slip_frame: 0,
             clip_b_speed: default_speed(),
+            clip_b_speed_ramp: SpeedRamp::default(),
             clip_b_scale: default_box_scale(),
             clip_b_crop_x: 0.0,
             clip_b_crop_y: 0.0,
@@ -197,6 +260,8 @@ pub enum SlotKind {
         slip_frame: i64,
         #[serde(default = "default_speed")]
         speed: f32,
+        #[serde(default)]
+        speed_ramp: SpeedRamp,
         crop: CropTransform,
         #[serde(default = "default_true")]
         inherit_timing: bool,
@@ -210,6 +275,8 @@ pub enum SlotKind {
         slip_frame: i64,
         #[serde(default = "default_speed")]
         speed: f32,
+        #[serde(default)]
+        speed_ramp: SpeedRamp,
         #[serde(default)]
         crop: CropTransform,
         #[serde(default = "default_volume")]
@@ -434,6 +501,7 @@ pub enum ExportSlotKind {
         clip_a_duration_us: i64,
         clip_a_slip_us: i64,
         clip_a_speed: f32,
+        clip_a_speed_ramp: SpeedRamp,
         clip_a_scale: f32,
         clip_a_crop_x: f32,
         clip_a_crop_y: f32,
@@ -443,6 +511,7 @@ pub enum ExportSlotKind {
         clip_b_duration_us: i64,
         clip_b_slip_us: i64,
         clip_b_speed: f32,
+        clip_b_speed_ramp: SpeedRamp,
         clip_b_scale: f32,
         clip_b_crop_x: f32,
         clip_b_crop_y: f32,
@@ -455,6 +524,7 @@ pub enum ExportSlotKind {
         clip_duration_us: i64,
         slip_us: i64,
         speed: f32,
+        speed_ramp: SpeedRamp,
         crop: CropTransform,
         volume: f32,
         muted: bool,
@@ -464,6 +534,7 @@ pub enum ExportSlotKind {
         clip_duration_us: i64,
         slip_us: i64,
         speed: f32,
+        speed_ramp: SpeedRamp,
         crop: CropTransform,
         volume: f32,
         muted: bool,
@@ -578,6 +649,294 @@ pub fn compute_consumed_source_us(slot_duration_us: i64, speed: f32) -> i64 {
     }
     let safe_speed = clamp_clip_speed(speed);
     ((slot_duration_us as f64) * f64::from(safe_speed)).round() as i64
+}
+
+fn clamp_influence(inf: f32) -> f32 {
+    if inf.is_finite() {
+        inf.clamp(MIN_RAMP_INFLUENCE, MAX_RAMP_INFLUENCE)
+    } else {
+        DEFAULT_RAMP_INFLUENCE
+    }
+}
+
+/// Returns canonical After Effects-style Speed Graph preset control points.
+pub fn speed_ramp_preset_points(preset: SpeedRampPreset) -> Vec<SpeedRampPoint> {
+    let pt = |position: f32, speed: f32, inf: f32| SpeedRampPoint {
+        position,
+        speed,
+        in_influence: inf,
+        out_influence: inf,
+    };
+    match preset {
+        SpeedRampPreset::None | SpeedRampPreset::Custom => Vec::new(),
+        SpeedRampPreset::EaseIn => vec![pt(0.0, 0.35, 0.45), pt(1.0, 2.60, 0.45)],
+        SpeedRampPreset::EaseOut => vec![pt(0.0, 2.60, 0.45), pt(1.0, 0.35, 0.45)],
+        SpeedRampPreset::Bullet => {
+            vec![
+                pt(0.0, 2.50, 0.40),
+                pt(0.5, 0.30, 0.55),
+                pt(1.0, 2.50, 0.40),
+            ]
+        }
+        SpeedRampPreset::JumpCut => {
+            vec![
+                pt(0.0, 0.60, 0.40),
+                pt(0.5, 3.20, 0.50),
+                pt(1.0, 0.60, 0.40),
+            ]
+        }
+        SpeedRampPreset::Montage => vec![
+            pt(0.0, 1.80, 0.35),
+            pt(0.32, 0.45, 0.45),
+            pt(0.68, 1.00, 0.35),
+            pt(1.0, 2.20, 0.40),
+        ],
+    }
+}
+
+pub fn is_speed_ramp_active(ramp: &SpeedRamp) -> bool {
+    !matches!(ramp.preset, SpeedRampPreset::None)
+        && (ramp.preset != SpeedRampPreset::Custom || ramp.points.len() >= 2)
+}
+
+/// Normalizes a `SpeedRamp` into sorted, clamped control points spanning `[0.0, 1.0]`.
+pub fn normalize_speed_ramp(ramp: &SpeedRamp, fallback_speed: f32) -> Vec<SpeedRampPoint> {
+    let base_speed = clamp_clip_speed(fallback_speed);
+    let source = if matches!(ramp.preset, SpeedRampPreset::None) {
+        vec![
+            SpeedRampPoint {
+                position: 0.0,
+                speed: base_speed,
+                in_influence: DEFAULT_RAMP_INFLUENCE,
+                out_influence: DEFAULT_RAMP_INFLUENCE,
+            },
+            SpeedRampPoint {
+                position: 1.0,
+                speed: base_speed,
+                in_influence: DEFAULT_RAMP_INFLUENCE,
+                out_influence: DEFAULT_RAMP_INFLUENCE,
+            },
+        ]
+    } else if !ramp.points.is_empty() {
+        ramp.points.clone()
+    } else {
+        speed_ramp_preset_points(ramp.preset)
+    };
+
+    if source.len() < 2 {
+        return vec![
+            SpeedRampPoint {
+                position: 0.0,
+                speed: base_speed,
+                in_influence: DEFAULT_RAMP_INFLUENCE,
+                out_influence: DEFAULT_RAMP_INFLUENCE,
+            },
+            SpeedRampPoint {
+                position: 1.0,
+                speed: base_speed,
+                in_influence: DEFAULT_RAMP_INFLUENCE,
+                out_influence: DEFAULT_RAMP_INFLUENCE,
+            },
+        ];
+    }
+
+    let mut pts: Vec<SpeedRampPoint> = source
+        .into_iter()
+        .take(8)
+        .map(|p| SpeedRampPoint {
+            position: if p.position.is_finite() {
+                p.position.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            speed: clamp_clip_speed(p.speed),
+            in_influence: clamp_influence(p.in_influence),
+            out_influence: clamp_influence(p.out_influence),
+        })
+        .collect();
+    pts.sort_by(|a, b| a.position.total_cmp(&b.position));
+    pts[0].position = 0.0;
+    if let Some(last) = pts.last_mut() {
+        last.position = 1.0;
+    }
+    pts
+}
+
+pub fn sanitize_speed_ramp(ramp: &SpeedRamp, fallback_speed: f32) -> SpeedRamp {
+    if !is_speed_ramp_active(ramp) {
+        return SpeedRamp::default();
+    }
+    SpeedRamp {
+        preset: ramp.preset,
+        points: normalize_speed_ramp(ramp, fallback_speed),
+    }
+}
+
+fn eval_cubic_bezier_1d(p0: f64, p1: f64, p2: f64, p3: f64, u: f64) -> f64 {
+    let inv = 1.0 - u;
+    inv * inv * inv * p0 + 3.0 * inv * inv * u * p1 + 3.0 * inv * u * u * p2 + u * u * u * p3
+}
+
+fn eval_cubic_bezier_deriv(p0: f64, p1: f64, p2: f64, p3: f64, u: f64) -> f64 {
+    let inv = 1.0 - u;
+    3.0 * inv * inv * (p1 - p0) + 6.0 * inv * u * (p2 - p1) + 3.0 * u * u * (p3 - p2)
+}
+
+/// Evaluates instantaneous speed (`[0.25, 4.0]`) at normalized output time `norm_t` in `[0.0, 1.0]`
+/// using horizontal-tangent cubic Bézier segments controlled by After Effects-style `influence`.
+pub fn evaluate_speed_ramp(ramp: &SpeedRamp, fallback_speed: f32, norm_t: f32) -> f32 {
+    if !is_speed_ramp_active(ramp) {
+        return clamp_clip_speed(fallback_speed);
+    }
+    let pts = normalize_speed_ramp(ramp, fallback_speed);
+    let t = if norm_t.is_finite() {
+        f64::from(norm_t.clamp(0.0, 1.0))
+    } else {
+        0.0
+    };
+    if t <= 0.0 {
+        return pts[0].speed;
+    }
+    if t >= 1.0 {
+        return pts
+            .last()
+            .map_or(clamp_clip_speed(fallback_speed), |p| p.speed);
+    }
+
+    let mut seg_idx = 0;
+    for i in 0..(pts.len() - 1) {
+        if t <= f64::from(pts[i + 1].position) {
+            seg_idx = i;
+            break;
+        }
+    }
+    let a = pts[seg_idx];
+    let b = pts[seg_idx + 1];
+    let t0 = f64::from(a.position);
+    let t1 = f64::from(b.position);
+    let dt = (t1 - t0).max(1e-6);
+    let p1x = t0 + f64::from(a.out_influence) * dt;
+    let p2x = t1 - f64::from(b.in_influence) * dt;
+
+    // Invert x(u) = t with Newton-Raphson + bisection guard.
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    let mut u = ((t - t0) / dt).clamp(0.0, 1.0);
+    for _ in 0..8 {
+        let x = eval_cubic_bezier_1d(t0, p1x, p2x, t1, u) - t;
+        if x.abs() < 1e-6 {
+            break;
+        }
+        if x < 0.0 {
+            lo = u;
+        } else {
+            hi = u;
+        }
+        let dx = eval_cubic_bezier_deriv(t0, p1x, p2x, t1, u);
+        if dx.abs() > 1e-6 {
+            let next = u - x / dx;
+            u = if next > lo && next < hi {
+                next
+            } else {
+                0.5 * (lo + hi)
+            };
+        } else {
+            u = 0.5 * (lo + hi);
+        }
+    }
+
+    let v0 = f64::from(a.speed);
+    let v1 = f64::from(b.speed);
+    // Horizontal tangents (p1y = v0, p2y = v1) guarantee zero overshoot outside [min(v0,v1), max(v0,v1)].
+    let speed = eval_cubic_bezier_1d(v0, v0, v1, v1, u);
+    clamp_clip_speed(speed as f32)
+}
+
+/// Integrates instantaneous speed from `0` to `output_offset_us` via composite Simpson's rule.
+/// Guaranteed strictly monotonically increasing since speed >= `0.25`.
+pub fn compute_ramp_source_offset_us(
+    ramp: &SpeedRamp,
+    fallback_speed: f32,
+    slot_duration_us: i64,
+    output_offset_us: i64,
+) -> i64 {
+    if slot_duration_us <= 0 || output_offset_us <= 0 {
+        return 0;
+    }
+    let clamped_out = output_offset_us.min(slot_duration_us);
+    if !is_speed_ramp_active(ramp) {
+        return compute_consumed_source_us(clamped_out, fallback_speed);
+    }
+    let t_end = (clamped_out as f64) / (slot_duration_us as f64);
+    const SUB_INTERVALS: usize = 64;
+    let h = t_end / (SUB_INTERVALS as f64);
+    let mut sum = f64::from(evaluate_speed_ramp(ramp, fallback_speed, 0.0))
+        + f64::from(evaluate_speed_ramp(ramp, fallback_speed, t_end as f32));
+    for i in 1..SUB_INTERVALS {
+        let ti = (i as f64) * h;
+        let coeff = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += coeff * f64::from(evaluate_speed_ramp(ramp, fallback_speed, ti as f32));
+    }
+    let avg_integral = (h / 3.0) * sum;
+    ((avg_integral * (slot_duration_us as f64)).round() as i64).max(0)
+}
+
+/// Computes total source microseconds consumed by a slot when a `SpeedRamp` may be active.
+pub fn compute_consumed_source_us_with_ramp(
+    slot_duration_us: i64,
+    fallback_speed: f32,
+    ramp: &SpeedRamp,
+) -> i64 {
+    compute_ramp_source_offset_us(ramp, fallback_speed, slot_duration_us, slot_duration_us)
+}
+
+/// Partitions `[0..slot_duration_us]` into piecewise-constant steps for Media3 `SpeedProvider`.
+pub fn build_speed_ramp_steps(
+    ramp: &SpeedRamp,
+    fallback_speed: f32,
+    slot_duration_us: i64,
+    step_count: u32,
+) -> Vec<SpeedRampStep> {
+    if slot_duration_us <= 0 {
+        return Vec::new();
+    }
+    if !is_speed_ramp_active(ramp) {
+        let safe_speed = clamp_clip_speed(fallback_speed);
+        let src_end = compute_consumed_source_us(slot_duration_us, safe_speed).max(1);
+        return vec![SpeedRampStep {
+            output_start_us: 0,
+            output_end_us: slot_duration_us,
+            source_start_us: 0,
+            source_end_us: src_end,
+            speed: safe_speed,
+        }];
+    }
+    let n = step_count.clamp(1, 64) as i64;
+    let mut steps = Vec::with_capacity(n as usize);
+    let mut prev_src = 0_i64;
+    for i in 0..n {
+        let out_start = (slot_duration_us * i) / n;
+        let out_end = if i == n - 1 {
+            slot_duration_us
+        } else {
+            (slot_duration_us * (i + 1)) / n
+        };
+        let out_dur = (out_end - out_start).max(1);
+        let raw_src_end =
+            compute_ramp_source_offset_us(ramp, fallback_speed, slot_duration_us, out_end);
+        let src_end = raw_src_end.max(prev_src + 1);
+        let src_dur = (src_end - prev_src) as f64;
+        let step_speed = clamp_clip_speed((src_dur / (out_dur as f64)) as f32);
+        steps.push(SpeedRampStep {
+            output_start_us: out_start,
+            output_end_us: out_end,
+            source_start_us: prev_src,
+            source_end_us: src_end,
+            speed: step_speed,
+        });
+        prev_src = src_end;
+    }
+    steps
 }
 
 /// Clamps `requested_slip` safely considering playback speed so the clip start offset
@@ -1073,6 +1432,7 @@ pub fn split_slot_at_frame(
             override_clip,
             slip_frame,
             speed,
+            speed_ramp,
             crop,
             volume,
             muted,
@@ -1087,6 +1447,7 @@ pub fn split_slot_at_frame(
                 override_clip: override_clip.clone(),
                 slip_frame: advance_slip_frame(*slip_frame, delta_frames, *speed, clip_dur, fps),
                 speed: *speed,
+                speed_ramp: speed_ramp.clone(),
                 crop: *crop,
                 inherit_timing: false,
                 volume: *volume,
@@ -1097,6 +1458,7 @@ pub fn split_slot_at_frame(
             clip,
             slip_frame,
             speed,
+            speed_ramp,
             crop,
             volume,
             muted,
@@ -1110,6 +1472,7 @@ pub fn split_slot_at_frame(
                 fps,
             ),
             speed: *speed,
+            speed_ramp: speed_ramp.clone(),
             crop: *crop,
             volume: *volume,
             muted: *muted,
@@ -1298,6 +1661,7 @@ pub fn append_free_clip_slot(
             clip,
             slip_frame: 0,
             speed: 1.0,
+            speed_ramp: SpeedRamp::default(),
             crop: CropTransform::default(),
             volume: default_volume(),
             muted: false,
@@ -1351,6 +1715,7 @@ fn shift_slot_kind_slip(
             override_clip,
             slip_frame,
             speed,
+            speed_ramp,
             crop,
             volume,
             muted,
@@ -1365,6 +1730,7 @@ fn shift_slot_kind_slip(
                 override_clip: override_clip.clone(),
                 slip_frame: advance_slip_frame(*slip_frame, delta_frames, *speed, dur, fps),
                 speed: *speed,
+                speed_ramp: speed_ramp.clone(),
                 crop: *crop,
                 inherit_timing: false,
                 volume: *volume,
@@ -1375,6 +1741,7 @@ fn shift_slot_kind_slip(
             clip,
             slip_frame,
             speed,
+            speed_ramp,
             crop,
             volume,
             muted,
@@ -1388,6 +1755,7 @@ fn shift_slot_kind_slip(
                 fps,
             ),
             speed: *speed,
+            speed_ramp: speed_ramp.clone(),
             crop: *crop,
             volume: *volume,
             muted: *muted,
@@ -1684,6 +2052,7 @@ pub fn build_export_plan(
                     clip_a_duration_us: clip_box.clip_a.duration_us,
                     clip_a_slip_us: frame_to_us(safe_slip_a, fps),
                     clip_a_speed: speed_a,
+                    clip_a_speed_ramp: sanitize_speed_ramp(&clip_box.clip_a_speed_ramp, speed_a),
                     clip_a_scale: clamp_box_scale(clip_box.clip_a_scale),
                     clip_a_crop_x: clamp_box_crop_y(clip_box.clip_a_crop_x),
                     clip_a_crop_y: clamp_box_crop_y(clip_box.clip_a_crop_y),
@@ -1693,6 +2062,7 @@ pub fn build_export_plan(
                     clip_b_duration_us: clip_box.clip_b.duration_us,
                     clip_b_slip_us: frame_to_us(safe_slip_b, fps),
                     clip_b_speed: speed_b,
+                    clip_b_speed_ramp: sanitize_speed_ramp(&clip_box.clip_b_speed_ramp, speed_b),
                     clip_b_scale: clamp_box_scale(clip_box.clip_b_scale),
                     clip_b_crop_x: clamp_box_crop_y(clip_box.clip_b_crop_x),
                     clip_b_crop_y: clamp_box_crop_y(clip_box.clip_b_crop_y),
@@ -1704,6 +2074,7 @@ pub fn build_export_plan(
             SlotKind::Winner {
                 slip_frame,
                 speed,
+                speed_ramp,
                 crop,
                 volume,
                 muted,
@@ -1718,6 +2089,7 @@ pub fn build_export_plan(
                     clip_duration_us: clip.duration_us,
                     slip_us: frame_to_us(safe_slip, fps),
                     speed: safe_speed,
+                    speed_ramp: sanitize_speed_ramp(speed_ramp, safe_speed),
                     crop: clamp_crop_transform(*crop),
                     volume: clamp_audio_volume(*volume),
                     muted: *muted,
@@ -1727,6 +2099,7 @@ pub fn build_export_plan(
                 clip,
                 slip_frame,
                 speed,
+                speed_ramp,
                 crop,
                 volume,
                 muted,
@@ -1739,6 +2112,7 @@ pub fn build_export_plan(
                     clip_duration_us: clip.duration_us,
                     slip_us: frame_to_us(safe_slip, fps),
                     speed: safe_speed,
+                    speed_ramp: sanitize_speed_ramp(speed_ramp, safe_speed),
                     crop: clamp_crop_transform(*crop),
                     volume: clamp_audio_volume(*volume),
                     muted: *muted,
@@ -1773,11 +2147,16 @@ pub fn build_export_plan(
     let export_audio_segments: Vec<ExportAudioSegment> = if project.audio_uri.is_some() {
         if project.audio_segments.is_empty() {
             if total_duration_us > 0 {
+                let clamped_source_end_us = if project.audio_duration_us > 0 {
+                    total_duration_us.min(project.audio_duration_us).max(1)
+                } else {
+                    total_duration_us
+                };
                 vec![ExportAudioSegment {
                     start_us: 0,
                     end_us: total_duration_us,
                     source_start_us: 0,
-                    source_end_us: total_duration_us,
+                    source_end_us: clamped_source_end_us,
                     volume: safe_audio_volume,
                     muted: project.audio_muted,
                 }]
@@ -2012,6 +2391,7 @@ mod tests {
             clip_b,
             clip_a_slip_frame: 12,
             clip_a_speed: 1.5,
+            clip_a_speed_ramp: SpeedRamp::default(),
             clip_a_scale: 1.0,
             clip_a_crop_x: 0.15,
             clip_a_crop_y: -0.1,
@@ -2019,6 +2399,7 @@ mod tests {
             clip_a_muted: true,
             clip_b_slip_frame: 0,
             clip_b_speed: 1.0,
+            clip_b_speed_ramp: SpeedRamp::default(),
             clip_b_scale: 1.0,
             clip_b_crop_x: -0.25,
             clip_b_crop_y: 0.2,
@@ -2064,6 +2445,7 @@ mod tests {
                         override_clip: None,
                         slip_frame: 10,
                         speed: 1.25,
+                        speed_ramp: SpeedRamp::default(),
                         crop: CropTransform {
                             scale: 1.2,
                             tx: 0.05,
@@ -2596,5 +2978,125 @@ mod tests {
         let roundtrip_json = serialize_project_json(&with_combos).expect("serialize v4");
         let parsed = deserialize_project_json(&roundtrip_json).expect("deserialize v4");
         assert_eq!(parsed, with_combos);
+    }
+
+    #[test]
+    fn export_plan_clamps_default_audio_segment_to_audio_duration_us() {
+        let mut proj = sample_project();
+        proj.audio_uri = Some("content://audio/short.m4a".to_string());
+        proj.audio_is_aac_compatible = true;
+        proj.audio_duration_us = 4_000_000;
+        proj.audio_segments.clear();
+        // Make total timeline duration 10s (600 frames @ 60fps), longer than the 4s audio clip.
+        proj.slots[1].end_frame = 600;
+        let caps = DeviceCapabilities {
+            has_hw_h264: true,
+            has_hw_hevc: false,
+            has_hw_av1: false,
+        };
+        let plan = build_export_plan(&proj, caps, ExportProfile::Compact).expect("export plan");
+        assert_eq!(plan.audio_segments.len(), 1);
+        assert_eq!(plan.audio_segments[0].source_start_us, 0);
+        assert_eq!(plan.audio_segments[0].source_end_us, 4_000_000);
+    }
+
+    #[test]
+    fn speed_ramp_json_backward_compat_v4() {
+        let proj = sample_project();
+        let legacy_json = serialize_project_json(&proj)
+            .expect("serialize")
+            .replace(r#""clip_a_speed_ramp":{"preset":"None","points":[]},"#, "")
+            .replace(r#""clip_b_speed_ramp":{"preset":"None","points":[]},"#, "")
+            .replace(r#""speed_ramp":{"preset":"None","points":[]},"#, "");
+        let parsed = deserialize_project_json(&legacy_json).expect("backward compat v4");
+        assert_eq!(parsed.boxes[0].clip_a_speed_ramp, SpeedRamp::default());
+        assert_eq!(parsed.boxes[0].clip_b_speed_ramp, SpeedRamp::default());
+    }
+
+    #[test]
+    fn speed_ramp_bezier_bounds_and_monotonicity() {
+        let presets = [
+            SpeedRampPreset::EaseIn,
+            SpeedRampPreset::EaseOut,
+            SpeedRampPreset::Bullet,
+            SpeedRampPreset::JumpCut,
+            SpeedRampPreset::Montage,
+        ];
+        for preset in presets {
+            let ramp = SpeedRamp {
+                preset,
+                points: Vec::new(),
+            };
+            let mut prev_src = 0_i64;
+            for step in 0..=20 {
+                let t = (step as f32) / 20.0;
+                let v = evaluate_speed_ramp(&ramp, 1.0, t);
+                assert!(
+                    (MIN_CLIP_SPEED..=MAX_CLIP_SPEED).contains(&v),
+                    "speed {v} out of range for {preset:?} at t={t}"
+                );
+                let out_us = ((step as i64) * 1_000_000) / 20;
+                let src = compute_ramp_source_offset_us(&ramp, 1.0, 1_000_000, out_us);
+                assert!(
+                    src >= prev_src,
+                    "integral must be monotonic for {preset:?}: {src} < {prev_src}"
+                );
+                prev_src = src;
+            }
+            let steps = build_speed_ramp_steps(&ramp, 1.0, 1_000_000, 24);
+            assert_eq!(steps.len(), 24);
+            assert_eq!(steps.first().unwrap().output_start_us, 0);
+            assert_eq!(steps.last().unwrap().output_end_us, 1_000_000);
+        }
+
+        // Inactive ramp matches exact constant speed.
+        let inactive = SpeedRamp::default();
+        assert_eq!(
+            compute_consumed_source_us_with_ramp(1_000_000, 1.0, &inactive),
+            1_000_000
+        );
+        assert_eq!(
+            compute_consumed_source_us_with_ramp(1_000_000, 2.0, &inactive),
+            2_000_000
+        );
+    }
+
+    #[test]
+    fn speed_ramp_export_plan_propagates_and_preserves_zero_gaps() {
+        let mut proj = sample_project();
+        let bullet = SpeedRamp {
+            preset: SpeedRampPreset::Bullet,
+            points: Vec::new(),
+        };
+        proj.boxes[0].clip_a_speed_ramp = bullet.clone();
+        if let SlotKind::Winner { speed_ramp, .. } = &mut proj.slots[1].kind {
+            *speed_ramp = SpeedRamp {
+                preset: SpeedRampPreset::EaseIn,
+                points: Vec::new(),
+            };
+        }
+        let caps = DeviceCapabilities {
+            has_hw_h264: true,
+            has_hw_hevc: false,
+            has_hw_av1: false,
+        };
+        let plan = build_export_plan(&proj, caps, ExportProfile::Compact).expect("export plan");
+        assert_eq!(plan.slots[0].end_us, plan.slots[1].start_us);
+        match &plan.slots[0].kind {
+            ExportSlotKind::BoxSplit {
+                clip_a_speed_ramp, ..
+            } => {
+                assert_eq!(clip_a_speed_ramp.preset, SpeedRampPreset::Bullet);
+                assert_eq!(clip_a_speed_ramp.points.len(), 3);
+            }
+            _ => panic!("expected BoxSplit"),
+        }
+        match &plan.slots[1].kind {
+            ExportSlotKind::Winner { speed_ramp, .. } => {
+                assert_eq!(speed_ramp.preset, SpeedRampPreset::EaseIn);
+                assert_eq!(speed_ramp.points.len(), 2);
+            }
+            _ => panic!("expected Winner"),
+        }
     }
 }

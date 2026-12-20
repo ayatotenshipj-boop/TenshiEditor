@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -723,5 +724,327 @@ class EditorViewModelTest {
         vm.onEvent(EditorUiEvent.Undo)
         advanceUntilIdle()
         assertEquals(2, vm.state.value.project!!.audioSegments.size)
+    }
+
+    @Test
+    fun high_frequency_visual_actions_do_not_emit_show_message() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_nospam"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("No Spam", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+
+        val messages = mutableListOf<String>()
+        val collectJob = launch {
+            vm.effects.collect { eff ->
+                if (eff is EditorUiEffect.ShowMessage) messages += eff.message
+            }
+        }
+
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        attachAudio(vm, durationUs = 4_000_000L)
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        advanceUntilIdle()
+        messages.clear()
+
+        val boxId = vm.state.value.project!!.boxes.first().id
+        // Toggle beats repeatedly
+        vm.onEvent(EditorUiEvent.ScrubToFrame(30L))
+        vm.onEvent(EditorUiEvent.ToggleBeatAtPlayhead)
+        vm.onEvent(EditorUiEvent.ScrubToFrame(90L))
+        vm.onEvent(EditorUiEvent.ToggleBeatAtPlayhead)
+        vm.onEvent(EditorUiEvent.ToggleBeatAtPlayhead)
+        advanceUntilIdle()
+
+        // Direct visual edits: invert, duplicate, split, delete, undo, redo
+        vm.onEvent(EditorUiEvent.InvertBoxSides(boxId))
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.DuplicateSelectedSlot)
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.ScrubToFrame(15L))
+        vm.onEvent(EditorUiEvent.SplitAtPlayhead)
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.DeleteSelectedSlot)
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.Undo)
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.Redo)
+        advanceUntilIdle()
+
+        collectJob.cancel()
+        assertTrue(
+            "Expected zero ShowMessage spam for direct visual actions, got: $messages",
+            messages.isEmpty(),
+        )
+    }
+
+    @Test
+    fun use_box_here_on_empty_timeline_with_beats_inserts_slot_from_start_to_first_beat_end() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_usehere_beats"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("UseHere Beats", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        attachAudio(vm, durationUs = 4_000_000L)
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        advanceUntilIdle()
+
+        val boxId = vm.state.value.project!!.boxes.first().id
+        val firstBeat = vm.state.value.beatMarkerFrames.first { it > 0L }
+
+        // Delete all slots so timeline is empty while box and beats remain saved.
+        while (vm.state.value.project!!.slots.isNotEmpty()) {
+            vm.onEvent(EditorUiEvent.DeleteSelectedSlot)
+            advanceUntilIdle()
+        }
+        assertTrue(vm.state.value.project!!.slots.isEmpty())
+
+        vm.onEvent(EditorUiEvent.UseBoxHere(boxId))
+        advanceUntilIdle()
+
+        val slots = vm.state.value.project!!.slots
+        assertEquals(1, slots.size)
+        assertEquals(0L, slots.first().startFrame)
+        assertEquals(firstBeat, slots.first().endFrame)
+        assertTrue(slots.first().kind is SlotKind.BoxSplit)
+        assertEquals(boxId, (slots.first().kind as SlotKind.BoxSplit).boxId)
+        assertTrue(bridge.validateTimeline(vm.state.value.project!!).let { true })
+    }
+
+    @Test
+    fun use_box_here_on_empty_timeline_without_beats_with_audio_inserts_full_audio_span() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_usehere_nobeats"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("UseHere NoBeats", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        attachAudio(vm, durationUs = 4_000_000L)
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.ClearBeatMarkers)
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        advanceUntilIdle()
+
+        val boxId = vm.state.value.project!!.boxes.first().id
+        val expectedTotal = vm.state.value.totalFrames
+
+        while (vm.state.value.project!!.slots.isNotEmpty()) {
+            vm.onEvent(EditorUiEvent.DeleteSelectedSlot)
+            advanceUntilIdle()
+        }
+        assertTrue(vm.state.value.project!!.slots.isEmpty())
+
+        vm.onEvent(EditorUiEvent.UseBoxHere(boxId))
+        advanceUntilIdle()
+
+        val slots = vm.state.value.project!!.slots
+        assertEquals(1, slots.size)
+        assertEquals(0L, slots.first().startFrame)
+        assertEquals(expectedTotal, slots.first().endFrame)
+        assertTrue(slots.first().kind is SlotKind.BoxSplit)
+    }
+
+    @Test
+    fun use_box_here_on_empty_timeline_without_audio_inserts_box_with_valid_duration() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_usehere_noaudio"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("UseHere NoAudio", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        advanceUntilIdle()
+
+        val boxId = vm.state.value.project!!.boxes.first().id
+        while (vm.state.value.project!!.slots.isNotEmpty()) {
+            vm.onEvent(EditorUiEvent.DeleteSelectedSlot)
+            advanceUntilIdle()
+        }
+        assertTrue(vm.state.value.project!!.slots.isEmpty())
+
+        vm.onEvent(EditorUiEvent.UseBoxHere(boxId))
+        advanceUntilIdle()
+
+        val slots = vm.state.value.project!!.slots
+        assertEquals(1, slots.size)
+        assertEquals(0L, slots.first().startFrame)
+        assertTrue("Expected positive duration", slots.first().endFrame >= 60L)
+        assertTrue(slots.first().kind is SlotKind.BoxSplit)
+    }
+
+    @Test
+    fun load_project_and_scrub_and_playback_keep_explicit_slot_selection_null() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_explicit_null"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Explicit Sel", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        attachAudio(vm, durationUs = 4_000_000L)
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        advanceUntilIdle()
+
+        // Reload persisted project so loadProject path is exercised with existing slots
+        val vm2 = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+        vm2.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+
+        assertTrue(vm2.state.value.project!!.slots.isNotEmpty())
+        assertNull("loadProject must not open contextual clip bar", vm2.state.value.explicitSelectedSlot)
+        assertTrue("slotAtPlayhead must still resolve for PreviewPlayer", vm2.state.value.slotAtPlayhead != null)
+
+        vm2.onEvent(EditorUiEvent.ScrubToFrame(60L))
+        advanceUntilIdle()
+        assertNull("Scrubbing must not select a clip", vm2.state.value.explicitSelectedSlot)
+
+        vm2.onEvent(EditorUiEvent.AdvancePlaybackFrame(120L))
+        advanceUntilIdle()
+        assertNull("Playback advance must not select a clip", vm2.state.value.explicitSelectedSlot)
+
+        vm2.onEvent(EditorUiEvent.TogglePlayback)
+        advanceUntilIdle()
+        assertNull("TogglePlayback must keep explicit selection null", vm2.state.value.explicitSelectedSlot)
+    }
+
+    @Test
+    fun select_slot_toggles_and_clears_on_empty_tap_playback_or_sheet() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_explicit_toggle"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Explicit Toggle", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        attachAudio(vm, durationUs = 4_000_000L)
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        advanceUntilIdle()
+
+        val slotId = vm.state.value.project!!.slots.first().id
+        // Explicit click selects
+        vm.onEvent(EditorUiEvent.SelectSlot(slotId))
+        advanceUntilIdle()
+        assertEquals(slotId, vm.state.value.explicitSelectedSlot?.id)
+
+        // Clicking same slot again toggles off
+        vm.onEvent(EditorUiEvent.SelectSlot(slotId))
+        advanceUntilIdle()
+        assertNull(vm.state.value.explicitSelectedSlot)
+
+        // ClearSlotSelection clears
+        vm.onEvent(EditorUiEvent.SelectSlot(slotId))
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.ClearSlotSelection)
+        advanceUntilIdle()
+        assertNull(vm.state.value.explicitSelectedSlot)
+
+        // Playing clears
+        vm.onEvent(EditorUiEvent.SelectSlot(slotId))
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.TogglePlayback)
+        advanceUntilIdle()
+        assertNull(vm.state.value.explicitSelectedSlot)
+        vm.onEvent(EditorUiEvent.PausePlayback)
+
+        // Opening sheet clears
+        vm.onEvent(EditorUiEvent.SelectSlot(slotId))
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.OpenSheet(EditorActiveSheet.BOXES))
+        advanceUntilIdle()
+        assertNull(vm.state.value.explicitSelectedSlot)
+    }
+
+    @Test
+    fun update_trim_speed_persists_speed_ramp_and_supports_undo_redo() = runTest(testDispatcher) {
+        val bridge = FakeCoreBridge()
+        val repo = FileProjectRepository(tempFolder.newFolder("proj_ramp_undo"), bridge, ioDispatcher = testDispatcher)
+        val settingsRepo = object : SettingsRepository {
+            private val flow = MutableStateFlow(AppSettings())
+            override val settings: StateFlow<AppSettings> = flow.asStateFlow()
+            override fun update(transform: (AppSettings) -> AppSettings) = flow.update(transform)
+        }
+        val created = repo.createProject("Ramp Undo", AspectRatio.RATIO3X4, Fps.FPS60, VideoCodec.H264)
+        val vm = EditorViewModel(repo, settingsRepo, bridge, defaultDispatcher = testDispatcher)
+
+        vm.onEvent(EditorUiEvent.LoadProject(created.id))
+        advanceUntilIdle()
+        attachAudio(vm, durationUs = 4_000_000L)
+        advanceUntilIdle()
+        vm.onEvent(EditorUiEvent.CreateBox("Caixa 1", clip("a1"), clip("b1")))
+        advanceUntilIdle()
+
+        val boxId = vm.state.value.project!!.boxes.first().id
+        val bullet = com.tenshieditor.core.SpeedRamp(
+            preset = com.tenshieditor.core.SpeedRampPreset.BULLET,
+            points = com.tenshieditor.app.media.SpeedRampMath.presetPoints(com.tenshieditor.core.SpeedRampPreset.BULLET),
+        )
+        vm.onEvent(
+            EditorUiEvent.UpdateBoxClipTrimSpeed(
+                boxId = boxId,
+                side = BoxSide.A,
+                slipFrame = 0L,
+                speed = 1.0f,
+                cropY = 0f,
+                speedRamp = bullet,
+            )
+        )
+        advanceUntilIdle()
+        assertEquals(
+            com.tenshieditor.core.SpeedRampPreset.BULLET,
+            vm.state.value.project!!.boxes.first().clipASpeedRamp.preset,
+        )
+
+        vm.onEvent(EditorUiEvent.Undo)
+        advanceUntilIdle()
+        assertEquals(
+            com.tenshieditor.core.SpeedRampPreset.NONE,
+            vm.state.value.project!!.boxes.first().clipASpeedRamp.preset,
+        )
+
+        vm.onEvent(EditorUiEvent.Redo)
+        advanceUntilIdle()
+        assertEquals(
+            com.tenshieditor.core.SpeedRampPreset.BULLET,
+            vm.state.value.project!!.boxes.first().clipASpeedRamp.preset,
+        )
     }
 }

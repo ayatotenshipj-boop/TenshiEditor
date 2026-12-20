@@ -65,6 +65,7 @@ import com.tenshieditor.app.media.MediaStoreExportOutputPublisher
 import com.tenshieditor.app.media.PreviewProxyManager
 import com.tenshieditor.app.media.PublishedExport
 import com.tenshieditor.app.media.PublishingExportRunner
+import com.tenshieditor.app.media.SpeedRampMath
 import com.tenshieditor.app.media.VideoAudioExtractor
 import com.tenshieditor.app.ui.editor.ClipTrimSpeedScreen
 import com.tenshieditor.app.ui.editor.EditorRoute
@@ -91,6 +92,7 @@ import com.tenshieditor.core.ExportPlan
 import com.tenshieditor.core.Fps
 import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.SlotKind
+import com.tenshieditor.core.SpeedRamp
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -129,6 +131,7 @@ private data class ActiveTrimTarget(
     val slotDurationFrames: Long,
     val initialSlipFrame: Long,
     val initialSpeed: Float,
+    val initialSpeedRamp: SpeedRamp = SpeedRampMath.EMPTY_RAMP,
     val initialScale: Float = 1f,
     val initialCropX: Float,
     val initialCropY: Float,
@@ -341,6 +344,7 @@ class MainActivity : ComponentActivity() {
                     slotDurationFrames = slotFrames,
                     initialSlipFrame = if (side == BoxSide.A) box.clipASlipFrame else box.clipBSlipFrame,
                     initialSpeed = if (side == BoxSide.A) box.clipASpeed else box.clipBSpeed,
+                    initialSpeedRamp = if (side == BoxSide.A) box.clipASpeedRamp else box.clipBSpeedRamp,
                     initialScale = if (side == BoxSide.A) box.clipAScale else box.clipBScale,
                     initialCropX = if (side == BoxSide.A) box.clipACropX else box.clipBCropX,
                     initialCropY = if (side == BoxSide.A) box.clipACropY else box.clipBCropY,
@@ -369,6 +373,7 @@ class MainActivity : ComponentActivity() {
                         slotDurationFrames = (slot.endFrame - slot.startFrame).coerceAtLeast(1L),
                         initialSlipFrame = kind.slipFrame,
                         initialSpeed = kind.speed,
+                        initialSpeedRamp = kind.speedRamp,
                         initialCropX = 0f,
                         initialCropY = 0f,
                         initialWinnerCrop = kind.crop,
@@ -389,6 +394,7 @@ class MainActivity : ComponentActivity() {
                     slotDurationFrames = (slot.endFrame - slot.startFrame).coerceAtLeast(1L),
                     initialSlipFrame = kind.slipFrame,
                     initialSpeed = kind.speed,
+                    initialSpeedRamp = kind.speedRamp,
                     initialCropX = 0f,
                     initialCropY = 0f,
                     initialWinnerCrop = kind.crop,
@@ -769,6 +775,7 @@ class MainActivity : ComponentActivity() {
                         onStartExport = { project ->
                             exportDialogProject = project
                         },
+                        isExporting = exportState.isExporting,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -833,12 +840,13 @@ class MainActivity : ComponentActivity() {
                         boxSide = target.side,
                         initialSlipFrame = target.initialSlipFrame,
                         initialSpeed = target.initialSpeed,
+                        initialSpeedRamp = target.initialSpeedRamp,
                         initialScale = target.initialScale,
                         initialCropX = target.initialCropX,
                         initialCropY = target.initialCropY,
                         initialWinnerCrop = target.initialWinnerCrop,
                         onSwitchBoxSide = if (target.isBoxMode) {
-                            { nextSide, curSlip, curSpeed, curCropX, curCropY, curScale ->
+                            { nextSide, curSlip, curSpeed, curCropX, curCropY, curScale, curRamp ->
                                 editorViewModel.onEvent(
                                     EditorUiEvent.UpdateBoxClipTrimSpeed(
                                         boxId = target.boxId,
@@ -848,6 +856,7 @@ class MainActivity : ComponentActivity() {
                                         cropX = curCropX,
                                         cropY = curCropY,
                                         scale = curScale,
+                                        speedRamp = curRamp,
                                     )
                                 )
                                 openBoxClipTrim(target.boxId, nextSide)
@@ -859,7 +868,7 @@ class MainActivity : ComponentActivity() {
                             activeTrimTarget = null
                             routeKind = ROUTE_EDITOR
                         },
-                        onApply = { slipFrame, speed, cropX, cropY, scale ->
+                        onApply = { slipFrame, speed, cropX, cropY, scale, speedRamp ->
                             if (target.isBoxMode) {
                                 editorViewModel.onEvent(
                                     EditorUiEvent.UpdateBoxClipTrimSpeed(
@@ -870,6 +879,7 @@ class MainActivity : ComponentActivity() {
                                         cropX = cropX,
                                         cropY = cropY,
                                         scale = scale,
+                                        speedRamp = speedRamp,
                                     )
                                 )
                             } else if (target.isFreeClip) {
@@ -878,6 +888,7 @@ class MainActivity : ComponentActivity() {
                                         slotId = target.slotId,
                                         slipFrame = slipFrame,
                                         speed = speed,
+                                        speedRamp = speedRamp,
                                     )
                                 )
                             } else {
@@ -886,6 +897,7 @@ class MainActivity : ComponentActivity() {
                                         slotId = target.slotId,
                                         slipFrame = slipFrame,
                                         speed = speed,
+                                        speedRamp = speedRamp,
                                     )
                                 )
                             }

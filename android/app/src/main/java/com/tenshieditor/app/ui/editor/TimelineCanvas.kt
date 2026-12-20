@@ -113,7 +113,7 @@ fun TimelineCanvas(
     trimMode: TimelineTrimMode = TimelineTrimMode.RIPPLE,
     isPlaying: Boolean,
     onScrubToFrame: (Long) -> Unit,
-    onSelectSlot: (String) -> Unit,
+    onSelectSlot: (String?) -> Unit,
     onToggleSnap: () -> Unit,
     onToggleTrimMode: () -> Unit = {},
     onZoomChange: (Float) -> Unit,
@@ -614,29 +614,39 @@ fun TimelineCanvas(
                     val tappedFrame = currentFrame + ((tapOffset.x - centerX) / pxPerFrame).roundToLong()
                     val clamped = tappedFrame.coerceIn(0L, (latestTotalFrames - 1L).coerceAtLeast(0L))
 
-                    if (tapOffset.y <= rulerHeightPx && latestBeats.isNotEmpty()) {
-                        val hitRadiusFrames = (diamondHitRadiusPx / pxPerFrame).roundToLong().coerceAtLeast(3L)
-                        val hitBeat = latestBeats.minByOrNull { abs(it - clamped) }
-                            ?.takeIf { abs(it - clamped) <= hitRadiusFrames }
-                        if (hitBeat != null) {
-                            latestOnScrub(hitBeat)
-                            return@detectTapGestures
+                    if (tapOffset.y <= rulerHeightPx) {
+                        latestOnSelect(null)
+                        latestOnSelectAudio(null)
+                        if (latestBeats.isNotEmpty()) {
+                            val hitRadiusFrames = (diamondHitRadiusPx / pxPerFrame).roundToLong().coerceAtLeast(3L)
+                            val hitBeat = latestBeats.minByOrNull { abs(it - clamped) }
+                                ?.takeIf { abs(it - clamped) <= hitRadiusFrames }
+                            if (hitBeat != null) {
+                                latestOnScrub(hitBeat)
+                                return@detectTapGestures
+                            }
                         }
+                        latestOnScrub(clamped)
+                        return@detectTapGestures
                     }
 
                     latestOnScrub(clamped)
                     if (latestHasAudio && tapOffset.y in waveTopPx..(waveTopPx + waveHeightPx)) {
                         val hitAudio = latestAudioSegments.firstOrNull { clamped in it.startFrame until it.endFrame }
                         if (hitAudio != null) {
+                            latestOnSelect(null)
                             latestOnSelectAudio(hitAudio.id)
                             return@detectTapGestures
                         }
                     }
-                    latestSlots.firstOrNull { clamped in it.startFrame until it.endFrame }?.let { slot ->
-                        latestOnSelect(slot.id)
-                    } ?: run {
-                        latestOnSelectAudio(null)
+                    if (tapOffset.y in videoTopPx..(videoTopPx + videoHeightPx)) {
+                        latestSlots.firstOrNull { clamped in it.startFrame until it.endFrame }?.let { slot ->
+                            latestOnSelect(slot.id)
+                            return@detectTapGestures
+                        }
                     }
+                    latestOnSelect(null)
+                    latestOnSelectAudio(null)
                 }
             },
     ) {

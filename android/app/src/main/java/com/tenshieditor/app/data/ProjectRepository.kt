@@ -14,6 +14,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 interface ProjectRepository {
@@ -211,8 +214,19 @@ class FileProjectRepository(
                 fos.flush()
                 fos.fd.sync()
             }
-            if (!temp.renameTo(target)) {
-                throw IOException("Falha atômica ao mover '${temp.name}' para '${target.name}'")
+            try {
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
             }
         } catch (err: Throwable) {
             temp.delete()

@@ -53,6 +53,7 @@ class ClipFramingPropagatorTest {
         clipB = clipB,
         clipASlipFrame = 0L,
         clipASpeed = 1f,
+        clipASpeedRamp = com.tenshieditor.app.media.SpeedRampMath.EMPTY_RAMP,
         clipAScale = scaleA,
         clipACropX = cropXA,
         clipACropY = cropYA,
@@ -60,6 +61,7 @@ class ClipFramingPropagatorTest {
         clipAMuted = true,
         clipBSlipFrame = 0L,
         clipBSpeed = 1f,
+        clipBSpeedRamp = com.tenshieditor.app.media.SpeedRampMath.EMPTY_RAMP,
         clipBScale = scaleB,
         clipBCropX = cropXB,
         clipBCropY = cropYB,
@@ -120,19 +122,20 @@ class ClipFramingPropagatorTest {
 
         val defaultCrop = CropTransform(1f, 0f, 0f)
         val customCrop = CropTransform(1.3f, -0.25f, 0.1f)
+        val emptyRamp = com.tenshieditor.app.media.SpeedRampMath.EMPTY_RAMP
         val slots = listOf(
             // idx 0: earlier Gojo slot -> must NOT be modified
-            TimelineSlot("s0", 0, 60, SlotKind.Clip(gojo1, 0L, 1f, defaultCrop, 1f, false)),
+            TimelineSlot("s0", 0, 60, SlotKind.Clip(gojo1, 0L, 1f, emptyRamp, defaultCrop, 1f, false)),
             // idx 1: edited source slot
-            TimelineSlot("s1", 60, 120, SlotKind.Clip(gojo1, 0L, 1f, defaultCrop, 1f, false)),
+            TimelineSlot("s1", 60, 120, SlotKind.Clip(gojo1, 0L, 1f, emptyRamp, defaultCrop, 1f, false)),
             // idx 2: future Winner inheriting Gojo with default crop -> MUST update
-            TimelineSlot("s2", 120, 180, SlotKind.Winner("box-1", BoxSide.A, null, 0L, 1f, defaultCrop, true, 1f, true)),
+            TimelineSlot("s2", 120, 180, SlotKind.Winner("box-1", BoxSide.A, null, 0L, 1f, emptyRamp, defaultCrop, true, 1f, true)),
             // idx 3: future Clip with same name (different URI) & default crop -> MUST update
-            TimelineSlot("s3", 180, 240, SlotKind.Clip(gojoCopy, 0L, 1f, defaultCrop, 1f, false)),
+            TimelineSlot("s3", 180, 240, SlotKind.Clip(gojoCopy, 0L, 1f, emptyRamp, defaultCrop, 1f, false)),
             // idx 4: future Gojo already manually framed -> must NOT overwrite
-            TimelineSlot("s4", 240, 300, SlotKind.Clip(gojo1, 0L, 1f, customCrop, 1f, false)),
+            TimelineSlot("s4", 240, 300, SlotKind.Clip(gojo1, 0L, 1f, emptyRamp, customCrop, 1f, false)),
             // idx 5: future different clip (Sukuna) -> must NOT update
-            TimelineSlot("s5", 300, 360, SlotKind.Clip(sukuna, 0L, 1f, defaultCrop, 1f, false)),
+            TimelineSlot("s5", 300, 360, SlotKind.Clip(sukuna, 0L, 1f, emptyRamp, defaultCrop, 1f, false)),
         )
 
         val newCrop = CropTransform(1.2f, 0.35f, -0.15f)

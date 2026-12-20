@@ -95,6 +95,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import com.tenshieditor.app.media.DeviceVideoRepository
 import com.tenshieditor.app.media.PreviewPlayer
+import com.tenshieditor.app.media.SpeedRampMath
+import com.tenshieditor.core.SpeedRamp
 import com.tenshieditor.app.ui.theme.TenshiAccent
 import com.tenshieditor.app.ui.theme.TenshiBackground
 import com.tenshieditor.app.ui.theme.TenshiBorder
@@ -141,13 +143,14 @@ fun ClipTrimSpeedScreen(
     boxSide: BoxSide,
     initialSlipFrame: Long,
     initialSpeed: Float,
+    initialSpeedRamp: SpeedRamp = SpeedRampMath.EMPTY_RAMP,
     initialScale: Float = 1f,
     initialCropX: Float = 0f,
     initialCropY: Float,
     initialWinnerCrop: CropTransform = CropTransform(1f, 0f, 0f),
-    onSwitchBoxSide: ((BoxSide, currentSlip: Long, currentSpeed: Float, currentCropX: Float, currentCropY: Float, currentScale: Float) -> Unit)? = null,
+    onSwitchBoxSide: ((BoxSide, currentSlip: Long, currentSpeed: Float, currentCropX: Float, currentCropY: Float, currentScale: Float, currentSpeedRamp: SpeedRamp) -> Unit)? = null,
     onBack: () -> Unit,
-    onApply: (slipFrame: Long, speed: Float, cropX: Float, cropY: Float, scale: Float) -> Unit,
+    onApply: (slipFrame: Long, speed: Float, cropX: Float, cropY: Float, scale: Float, speedRamp: SpeedRamp) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -159,13 +162,21 @@ fun ClipTrimSpeedScreen(
 
     var slipFrame by remember(clipUri, boxSide, initialSlipFrame) { mutableLongStateOf(initialSlipFrame.coerceAtLeast(0L)) }
     var speed by remember(clipUri, boxSide, initialSpeed) { mutableFloatStateOf(initialSpeed.coerceIn(0.25f, 4.0f)) }
+    var speedRamp by remember(clipUri, boxSide, initialSpeedRamp) { mutableStateOf(initialSpeedRamp) }
+    var isRampTab by remember(clipUri, boxSide, initialSpeedRamp) { mutableStateOf(SpeedRampMath.isActive(initialSpeedRamp)) }
+    var liveNormT by remember { mutableFloatStateOf(0f) }
     var boxScale by remember(clipUri, boxSide, initialScale) { mutableFloatStateOf(initialScale.coerceIn(1.0f, 3.0f)) }
     var cropX by remember(clipUri, boxSide, initialCropX) { mutableFloatStateOf(initialCropX.coerceIn(-1.5f, 1.5f)) }
     var cropY by remember(clipUri, boxSide, initialCropY) { mutableFloatStateOf(initialCropY.coerceIn(-1.5f, 1.5f)) }
     var isPlaying by remember { mutableStateOf(false) }
 
     val inPointSec = slipFrame.toDouble() / safeFps.toDouble()
-    val consumedSec = slotDurSec * speed.toDouble()
+    val slotDurUs = (slotDurSec * 1_000_000.0).roundToLong().coerceAtLeast(16_667L)
+    val consumedSec = if (SpeedRampMath.isActive(speedRamp)) {
+        SpeedRampMath.computeConsumedSourceUs(slotDurUs, speed, speedRamp) / 1_000_000.0
+    } else {
+        slotDurSec * speed.toDouble()
+    }
     // Allow picking any starting moment inside the clip; both PreviewPlayer and VideoExporter
     // loop seamlessly if the slot lasts longer than the remaining clip tail.
     val maxSlipFrame = remember(safeClipDurUs, safeFps) {
@@ -251,8 +262,10 @@ fun ClipTrimSpeedScreen(
         exoPlayer.prepare()
     }
 
-    LaunchedEffect(speed) {
-        exoPlayer.setPlaybackSpeed(speed)
+    LaunchedEffect(speed, speedRamp) {
+        if (!SpeedRampMath.isActive(speedRamp)) {
+            exoPlayer.setPlaybackSpeed(speed)
+        }
     }
 
     LaunchedEffect(cropX, cropY, boxScale, videoSize, textureViewRef, initialWinnerCrop) {
@@ -271,18 +284,26 @@ fun ClipTrimSpeedScreen(
         }
     }
 
-    // Loop playback cleanly inside [inPoint, inPoint + consumedSec] without restarting on speed/slip ticks.
-    LaunchedEffect(isPlaying) {
+    // Loop playback cleanly inside [inPoint, inPoint + consumedSec] and follow Speed Ramp curve live.
+    LaunchedEffect(isPlaying, speedRamp) {
         exoPlayer.playWhenReady = isPlaying
         if (isPlaying) {
             val initialStartMs = (inPointSec * 1_000.0).roundToLong()
             exoPlayer.seekTo(initialStartMs)
             while (isPlaying) {
                 val startMs = (inPointSec * 1_000.0).roundToLong()
-                val endMs = ((inPointSec + consumedSec) * 1_000.0).roundToLong()
-                    .coerceAtMost(safeClipDurUs / 1_000L)
-                if (endMs > startMs + 60L && exoPlayer.currentPosition >= endMs) {
+                val spanMs = (consumedSec * 1_000.0).roundToLong().coerceAtLeast(60L)
+                val endMs = (startMs + spanMs).coerceAtMost(safeClipDurUs / 1_000L)
+                val posMs = exoPlayer.currentPosition
+                val norm = ((posMs - startMs).toFloat() / spanMs.toFloat()).coerceIn(0f, 1f)
+                liveNormT = norm
+                if (SpeedRampMath.isActive(speedRamp)) {
+                    val instSpeed = SpeedRampMath.evaluate(speedRamp, speed, norm)
+                    exoPlayer.setPlaybackSpeed(instSpeed)
+                }
+                if (endMs > startMs + 60L && posMs >= endMs) {
                     exoPlayer.seekTo(startMs)
+                    liveNormT = 0f
                 }
                 delay(33L)
             }
@@ -333,7 +354,12 @@ fun ClipTrimSpeedScreen(
                     Button(
                         onClick = {
                             isPlaying = false
-                            onApply(slipFrame.coerceIn(0L, maxSlipFrame), speed, cropX, cropY, boxScale)
+                            val finalRamp = if (isRampTab) {
+                                SpeedRampMath.sanitize(speedRamp, speed)
+                            } else {
+                                SpeedRampMath.EMPTY_RAMP
+                            }
+                            onApply(slipFrame.coerceIn(0L, maxSlipFrame), speed, cropX, cropY, boxScale, finalRamp)
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = TenshiAccent,
@@ -641,6 +667,7 @@ fun ClipTrimSpeedScreen(
                                                 cropX,
                                                 cropY,
                                                 boxScale,
+                                                if (isRampTab) SpeedRampMath.sanitize(speedRamp, speed) else SpeedRampMath.EMPTY_RAMP,
                                             )
                                         },
                                 ) {
@@ -756,7 +783,7 @@ fun ClipTrimSpeedScreen(
                         }
                     }
 
-                    // Speed Control Card
+                    // Speed Control Card (Constant + After Effects-style Speed Ramp Curve)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -767,84 +794,132 @@ fun ClipTrimSpeedScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column {
-                                Text(
-                                    text = "VELOCIDADE",
-                                    style = TenshiMonoStyle.copy(fontSize = 10.sp),
-                                    color = TenshiTextSecondary,
-                                )
-                                Text(
-                                    text = when {
-                                        speed < 0.95f -> "Câmera lenta"
-                                        speed > 1.05f -> "Acelerado"
-                                        else -> "Velocidade normal"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = TenshiAccent,
-                                )
-                            }
-                            Text(
-                                text = "%.2fx".format(speed),
-                                style = TenshiMonoStyle.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
-                                color = TenshiTextPrimary,
-                            )
-                        }
-
-                        Slider(
-                            value = speed,
-                            onValueChange = { raw ->
-                                speed = ((raw * 20f).roundToInt() / 20f).coerceIn(0.25f, 4.0f)
-                            },
-                            valueRange = 0.25f..4.0f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = TenshiAccent,
-                                activeTrackColor = TenshiAccent,
-                                inactiveTrackColor = TenshiBorder,
-                            ),
-                        )
-
-                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(TenshiSurfaceElevated)
+                                .border(1.dp, TenshiBorder, RoundedCornerShape(10.dp))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            SPEED_PRESETS.forEach { preset ->
-                                val selected = abs(speed - preset) < 0.02f
-                                val label = if (preset == preset.toInt().toFloat()) {
-                                    "${preset.toInt()}x"
-                                } else {
-                                    "${preset}x"
-                                }
+                            listOf(false to "Constante", true to "Curva (Ramp)").forEach { (rampMode, label) ->
+                                val selected = isRampTab == rampMode
                                 Surface(
-                                    color = if (selected) TenshiAccent.copy(alpha = 0.16f) else TenshiSurfaceElevated,
-                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) TenshiAccent.copy(alpha = 0.2f) else Color.Transparent,
+                                    shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .defaultMinSize(minWidth = 52.dp, minHeight = 44.dp)
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (selected) TenshiAccent else TenshiBorder,
-                                            shape = RoundedCornerShape(10.dp),
-                                        )
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { speed = preset },
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { isRampTab = rampMode },
                                 ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                    Box(contentAlignment = Alignment.Center) {
                                         Text(
                                             text = label,
-                                            style = TenshiMonoStyle,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            ),
                                             color = if (selected) TenshiAccent else TenshiTextSecondary,
+                                            maxLines = 1,
                                         )
                                     }
                                 }
                             }
                         }
 
+                        if (isRampTab) {
+                            SpeedRampEditor(
+                                ramp = speedRamp,
+                                fallbackSpeed = speed,
+                                playheadNormT = if (isPlaying) liveNormT else null,
+                                onRampChange = { speedRamp = it },
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "VELOCIDADE",
+                                        style = TenshiMonoStyle.copy(fontSize = 10.sp),
+                                        color = TenshiTextSecondary,
+                                    )
+                                    Text(
+                                        text = when {
+                                            speed < 0.95f -> "Câmera lenta"
+                                            speed > 1.05f -> "Acelerado"
+                                            else -> "Velocidade normal"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TenshiAccent,
+                                    )
+                                }
+                                Text(
+                                    text = "%.2fx".format(speed),
+                                    style = TenshiMonoStyle.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
+                                    color = TenshiTextPrimary,
+                                )
+                            }
+
+                            Slider(
+                                value = speed,
+                                onValueChange = { raw ->
+                                    speed = ((raw * 20f).roundToInt() / 20f).coerceIn(0.25f, 4.0f)
+                                    if (SpeedRampMath.isActive(speedRamp)) {
+                                        speedRamp = SpeedRampMath.EMPTY_RAMP
+                                    }
+                                },
+                                valueRange = 0.25f..4.0f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = TenshiAccent,
+                                    activeTrackColor = TenshiAccent,
+                                    inactiveTrackColor = TenshiBorder,
+                                ),
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                SPEED_PRESETS.forEach { preset ->
+                                    val selected = abs(speed - preset) < 0.02f
+                                    val label = if (preset == preset.toInt().toFloat()) {
+                                        "${preset.toInt()}x"
+                                    } else {
+                                        "${preset}x"
+                                    }
+                                    Surface(
+                                        color = if (selected) TenshiAccent.copy(alpha = 0.16f) else TenshiSurfaceElevated,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .defaultMinSize(minWidth = 52.dp, minHeight = 44.dp)
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (selected) TenshiAccent else TenshiBorder,
+                                                shape = RoundedCornerShape(10.dp),
+                                            )
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                speed = preset
+                                                speedRamp = SpeedRampMath.EMPTY_RAMP
+                                            },
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                            Text(
+                                                text = label,
+                                                style = TenshiMonoStyle,
+                                                color = if (selected) TenshiAccent else TenshiTextSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.navigationBarsPadding().height(12.dp))
@@ -875,7 +950,7 @@ fun ClipTrimSpeedScreen(
 }
 
 @Composable
-private fun CompactNudgeChip(
+internal fun CompactNudgeChip(
     label: String,
     onClick: () -> Unit,
 ) {

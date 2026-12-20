@@ -14,14 +14,16 @@ import androidx.media3.common.OverlaySettings
 import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
-import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.audio.SpeedProvider
+import androidx.media3.common.util.Clock
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.MatrixTransformation
-import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultAssetLoaderFactory
+import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -35,6 +37,7 @@ import com.tenshieditor.app.core.MediaUriValidator
 import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.ExportPlan
 import com.tenshieditor.core.ExportSlotKind
+import com.tenshieditor.core.SpeedRamp
 import com.tenshieditor.core.VideoCodec
 import java.io.File
 import java.nio.ByteBuffer
@@ -319,6 +322,18 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                 }
             }
 
+            val allowedRoots = listOf(context.cacheDir, File(context.filesDir, "projects"))
+            val preflightError = verifyReadableMediaUris(
+                entries = collectMediaUriEntries(plan),
+                canReadUri = { uriStr -> canReadMediaUri(uriStr, allowedRoots) },
+            )
+            if (preflightError != null) {
+                activeOutputFile = null
+                cleanupPartialFile()
+                onFailed(preflightError)
+                return
+            }
+
             val composition = buildComposition(plan, onBlackClipDetected)
             val mimeType = when (plan.codec) {
                 VideoCodec.H264 -> MimeTypes.VIDEO_H264
@@ -349,8 +364,19 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                 )
                 .build()
 
+            val decoderFactory = DefaultDecoderFactory.Builder(context.applicationContext)
+                .setEnableDecoderFallback(true)
+                .build()
+            val assetLoaderFactory = DefaultAssetLoaderFactory(
+                context.applicationContext,
+                decoderFactory,
+                Clock.DEFAULT,
+                null,
+            )
+
             val transformerBuilder = Transformer.Builder(context.applicationContext)
                 .setVideoMimeType(mimeType)
+                .setAssetLoaderFactory(assetLoaderFactory)
                 .setEncoderFactory(encoderFactory)
 
             // #8: Force AAC whenever audio is re-encoded, trimmed, or mixed with clip audio.
@@ -388,7 +414,18 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                             stopProgressPolling()
                             activeTransformer = null
                             cleanupPartialFile()
-                            onFailed(exportException.message ?: "Erro na exportação Media3")
+                            var root: Throwable? = exportException.cause
+                            while (root?.cause != null && root.cause !== root) {
+                                root = root.cause
+                            }
+                            onFailed(
+                                formatExportError(
+                                    errorCodeName = ExportException.getErrorCodeName(exportException.errorCode),
+                                    rawMessage = exportException.message,
+                                    causeClassName = root?.javaClass?.name,
+                                    causeMessage = root?.message,
+                                )
+                            )
                         }
                     }
                 )
@@ -456,10 +493,29 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
             val k = slot.kind
             k is ExportSlotKind.BoxSplit && !k.clipBMuted && k.clipBVolume > 0.001f
         }
+        val hasAllPrimaryItemsWithAudio = plan.slots.isNotEmpty() && plan.slots.all { slot ->
+            when (val k = slot.kind) {
+                is ExportSlotKind.BoxSplit -> !k.clipAMuted && k.clipAVolume > 0.001f
+                is ExportSlotKind.Winner -> !k.muted && k.volume > 0.001f
+                is ExportSlotKind.Clip -> !k.muted && k.volume > 0.001f
+            }
+        }
+        val secondaryHasInitialGap = hasAnySplit && plan.slots.firstOrNull()?.kind !is ExportSlotKind.BoxSplit
+
+        val audioPolicy = computeSequenceAudioPolicy(
+            hasPrimaryClipAudio = hasPrimaryClipAudio,
+            hasAllPrimaryItemsWithAudio = hasAllPrimaryItemsWithAudio,
+            hasSecondaryClipAudio = hasSecondaryClipAudio,
+            secondaryHasInitialGap = secondaryHasInitialGap,
+            hasAudioTrackItems = !plan.audioUri.isNullOrBlank() && !plan.audioMuted && plan.audioVolume > 0.001f,
+            audioHasGapsOrMultipleSegments = plan.audioSegments.size > 1 ||
+                plan.audioSegments.any { it.muted || it.volume <= 0.001f } ||
+                (plan.audioSegments.firstOrNull()?.startUs ?: 0L) > 0L,
+        )
 
         val primaryTrackItems = mutableListOf<EditedMediaItem>()
         val secondarySequenceBuilder = if (hasAnySplit) {
-            val tracks = if (hasSecondaryClipAudio) {
+            val tracks = if (audioPolicy.secondaryForceAudioTrack || hasSecondaryClipAudio) {
                 setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
             } else {
                 setOf(C.TRACK_TYPE_VIDEO)
@@ -485,6 +541,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         targetDurationUs = slotDurationUs,
                         clipDurationUs = kind.clipDurationUs,
                         speed = kind.speed,
+                        speedRamp = kind.speedRamp,
                         removeAudio = kind.muted || kind.volume <= 0.001f,
                         volume = kind.volume,
                         effects = listOf(winnerEffect),
@@ -507,6 +564,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         targetDurationUs = slotDurationUs,
                         clipDurationUs = kind.clipDurationUs,
                         speed = kind.speed,
+                        speedRamp = kind.speedRamp,
                         removeAudio = kind.muted || kind.volume <= 0.001f,
                         volume = kind.volume,
                         effects = listOf(clipEffect),
@@ -544,6 +602,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         targetDurationUs = slotDurationUs,
                         clipDurationUs = kind.clipADurationUs,
                         speed = kind.clipASpeed,
+                        speedRamp = kind.clipASpeedRamp,
                         removeAudio = kind.clipAMuted || kind.clipAVolume <= 0.001f,
                         volume = kind.clipAVolume,
                         effects = listOf(cropEffectA),
@@ -555,6 +614,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         targetDurationUs = slotDurationUs,
                         clipDurationUs = kind.clipBDurationUs,
                         speed = kind.clipBSpeed,
+                        speedRamp = kind.clipBSpeedRamp,
                         removeAudio = kind.clipBMuted || kind.clipBVolume <= 0.001f,
                         volume = kind.clipBVolume,
                         effects = listOf(cropEffectB),
@@ -566,9 +626,18 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
 
         val sequences = mutableListOf<EditedMediaItemSequence>()
         sequences += if (!hasPrimaryClipAudio) {
-            EditedMediaItemSequence.withVideoFrom(primaryTrackItems)
+            EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+                .addItems(primaryTrackItems)
+                .build()
         } else {
-            EditedMediaItemSequence.withAudioAndVideoFrom(primaryTrackItems)
+            val primaryTracks = if (audioPolicy.primaryForceAudioTrack || hasPrimaryClipAudio) {
+                setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
+            } else {
+                setOf(C.TRACK_TYPE_VIDEO)
+            }
+            EditedMediaItemSequence.Builder(primaryTracks)
+                .addItems(primaryTrackItems)
+                .build()
         }
 
         secondarySequenceBuilder?.let {
@@ -582,6 +651,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                 if (segments.isNotEmpty() && hasActiveSegment) {
                     val audioSeqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
                     var cursorUs = 0L
+                    var addedRealAudioItem = false
                     val sortedSegments = segments
                         .filter { it.endUs > it.startUs && it.sourceEndUs > it.sourceStartUs }
                         .sortedBy { it.startUs }
@@ -595,7 +665,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         if (seg.muted || seg.volume <= 0.001f) {
                             audioSeqBuilder.addGap(segDurUs)
                         } else {
-                            val effectiveSegVol = (plan.audioVolume * seg.volume).coerceIn(0f, 1.5f)
+                            val effectiveSegVol = resolveEffectiveSegmentVolume(seg.volume)
                             val segProcessors = if (abs(effectiveSegVol - 1f) > 0.01f) {
                                 listOf<AudioProcessor>(GainAudioProcessor(effectiveSegVol))
                             } else {
@@ -620,6 +690,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                                 .setEffects(Effects(segProcessors, emptyList()))
                                 .build()
                             audioSeqBuilder.addItem(audioItem)
+                            addedRealAudioItem = true
                             val actualDurUs = (clipEnd - clipStart).coerceAtLeast(0L)
                             if (actualDurUs < segDurUs) {
                                 audioSeqBuilder.addGap(segDurUs - actualDurUs)
@@ -627,7 +698,9 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         }
                         cursorUs = effectiveStartUs + segDurUs
                     }
-                    sequences += audioSeqBuilder.build()
+                    if (addedRealAudioItem) {
+                        sequences += audioSeqBuilder.build()
+                    }
                 } else if (segments.isEmpty()) {
                     val audioDurationUs = plan.totalDurationUs.coerceAtLeast(16_667L)
                     val baseAudioProcessors = if (abs(plan.audioVolume - 1f) > 0.01f) {
@@ -685,21 +758,20 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
         targetDurationUs: Long,
         clipDurationUs: Long,
         speed: Float,
+        speedRamp: SpeedRamp? = null,
         removeAudio: Boolean,
         volume: Float = 1.0f,
         effects: List<Effect>,
     ): List<EditedMediaItem> {
-        val safeSpeed = speed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f) ?: 1.0f
-        val hasSpeedChange = abs(safeSpeed - 1.0f) > 0.005f
-        val effectiveEffects = if (hasSpeedChange) {
-            effects + SpeedChangeEffect(safeSpeed)
+        val safeSpeed = SpeedRampMath.clampSpeed(speed)
+        val rampActive = SpeedRampMath.isActive(speedRamp)
+        val avgEffectiveSpeed = if (rampActive) {
+            val consumedUs = SpeedRampMath.computeConsumedSourceUs(targetDurationUs, safeSpeed, speedRamp)
+            SpeedRampMath.clampSpeed((consumedUs.toDouble() / targetDurationUs.coerceAtLeast(1L).toDouble()).toFloat())
         } else {
-            effects
+            safeSpeed
         }
         val audioProcessors = buildList<AudioProcessor> {
-            if (!removeAudio && hasSpeedChange) {
-                add(SonicAudioProcessor().apply { setSpeed(safeSpeed) })
-            }
             if (!removeAudio && abs(volume - 1f) > 0.01f) {
                 add(GainAudioProcessor(volume))
             }
@@ -709,7 +781,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
             startUs = startUs,
             targetDurationUs = targetDurationUs,
             clipDurationUs = clipDurationUs,
-            speed = safeSpeed,
+            speed = avgEffectiveSpeed,
         )
         return segments.map { seg ->
             val mediaItem = MediaItem.Builder()
@@ -721,9 +793,22 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         .build()
                 )
                 .build()
+            val provider: SpeedProvider = if (rampActive) {
+                // Media3 SpeedProvider evaluates timestamps on the raw unclipped source timeline,
+                // so every step MUST be shifted by +seg.startUs!
+                buildRampSpeedProvider(
+                    ramp = speedRamp,
+                    fallbackSpeed = safeSpeed,
+                    clipStartUs = seg.startUs,
+                    targetDurationUs = seg.outputDurationUs,
+                )
+            } else {
+                ConstantSpeedProvider(safeSpeed)
+            }
             EditedMediaItem.Builder(mediaItem)
                 .setRemoveAudio(removeAudio)
-                .setEffects(Effects(audioProcessors, effectiveEffects))
+                .setSpeed(provider)
+                .setEffects(Effects(audioProcessors, effects))
                 .build()
         }
     }
@@ -793,7 +878,148 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
         val outputDurationUs: Long,
     )
 
+    private fun canReadMediaUri(uriString: String, allowedRoots: List<File>): Boolean {
+        if (!MediaUriValidator.isAllowedUri(uriString, allowedRoots)) return false
+        val parsed = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+        return when (parsed.scheme?.lowercase()) {
+            "content" -> runCatching {
+                context.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { afd ->
+                    afd.length != 0L
+                } ?: false
+            }.getOrDefault(false)
+            "file" -> runCatching {
+                val path = parsed.path ?: return@runCatching false
+                val f = File(path)
+                f.isFile && f.canRead() && f.length() > 0L
+            }.getOrDefault(false)
+            else -> false
+        }
+    }
+
+    private fun collectMediaUriEntries(plan: ExportPlan): List<MediaUriCheckEntry> {
+        val entries = mutableListOf<MediaUriCheckEntry>()
+        val seen = HashSet<String>()
+        plan.audioUri?.takeIf { it.isNotBlank() && !plan.audioMuted && plan.audioVolume > 0.001f }?.let { uri ->
+            if (seen.add(uri)) entries += MediaUriCheckEntry(label = "Áudio base", uri = uri)
+        }
+        plan.slots.forEachIndexed { idx, slot ->
+            val pos = idx + 1
+            when (val k = slot.kind) {
+                is ExportSlotKind.BoxSplit -> {
+                    if (seen.add(k.clipAUri)) entries += MediaUriCheckEntry("Bloco #$pos (Clipe A)", k.clipAUri)
+                    if (seen.add(k.clipBUri)) entries += MediaUriCheckEntry("Bloco #$pos (Clipe B)", k.clipBUri)
+                }
+                is ExportSlotKind.Winner -> {
+                    if (seen.add(k.clipUri)) entries += MediaUriCheckEntry("Bloco #$pos (Vencedor)", k.clipUri)
+                }
+                is ExportSlotKind.Clip -> {
+                    if (seen.add(k.clipUri)) entries += MediaUriCheckEntry("Clipe #$pos", k.clipUri)
+                }
+            }
+        }
+        return entries
+    }
+
+    internal class ConstantSpeedProvider(private val speed: Float) : SpeedProvider {
+        private val safeSpeed = SpeedRampMath.clampSpeed(speed)
+        override fun getSpeed(timeUs: Long): Float = safeSpeed
+        override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+    }
+
+    internal data class RawSpeedStep(
+        val rawStartUs: Long,
+        val rawEndUs: Long,
+        val speed: Float,
+    )
+
+    internal class RampSpeedProvider(
+        private val rawSteps: List<RawSpeedStep>,
+    ) : SpeedProvider {
+        override fun getSpeed(timeUs: Long): Float {
+            if (rawSteps.isEmpty()) return 1.0f
+            for (step in rawSteps) {
+                if (timeUs < step.rawEndUs) return step.speed
+            }
+            return rawSteps.last().speed
+        }
+
+        override fun getNextSpeedChangeTimeUs(timeUs: Long): Long {
+            for (i in 1 until rawSteps.size) {
+                val start = rawSteps[i].rawStartUs
+                if (start > timeUs) return start
+            }
+            return C.TIME_UNSET
+        }
+    }
+
+    internal data class MediaUriCheckEntry(val label: String, val uri: String)
+
+    internal data class SequenceAudioPolicy(
+        val primaryForceAudioTrack: Boolean,
+        val secondaryForceAudioTrack: Boolean,
+        val audioForceAudioTrack: Boolean,
+    )
+
     companion object {
+
+        internal fun verifyReadableMediaUris(
+            entries: List<MediaUriCheckEntry>,
+            canReadUri: (String) -> Boolean,
+        ): String? {
+            for (entry in entries) {
+                if (!canReadUri(entry.uri)) {
+                    return "${entry.label} está inacessível ou com permissão expirada. Reimporte o arquivo antes de exportar."
+                }
+            }
+            return null
+        }
+
+        internal fun computeSequenceAudioPolicy(
+            hasPrimaryClipAudio: Boolean,
+            hasAllPrimaryItemsWithAudio: Boolean,
+            hasSecondaryClipAudio: Boolean,
+            secondaryHasInitialGap: Boolean,
+            hasAudioTrackItems: Boolean,
+            audioHasGapsOrMultipleSegments: Boolean,
+        ): SequenceAudioPolicy = SequenceAudioPolicy(
+            // Force audio track whenever clip audio is enabled so muted siblings, initial gaps,
+            // or video-only source files receive silent audio instead of triggering Asset loader error.
+            primaryForceAudioTrack = hasPrimaryClipAudio && (!hasAllPrimaryItemsWithAudio || hasPrimaryClipAudio),
+            secondaryForceAudioTrack = hasSecondaryClipAudio && (secondaryHasInitialGap || hasSecondaryClipAudio),
+            audioForceAudioTrack = hasAudioTrackItems && audioHasGapsOrMultipleSegments,
+        )
+
+        internal fun formatExportError(
+            errorCodeName: String,
+            rawMessage: String?,
+            causeClassName: String?,
+            causeMessage: String?,
+        ): String {
+            val code = errorCodeName.ifBlank { "ERROR_CODE_UNSPECIFIED" }
+            val causeType = causeClassName.orEmpty()
+            val causeDetail = causeMessage?.trim().orEmpty()
+            val summary = when {
+                causeType.contains("SecurityException") ||
+                    causeDetail.contains("Permission Denial", ignoreCase = true) ->
+                    "Permissão de leitura da mídia expirada. Reimporte os clipes ou o áudio antes de exportar."
+                causeType.contains("FileNotFoundException") ||
+                    code.contains("FILE_NOT_FOUND") ->
+                    "Arquivo de mídia não encontrado. Reimporte o clipe ou o áudio antes de exportar."
+                code.contains("DECODER") || code.contains("DECODING") ->
+                    "Falha no decodificador de vídeo/áudio do aparelho. Feche outros apps ou ative o modo de compatibilidade."
+                code.contains("ENCODER") || code.contains("ENCODING") ->
+                    "Falha no codificador de vídeo do aparelho. Tente resolução 720p ou modo de compatibilidade."
+                causeDetail.isNotBlank() -> causeDetail
+                !rawMessage.isNullOrBlank() -> rawMessage
+                else -> "Erro desconhecido na exportação Media3."
+            }
+            val extra = if (causeDetail.isNotBlank() && !summary.contains(causeDetail)) {
+                " ($causeDetail)"
+            } else {
+                ""
+            }
+            return "$summary$extra [$code]"
+        }
         private const val MAX_LOOP_SEGMENTS = 2_000
 
         /**
@@ -877,6 +1103,28 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
             }
             return segments
         }
+
+        internal fun buildRampSpeedProvider(
+            ramp: SpeedRamp?,
+            fallbackSpeed: Float,
+            clipStartUs: Long,
+            targetDurationUs: Long,
+            stepCount: Int = SpeedRampMath.DEFAULT_RAMP_STEPS,
+        ): RampSpeedProvider {
+            val baseOffset = clipStartUs.coerceAtLeast(0L)
+            val steps = SpeedRampMath.buildSteps(ramp, fallbackSpeed, targetDurationUs, stepCount)
+            val rawSteps = steps.map { s ->
+                RawSpeedStep(
+                    rawStartUs = baseOffset + s.sourceStartUs,
+                    rawEndUs = baseOffset + s.sourceEndUs,
+                    speed = s.speed,
+                )
+            }
+            return RampSpeedProvider(rawSteps)
+        }
+
+        internal fun resolveEffectiveSegmentVolume(segmentVolume: Float): Float =
+            segmentVolume.takeIf { it.isFinite() }?.coerceIn(0f, 1.5f) ?: 1.0f
 
         internal fun computeTargetBitrateBps(
             width: Int,

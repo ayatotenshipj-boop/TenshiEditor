@@ -18,7 +18,9 @@ import com.tenshieditor.core.Fps
 import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.SavedCombo
 import com.tenshieditor.core.SlotKind
+import com.tenshieditor.core.SpeedRamp
 import com.tenshieditor.core.TimelineSlot
+import com.tenshieditor.app.media.SpeedRampMath
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,6 +77,7 @@ data class EditorUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val selectedSlotId: String? = null,
+    val explicitSelectedSlotId: String? = null,
     val selectedAudioSegmentId: String? = null,
     val lastActiveBoxId: String? = null,
     val audioDisplayName: String? = null,
@@ -105,10 +108,16 @@ data class EditorUiState(
     val hasAudio: Boolean
         get() = !project?.audioUri.isNullOrBlank()
 
-    val selectedSlot: TimelineSlot?
-        get() = project?.slots?.firstOrNull { it.id == selectedSlotId }
-            ?: project?.slots?.firstOrNull { currentFrame in it.startFrame until it.endFrame }
+    val slotAtPlayhead: TimelineSlot?
+        get() = project?.slots?.firstOrNull { currentFrame in it.startFrame until it.endFrame }
+            ?: project?.slots?.firstOrNull { it.id == selectedSlotId }
             ?: project?.slots?.firstOrNull()
+
+    val explicitSelectedSlot: TimelineSlot?
+        get() = explicitSelectedSlotId?.let { id -> project?.slots?.firstOrNull { it.id == id } }
+
+    val selectedSlot: TimelineSlot?
+        get() = explicitSelectedSlot ?: slotAtPlayhead
 
     val activeRepeatBox: ClipBox?
         get() {
@@ -247,10 +256,12 @@ sealed interface EditorUiEvent {
         val slotId: String,
         val slipFrame: Long,
         val speed: Float,
+        val speedRamp: SpeedRamp = SpeedRampMath.EMPTY_RAMP,
     ) : EditorUiEvent
     data class UpdateClipCrop(val slotId: String, val crop: CropTransform) : EditorUiEvent
     data class ResetClipCrop(val slotId: String) : EditorUiEvent
-    data class SelectSlot(val slotId: String) : EditorUiEvent
+    data class SelectSlot(val slotId: String?) : EditorUiEvent
+    data object ClearSlotSelection : EditorUiEvent
     data class OpenSheet(val sheet: EditorActiveSheet) : EditorUiEvent
     data object DismissSheet : EditorUiEvent
     data class SetTapSyncBarOpen(val open: Boolean) : EditorUiEvent
@@ -336,6 +347,7 @@ sealed interface EditorUiEvent {
         val cropY: Float,
         val cropX: Float = 0f,
         val scale: Float? = null,
+        val speedRamp: SpeedRamp = SpeedRampMath.EMPTY_RAMP,
     ) : EditorUiEvent
     data class UpdateBoxCrop(
         val boxId: String,
@@ -351,6 +363,7 @@ sealed interface EditorUiEvent {
     data class InvertBoxSides(val boxId: String) : EditorUiEvent
     data class DeleteBox(val boxId: String) : EditorUiEvent
     data class AssignBoxToSlot(val slotId: String, val boxId: String) : EditorUiEvent
+    data class UseBoxHere(val boxId: String) : EditorUiEvent
     data class AssignWinnerToSlot(
         val slotId: String,
         val side: BoxSide,
@@ -380,6 +393,7 @@ sealed interface EditorUiEvent {
         val slotId: String,
         val slipFrame: Long,
         val speed: Float,
+        val speedRamp: SpeedRamp = SpeedRampMath.EMPTY_RAMP,
     ) : EditorUiEvent
     data class SetProjectAudioVolume(val volume: Float) : EditorUiEvent
     data object ToggleProjectAudioMute : EditorUiEvent
@@ -451,7 +465,14 @@ class EditorViewModel(
     fun onEvent(event: EditorUiEvent) {
         when (event) {
             is EditorUiEvent.LoadProject -> loadProject(event.projectId)
-            EditorUiEvent.TogglePlayback -> _state.update { it.copy(isPlaying = !it.isPlaying) }
+            EditorUiEvent.TogglePlayback -> _state.update {
+                val nextPlaying = !it.isPlaying
+                it.copy(
+                    isPlaying = nextPlaying,
+                    explicitSelectedSlotId = if (nextPlaying) null else it.explicitSelectedSlotId,
+                    selectedAudioSegmentId = if (nextPlaying) null else it.selectedAudioSegmentId,
+                )
+            }
             EditorUiEvent.PausePlayback -> _state.update { it.copy(isPlaying = false) }
             is EditorUiEvent.SetScrubbing -> {
                 _state.update {
@@ -501,8 +522,13 @@ class EditorViewModel(
             is EditorUiEvent.UpdateClipCrop -> updateClipCrop(event.slotId, event.crop, propagateForward = true)
             is EditorUiEvent.ResetClipCrop -> updateClipCrop(event.slotId, CropTransform(1f, 0f, 0f), propagateForward = false)
             is EditorUiEvent.SelectSlot -> selectSlot(event.slotId)
+            EditorUiEvent.ClearSlotSelection -> selectSlot(null)
             is EditorUiEvent.OpenSheet -> _state.update {
-                it.copy(activeSheet = event.sheet, isTapSyncBarOpen = false)
+                it.copy(
+                    activeSheet = event.sheet,
+                    isTapSyncBarOpen = false,
+                    explicitSelectedSlotId = null,
+                )
             }
             EditorUiEvent.DismissSheet -> _state.update { it.copy(activeSheet = EditorActiveSheet.NONE) }
             is EditorUiEvent.SetTapSyncBarOpen -> {
@@ -543,6 +569,7 @@ class EditorViewModel(
             is EditorUiEvent.InvertBoxSides -> invertBoxSides(event.boxId)
             is EditorUiEvent.DeleteBox -> deleteBox(event.boxId)
             is EditorUiEvent.AssignBoxToSlot -> assignBoxToSlot(event.slotId, event.boxId)
+            is EditorUiEvent.UseBoxHere -> useBoxHere(event.boxId)
             is EditorUiEvent.AssignWinnerToSlot -> assignWinner(event.slotId, event.side, event.sourceBoxId)
             is EditorUiEvent.AppendNextBeatSlotWithBox -> appendNextBeatSlotWithBox(event.boxId)
             is EditorUiEvent.AppendNextBeatSlotWithWinner -> appendNextBeatSlotWithWinner(event.side, event.sourceBoxId)
@@ -577,10 +604,20 @@ class EditorViewModel(
         return false
     }
 
-    private fun selectSlot(slotId: String) {
-        // Only update selectedSlotId; preserve lastActiveBoxId so tapping an untouched slot
-        // still allows "+ -> Repetir <Última Caixa>" to repeat the most recently added/active box.
-        _state.update { it.copy(selectedSlotId = slotId, selectedAudioSegmentId = null) }
+    private fun selectSlot(slotId: String?) {
+        // Explicit click toggles selection; preserve lastActiveBoxId so "+ -> Repetir" stays intact.
+        _state.update { s ->
+            val nextExplicit = when {
+                slotId == null -> null
+                s.explicitSelectedSlotId == slotId -> null
+                else -> slotId
+            }
+            s.copy(
+                explicitSelectedSlotId = nextExplicit,
+                selectedSlotId = nextExplicit ?: s.selectedSlotId,
+                selectedAudioSegmentId = if (nextExplicit != null) null else s.selectedAudioSegmentId,
+            )
+        }
     }
 
     private fun selectAudioSegment(segmentId: String?) {
@@ -657,6 +694,7 @@ class EditorViewModel(
                 audioDisplayName = audioDisplay,
                 selectedSlotId = previous.slots.firstOrNull { it.id == s.selectedSlotId }?.id
                     ?: previous.slots.firstOrNull()?.id,
+                explicitSelectedSlotId = previous.slots.firstOrNull { it.id == s.explicitSelectedSlotId }?.id,
                 selectedAudioSegmentId = previous.audioSegments.firstOrNull { it.id == s.selectedAudioSegmentId }?.id,
                 lastActiveBoxId = previous.boxes.firstOrNull { it.id == s.lastActiveBoxId }?.id
                     ?: previous.boxes.lastOrNull()?.id,
@@ -664,7 +702,6 @@ class EditorViewModel(
                 canRedo = redoStack.isNotEmpty(),
             )
         }
-        emitEffect(EditorUiEffect.ShowMessage("Ação desfeita."))
     }
 
     private fun performRedo() {
@@ -699,6 +736,7 @@ class EditorViewModel(
                 audioDisplayName = audioDisplay,
                 selectedSlotId = next.slots.firstOrNull { it.id == s.selectedSlotId }?.id
                     ?: next.slots.firstOrNull()?.id,
+                explicitSelectedSlotId = next.slots.firstOrNull { it.id == s.explicitSelectedSlotId }?.id,
                 selectedAudioSegmentId = next.audioSegments.firstOrNull { it.id == s.selectedAudioSegmentId }?.id,
                 lastActiveBoxId = next.boxes.firstOrNull { it.id == s.lastActiveBoxId }?.id
                     ?: next.boxes.lastOrNull()?.id,
@@ -706,7 +744,6 @@ class EditorViewModel(
                 canRedo = redoStack.isNotEmpty(),
             )
         }
-        emitEffect(EditorUiEffect.ShowMessage("Ação refeita."))
     }
 
     private fun loadProject(projectId: String) {
@@ -784,6 +821,7 @@ class EditorViewModel(
                     waveformPeaks = loaded.waveformPeaks,
                     importedClips = computeImportedClips(loaded),
                     selectedSlotId = loaded.slots.firstOrNull()?.id,
+                    explicitSelectedSlotId = null,
                     lastActiveBoxId = loaded.boxes.lastOrNull()?.id,
                     audioDisplayName = loaded.audioUri?.let { uri ->
                         sanitizeAudioDisplayName(loaded.audioDisplayName ?: uri)
@@ -874,11 +912,6 @@ class EditorViewModel(
         if (current.hapticsEnabled) {
             emitEffect(EditorUiEffect.TriggerHapticTick)
         }
-        emitEffect(
-            EditorUiEffect.ShowMessage(
-                if (nearby != null) "Batida removida." else "Batida marcada."
-            )
-        )
     }
 
     private fun nudgeBeatMarker(markerFrame: Long, deltaFrames: Long) {
@@ -1310,6 +1343,7 @@ class EditorViewModel(
             clipB = event.clipB,
             clipASlipFrame = 0L,
             clipASpeed = 1.0f,
+            clipASpeedRamp = SpeedRampMath.EMPTY_RAMP,
             clipAScale = 1.0f,
             clipACropX = 0.0f,
             clipACropY = 0.0f,
@@ -1317,6 +1351,7 @@ class EditorViewModel(
             clipAMuted = true,
             clipBSlipFrame = 0L,
             clipBSpeed = 1.0f,
+            clipBSpeedRamp = SpeedRampMath.EMPTY_RAMP,
             clipBScale = 1.0f,
             clipBCropX = 0.0f,
             clipBCropY = 0.0f,
@@ -1484,6 +1519,7 @@ class EditorViewModel(
         val slotFrames = (_state.value.selectedSlot?.let { it.endFrame - it.startFrame } ?: fps.toLong())
             .coerceAtLeast(1L)
         val safeSpeed = clampSpeed(event.speed)
+        val safeRamp = SpeedRampMath.sanitize(event.speedRamp, safeSpeed)
         val safeCropX = clampCropY(event.cropX)
         val safeCropY = clampCropY(event.cropY)
 
@@ -1496,6 +1532,7 @@ class EditorViewModel(
                     box.copy(
                         clipASlipFrame = safeSlip,
                         clipASpeed = safeSpeed,
+                        clipASpeedRamp = safeRamp,
                         clipAScale = event.scale?.takeIf { it.isFinite() }?.coerceIn(1f, 3f) ?: box.clipAScale,
                         clipACropX = safeCropX,
                         clipACropY = safeCropY,
@@ -1504,6 +1541,7 @@ class EditorViewModel(
                     box.copy(
                         clipBSlipFrame = safeSlip,
                         clipBSpeed = safeSpeed,
+                        clipBSpeedRamp = safeRamp,
                         clipBScale = event.scale?.takeIf { it.isFinite() }?.coerceIn(1f, 3f) ?: box.clipBScale,
                         clipBCropX = safeCropX,
                         clipBCropY = safeCropY,
@@ -1523,7 +1561,6 @@ class EditorViewModel(
         persistAndPublish(project.copy(boxes = updatedBoxes, slots = syncedSlots), debounce = false) { s ->
             s.copy(lastActiveBoxId = event.boxId)
         }
-        emitEffect(EditorUiEffect.ShowMessage("Momento e velocidade (%.2fx) aplicados.".format(safeSpeed)))
     }
 
     private fun updateBoxCrop(event: EditorUiEvent.UpdateBoxCrop) {
@@ -1613,6 +1650,7 @@ class EditorViewModel(
                     clipA = box.clipB,
                     clipASlipFrame = box.clipBSlipFrame,
                     clipASpeed = box.clipBSpeed,
+                    clipASpeedRamp = box.clipBSpeedRamp,
                     clipAScale = box.clipBScale,
                     clipACropX = box.clipBCropX,
                     clipACropY = box.clipBCropY,
@@ -1621,6 +1659,7 @@ class EditorViewModel(
                     clipB = box.clipA,
                     clipBSlipFrame = box.clipASlipFrame,
                     clipBSpeed = box.clipASpeed,
+                    clipBSpeedRamp = box.clipASpeedRamp,
                     clipBScale = box.clipAScale,
                     clipBCropX = box.clipACropX,
                     clipBCropY = box.clipACropY,
@@ -1640,7 +1679,6 @@ class EditorViewModel(
         persistAndPublish(project.copy(boxes = updatedBoxes, slots = syncedSlots), debounce = false) { s ->
             s.copy(lastActiveBoxId = boxId)
         }
-        emitEffect(EditorUiEffect.ShowMessage("Clipes A ↔ B invertidos."))
     }
 
     private fun deleteBox(boxId: String) {
@@ -1695,6 +1733,7 @@ class EditorViewModel(
                 lastActiveBoxId = if (s.lastActiveBoxId == boxId) fallbackBox?.id else s.lastActiveBoxId,
                 selectedSlotId = updatedSlots.firstOrNull { it.id == s.selectedSlotId }?.id
                     ?: updatedSlots.firstOrNull()?.id,
+                explicitSelectedSlotId = updatedSlots.firstOrNull { it.id == s.explicitSelectedSlotId }?.id,
             )
         }
         emitEffect(EditorUiEffect.ShowMessage("Caixa excluída."))
@@ -1734,6 +1773,70 @@ class EditorViewModel(
         }
     }
 
+    private fun useBoxHere(boxId: String) {
+        val current = _state.value
+        val project = current.project ?: return
+        val targetBox = project.boxes.firstOrNull { it.id == boxId } ?: return
+        if (project.slots.isEmpty()) {
+            val fps = current.fpsInt.coerceAtLeast(1)
+            val endFrame = when {
+                current.hasAudio && current.beatMarkerFrames.isNotEmpty() -> {
+                    coreBridge.computeNextBeatSlotRange(
+                        beatFrames = current.beatMarkerFrames,
+                        currentEndFrame = 0L,
+                        totalFrames = current.totalFrames.coerceAtLeast(1L),
+                    )?.endFrame ?: current.totalFrames.coerceAtLeast(fps.toLong())
+                }
+                current.hasAudio -> current.totalFrames.coerceAtLeast(1L)
+                else -> {
+                    val naturalFrames = if (targetBox.clipA.durationUs > 0L) {
+                        (targetBox.clipA.durationUs * fps) / 1_000_000L
+                    } else {
+                        fps.toLong() * 3L
+                    }
+                    naturalFrames.coerceIn(fps.toLong(), maxOf(current.totalFrames, 600L))
+                }
+            }.coerceAtLeast(1L)
+            val newSlotId = "slot-${UUID.randomUUID().toString().take(8)}"
+            val newSlot = TimelineSlot(
+                id = newSlotId,
+                startFrame = 0L,
+                endFrame = endFrame,
+                kind = SlotKind.BoxSplit(
+                    boxId = boxId,
+                    clipASlipOverride = null,
+                    clipBSlipOverride = null,
+                    clipASpeedOverride = null,
+                    clipBSpeedOverride = null,
+                ),
+            )
+            _playheadFrame.value = 0L
+            persistAndPublish(
+                project.copy(
+                    slots = listOf(newSlot),
+                    savedCombos = recordSavedCombo(project.savedCombos, targetBox),
+                ),
+                debounce = false,
+            ) { s ->
+                s.copy(
+                    totalFrames = if (s.hasAudio) maxOf(s.totalFrames, endFrame) else endFrame,
+                    currentFrame = 0L,
+                    selectedSlotId = newSlotId,
+                    selectedAudioSegmentId = null,
+                    lastActiveBoxId = boxId,
+                )
+            }
+            if (current.hapticsEnabled) emitEffect(EditorUiEffect.TriggerHapticTick)
+            return
+        }
+        val slot = current.selectedSlot
+        if (slot != null) {
+            assignBoxToSlot(slot.id, boxId)
+        } else if (current.hasUnfilledBeatSpace) {
+            appendNextBeatSlotWithBox(boxId)
+        }
+    }
+
     private fun assignWinner(slotId: String, side: BoxSide, sourceBoxId: String? = null) {
         val current = _state.value
         val project = current.project ?: return
@@ -1765,6 +1868,10 @@ class EditorViewModel(
                         overrideClip = null,
                         slipFrame = safeSlip,
                         speed = safeSpeed,
+                        speedRamp = SpeedRampMath.sanitize(
+                            if (side == BoxSide.A) inheritedBox.clipASpeedRamp else inheritedBox.clipBSpeedRamp,
+                            safeSpeed,
+                        ),
                         crop = CropTransform(scale = 1.0f, tx = 0.0f, ty = 0.0f),
                         inheritTiming = true,
                         volume = 1.0f,
@@ -1893,6 +2000,7 @@ class EditorViewModel(
                     kind = winner.copy(
                         slipFrame = safeSlip,
                         speed = safeSpeed,
+                        speedRamp = SpeedRampMath.sanitize(event.speedRamp, safeSpeed),
                         inheritTiming = false,
                     )
                 )
@@ -1901,7 +2009,6 @@ class EditorViewModel(
             }
         }
         persistAndPublish(project.copy(slots = updatedSlots), debounce = false) { it }
-        emitEffect(EditorUiEffect.ShowMessage("Momento e velocidade (%.2fx) aplicados.".format(safeSpeed)))
     }
 
     private fun setProjectAudioVolume(volume: Float) {
@@ -1993,6 +2100,7 @@ class EditorViewModel(
             clipB = combo.clipB,
             clipASlipFrame = combo.clipASlipFrame,
             clipASpeed = clampSpeed(combo.clipASpeed),
+            clipASpeedRamp = SpeedRampMath.EMPTY_RAMP,
             clipAScale = 1.0f,
             clipACropX = 0.0f,
             clipACropY = 0.0f,
@@ -2000,6 +2108,7 @@ class EditorViewModel(
             clipAMuted = true,
             clipBSlipFrame = combo.clipBSlipFrame,
             clipBSpeed = clampSpeed(combo.clipBSpeed),
+            clipBSpeedRamp = SpeedRampMath.EMPTY_RAMP,
             clipBScale = 1.0f,
             clipBCropX = 0.0f,
             clipBCropY = 0.0f,
@@ -2078,7 +2187,11 @@ class EditorViewModel(
                 kind.side == side
             ) {
                 val safeSlip = clampSlip(rawSlip, clip.durationUs, slot.endFrame - slot.startFrame, fps, safeSpeed)
-                slot.copy(kind = kind.copy(slipFrame = safeSlip, speed = safeSpeed))
+                val safeRamp = SpeedRampMath.sanitize(
+                    if (side == BoxSide.A) box.clipASpeedRamp else box.clipBSpeedRamp,
+                    safeSpeed,
+                )
+                slot.copy(kind = kind.copy(slipFrame = safeSlip, speed = safeSpeed, speedRamp = safeRamp))
             } else {
                 slot
             }
@@ -2111,7 +2224,6 @@ class EditorViewModel(
         if (current.hapticsEnabled) {
             emitEffect(EditorUiEffect.TriggerHapticTick)
         }
-        emitEffect(EditorUiEffect.ShowMessage("Bloco dividido."))
     }
 
     private fun splitAudioAtPlayhead() {
@@ -2144,7 +2256,6 @@ class EditorViewModel(
             s.copy(selectedAudioSegmentId = newSegId)
         }
         if (current.hapticsEnabled) emitEffect(EditorUiEffect.TriggerHapticTick)
-        emitEffect(EditorUiEffect.ShowMessage("Áudio dividido."))
     }
 
     private fun deleteAudioSegmentRipple(segmentId: String) {
@@ -2220,7 +2331,6 @@ class EditorViewModel(
         val nextSegments = segments.map { seg ->
             if (seg.id == segmentId) seg.copy(muted = !seg.muted) else seg
         }
-        val nowMuted = nextSegments.firstOrNull { it.id == segmentId }?.muted == true
         val durUs = project.audioDurationUs.takeIf { it > 0L }
             ?: segments.maxOfOrNull { it.sourceEndUs } ?: 0L
         persistAndPublish(
@@ -2229,11 +2339,6 @@ class EditorViewModel(
         ) { s ->
             s.copy(selectedAudioSegmentId = segmentId)
         }
-        emitEffect(
-            EditorUiEffect.ShowMessage(
-                if (nowMuted) "Trecho de áudio silenciado." else "Som do trecho ativado."
-            )
-        )
     }
 
     private fun trimAudioSegmentRipple(segmentId: String, trimStart: Boolean, deltaFrames: Long) {
@@ -2349,6 +2454,10 @@ class EditorViewModel(
                 overrideClip = null,
                 slipFrame = safeSlip,
                 speed = rawSpeed,
+                speedRamp = SpeedRampMath.sanitize(
+                    if (side == BoxSide.A) sourceBox.clipASpeedRamp else sourceBox.clipBSpeedRamp,
+                    rawSpeed,
+                ),
                 crop = CropTransform(1f, 0f, 0f),
                 inheritTiming = true,
                 volume = 1f,
@@ -2476,7 +2585,6 @@ class EditorViewModel(
                 selectedSlotId = newSlotId,
             )
         }
-        emitEffect(EditorUiEffect.ShowMessage("Bloco duplicado."))
     }
 
     private fun deleteSelectedSlot() {
@@ -2500,9 +2608,9 @@ class EditorViewModel(
                 totalFrames = if (s.hasAudio) maxOf(s.totalFrames, newTotal) else newTotal,
                 currentFrame = clampedPlayhead,
                 selectedSlotId = nextSelected,
+                explicitSelectedSlotId = nextSlots.firstOrNull { it.id == s.explicitSelectedSlotId }?.id,
             )
         }
-        emitEffect(EditorUiEffect.ShowMessage("Bloco removido."))
     }
 
     private fun addFreeClip(clip: ClipRef) {
@@ -2525,6 +2633,7 @@ class EditorViewModel(
                         clip = clip,
                         slipFrame = 0L,
                         speed = 1.0f,
+                        speedRamp = SpeedRampMath.EMPTY_RAMP,
                         crop = CropTransform(1f, 0f, 0f),
                         volume = 1.0f,
                         muted = false,
@@ -2590,13 +2699,18 @@ class EditorViewModel(
             val k = slot.kind
             if (slot.id == event.slotId && k is SlotKind.Clip) {
                 val safeSlip = clampSlip(event.slipFrame, k.clip.durationUs, slot.endFrame - slot.startFrame, fps, safeSpeed)
-                slot.copy(kind = k.copy(slipFrame = safeSlip, speed = safeSpeed))
+                slot.copy(
+                    kind = k.copy(
+                        slipFrame = safeSlip,
+                        speed = safeSpeed,
+                        speedRamp = SpeedRampMath.sanitize(event.speedRamp, safeSpeed),
+                    )
+                )
             } else {
                 slot
             }
         }
         persistAndPublish(project.copy(slots = updatedSlots), debounce = false) { it }
-        emitEffect(EditorUiEffect.ShowMessage("Momento e velocidade (%.2fx) aplicados.".format(safeSpeed)))
     }
 
     private fun updateClipCrop(slotId: String, crop: CropTransform, propagateForward: Boolean = true) {

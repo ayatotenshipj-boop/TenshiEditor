@@ -55,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -123,10 +124,12 @@ import com.tenshieditor.core.CropTransform
 import com.tenshieditor.core.ProjectState
 import com.tenshieditor.core.SlotKind
 import com.tenshieditor.core.TimelineSlot
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 @Composable
@@ -147,6 +150,7 @@ fun EditorRoute(
     onAddFreeClip: () -> Unit = {},
     onReplaceFreeClip: (slotId: String) -> Unit = {},
     onStartExport: (ProjectState) -> Unit,
+    isExporting: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -229,6 +233,15 @@ fun EditorRoute(
         }
     }
 
+    LaunchedEffect(isExporting, previewPlayer) {
+        if (isExporting) {
+            viewModel.onEvent(EditorUiEvent.PausePlayback)
+            previewPlayer.suspendForExport()
+        } else {
+            previewPlayer.resumeAfterExport()
+        }
+    }
+
     DisposableEffect(proxyManager) {
         onDispose {
             proxyManager.resumeAfterPlayback()
@@ -252,7 +265,7 @@ fun EditorRoute(
             .map { s ->
                 PlayerSyncSnapshot(
                     project = s.project,
-                    slot = s.selectedSlot,
+                    slot = s.slotAtPlayhead,
                     fps = s.fpsInt,
                     isPlaying = s.isPlaying,
                     isScrubbing = s.isScrubbing,
@@ -310,12 +323,22 @@ fun EditorRoute(
     }
 
     LaunchedEffect(viewModel) {
+        var snackbarJob: Job? = null
         viewModel.effects.collect { effect ->
             when (effect) {
                 EditorUiEffect.TriggerHapticTick -> {
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 }
-                is EditorUiEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
+                is EditorUiEffect.ShowMessage -> {
+                    snackbarJob?.cancel()
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarJob = launch {
+                        snackbarHostState.showSnackbar(
+                            message = effect.message,
+                            duration = SnackbarDuration.Short,
+                        )
+                    }
+                }
                 is EditorUiEffect.StartExport -> onStartExport(effect.project)
             }
         }
@@ -642,11 +665,17 @@ fun EditorScreenContent(
             }
 
             else -> {
-                val selectedSlot = state.selectedSlot
+                val previewSlot = state.slotAtPlayhead
+                val explicitSlot = state.explicitSelectedSlot
                 val selectedAudioSegment = state.selectedAudioSegment
-                val boxSlotKind = if (selectedAudioSegment == null) selectedSlot?.kind as? SlotKind.BoxSplit else null
-                val winnerSlotKind = if (selectedAudioSegment == null) selectedSlot?.kind as? SlotKind.Winner else null
-                val freeClipSlotKind = if (selectedAudioSegment == null) selectedSlot?.kind as? SlotKind.Clip else null
+                val boxSlotKind = if (selectedAudioSegment == null) explicitSlot?.kind as? SlotKind.BoxSplit else null
+                val winnerSlotKind = if (selectedAudioSegment == null) explicitSlot?.kind as? SlotKind.Winner else null
+                val freeClipSlotKind = if (selectedAudioSegment == null) explicitSlot?.kind as? SlotKind.Clip else null
+
+                BackHandler(enabled = explicitSlot != null || selectedAudioSegment != null) {
+                    onEvent(EditorUiEvent.ClearSlotSelection)
+                    onEvent(EditorUiEvent.SelectAudioSegment(null))
+                }
 
                 BoxWithConstraints(
                     modifier = Modifier
@@ -668,7 +697,7 @@ fun EditorScreenContent(
                         ) {
                             CleanPreviewViewport(
                                 project = project,
-                                selectedSlot = selectedSlot,
+                                selectedSlot = previewSlot,
                                 renderState = renderState,
                                 previewPlayer = previewPlayer,
                                 showGrid = state.showGrid,
@@ -702,11 +731,11 @@ fun EditorScreenContent(
                                     }
                                 }
                                 AnimatedVisibility(
-                                    visible = selectedSlot != null && boxSlotKind != null,
+                                    visible = explicitSlot != null && boxSlotKind != null,
                                     enter = fadeIn(tween(motion.durationMs)) + expandVertically(tween(motion.durationMs)),
                                     exit = fadeOut(tween(motion.durationMs)) + shrinkVertically(tween(motion.durationMs)),
                                 ) {
-                                    if (selectedSlot != null && boxSlotKind != null) {
+                                    if (explicitSlot != null && boxSlotKind != null) {
                                         BoxContextBar(
                                             onAdjustA = { onAdjustBoxClip(boxSlotKind.boxId, BoxSide.A) },
                                             onAdjustB = { onAdjustBoxClip(boxSlotKind.boxId, BoxSide.B) },
@@ -716,54 +745,57 @@ fun EditorScreenContent(
                                                 if (state.hasUnfilledBeatSpace) {
                                                     onEvent(EditorUiEvent.AppendNextBeatSlotWithWinner(BoxSide.A, sourceBoxId = boxSlotKind.boxId))
                                                 } else {
-                                                    onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.A, sourceBoxId = boxSlotKind.boxId))
+                                                    onEvent(EditorUiEvent.AssignWinnerToSlot(explicitSlot.id, BoxSide.A, sourceBoxId = boxSlotKind.boxId))
                                                 }
                                             },
                                             onSetWinnerB = {
                                                 if (state.hasUnfilledBeatSpace) {
                                                     onEvent(EditorUiEvent.AppendNextBeatSlotWithWinner(BoxSide.B, sourceBoxId = boxSlotKind.boxId))
                                                 } else {
-                                                    onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.B, sourceBoxId = boxSlotKind.boxId))
+                                                    onEvent(EditorUiEvent.AssignWinnerToSlot(explicitSlot.id, BoxSide.B, sourceBoxId = boxSlotKind.boxId))
                                                 }
                                             },
                                             onDelete = { onEvent(EditorUiEvent.DeleteSelectedSlot) },
+                                            onDismiss = { onEvent(EditorUiEvent.ClearSlotSelection) },
                                         )
                                     }
                                 }
                                 AnimatedVisibility(
-                                    visible = selectedSlot != null && winnerSlotKind != null,
+                                    visible = explicitSlot != null && winnerSlotKind != null,
                                     enter = fadeIn(tween(motion.durationMs)) + expandVertically(tween(motion.durationMs)),
                                     exit = fadeOut(tween(motion.durationMs)) + shrinkVertically(tween(motion.durationMs)),
                                 ) {
-                                    if (selectedSlot != null && winnerSlotKind != null) {
+                                    if (explicitSlot != null && winnerSlotKind != null) {
                                         WinnerContextBar(
                                             activeSide = winnerSlotKind.side,
                                             isMuted = winnerSlotKind.muted,
                                             hasOverrideClip = winnerSlotKind.overrideClip != null || !winnerSlotKind.inheritTiming,
                                             onSelectSide = { side ->
-                                                onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, side))
+                                                onEvent(EditorUiEvent.AssignWinnerToSlot(explicitSlot.id, side))
                                             },
                                             onToggleMute = { onEvent(EditorUiEvent.ToggleSelectedSlotMute) },
                                             onAdjustMomentSpeed = onAdjustSelectedSlot,
-                                            onOverrideClip = { onOverrideWinnerClip(selectedSlot.id) },
-                                            onClearOverride = { onEvent(EditorUiEvent.ClearWinnerOverride(selectedSlot.id)) },
+                                            onOverrideClip = { onOverrideWinnerClip(explicitSlot.id) },
+                                            onClearOverride = { onEvent(EditorUiEvent.ClearWinnerOverride(explicitSlot.id)) },
                                             onDelete = { onEvent(EditorUiEvent.DeleteSelectedSlot) },
+                                            onDismiss = { onEvent(EditorUiEvent.ClearSlotSelection) },
                                         )
                                     }
                                 }
                                 AnimatedVisibility(
-                                    visible = selectedSlot != null && freeClipSlotKind != null,
+                                    visible = explicitSlot != null && freeClipSlotKind != null,
                                     enter = fadeIn(tween(motion.durationMs)) + expandVertically(tween(motion.durationMs)),
                                     exit = fadeOut(tween(motion.durationMs)) + shrinkVertically(tween(motion.durationMs)),
                                 ) {
-                                    if (selectedSlot != null && freeClipSlotKind != null) {
+                                    if (explicitSlot != null && freeClipSlotKind != null) {
                                         ClipContextBar(
                                             isMuted = freeClipSlotKind.muted,
                                             onToggleMute = { onEvent(EditorUiEvent.ToggleSelectedSlotMute) },
                                             onAdjustMomentSpeed = onAdjustSelectedSlot,
-                                            onReplaceClip = { onReplaceFreeClip(selectedSlot.id) },
+                                            onReplaceClip = { onReplaceFreeClip(explicitSlot.id) },
                                             onDuplicate = { onEvent(EditorUiEvent.DuplicateSelectedSlot) },
                                             onDelete = { onEvent(EditorUiEvent.DeleteSelectedSlot) },
+                                            onDismiss = { onEvent(EditorUiEvent.ClearSlotSelection) },
                                         )
                                     }
                                 }
@@ -805,7 +837,7 @@ fun EditorScreenContent(
                                     waveformPeaks = if (state.hasAudio) state.waveformPeaks else emptyList(),
                                     totalFrames = state.totalFrames,
                                     fps = state.fpsInt,
-                                    selectedSlotId = state.selectedSlotId,
+                                    selectedSlotId = state.explicitSelectedSlotId,
                                     snapEnabled = state.snapEnabled,
                                     zoom = state.timelineZoom,
                                     trimMode = state.trimMode,
@@ -844,7 +876,7 @@ fun EditorScreenContent(
                         ) {
                             CleanPreviewViewport(
                                 project = project,
-                                selectedSlot = selectedSlot,
+                                selectedSlot = previewSlot,
                                 renderState = renderState,
                                 previewPlayer = previewPlayer,
                                 showGrid = state.showGrid,
@@ -874,11 +906,11 @@ fun EditorScreenContent(
                             }
 
                             AnimatedVisibility(
-                                visible = selectedSlot != null && boxSlotKind != null,
+                                visible = explicitSlot != null && boxSlotKind != null,
                                 enter = fadeIn(tween(motion.durationMs)) + expandVertically(tween(motion.durationMs)),
                                 exit = fadeOut(tween(motion.durationMs)) + shrinkVertically(tween(motion.durationMs)),
                             ) {
-                                if (selectedSlot != null && boxSlotKind != null) {
+                                if (explicitSlot != null && boxSlotKind != null) {
                                     BoxContextBar(
                                         onAdjustA = { onAdjustBoxClip(boxSlotKind.boxId, BoxSide.A) },
                                         onAdjustB = { onAdjustBoxClip(boxSlotKind.boxId, BoxSide.B) },
@@ -888,56 +920,59 @@ fun EditorScreenContent(
                                             if (state.hasUnfilledBeatSpace) {
                                                 onEvent(EditorUiEvent.AppendNextBeatSlotWithWinner(BoxSide.A, sourceBoxId = boxSlotKind.boxId))
                                             } else {
-                                                onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.A, sourceBoxId = boxSlotKind.boxId))
+                                                onEvent(EditorUiEvent.AssignWinnerToSlot(explicitSlot.id, BoxSide.A, sourceBoxId = boxSlotKind.boxId))
                                             }
                                         },
                                         onSetWinnerB = {
                                             if (state.hasUnfilledBeatSpace) {
                                                 onEvent(EditorUiEvent.AppendNextBeatSlotWithWinner(BoxSide.B, sourceBoxId = boxSlotKind.boxId))
                                             } else {
-                                                onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, BoxSide.B, sourceBoxId = boxSlotKind.boxId))
+                                                onEvent(EditorUiEvent.AssignWinnerToSlot(explicitSlot.id, BoxSide.B, sourceBoxId = boxSlotKind.boxId))
                                             }
                                         },
                                         onDelete = { onEvent(EditorUiEvent.DeleteSelectedSlot) },
+                                        onDismiss = { onEvent(EditorUiEvent.ClearSlotSelection) },
                                     )
                                 }
                             }
 
                             AnimatedVisibility(
-                                visible = selectedSlot != null && winnerSlotKind != null,
+                                visible = explicitSlot != null && winnerSlotKind != null,
                                 enter = fadeIn(tween(motion.durationMs)) + expandVertically(tween(motion.durationMs)),
                                 exit = fadeOut(tween(motion.durationMs)) + shrinkVertically(tween(motion.durationMs)),
                             ) {
-                                if (selectedSlot != null && winnerSlotKind != null) {
+                                if (explicitSlot != null && winnerSlotKind != null) {
                                     WinnerContextBar(
                                         activeSide = winnerSlotKind.side,
                                         isMuted = winnerSlotKind.muted,
                                         hasOverrideClip = winnerSlotKind.overrideClip != null || !winnerSlotKind.inheritTiming,
                                         onSelectSide = { side ->
-                                            onEvent(EditorUiEvent.AssignWinnerToSlot(selectedSlot.id, side))
+                                            onEvent(EditorUiEvent.AssignWinnerToSlot(explicitSlot.id, side))
                                         },
                                         onToggleMute = { onEvent(EditorUiEvent.ToggleSelectedSlotMute) },
                                         onAdjustMomentSpeed = onAdjustSelectedSlot,
-                                        onOverrideClip = { onOverrideWinnerClip(selectedSlot.id) },
-                                        onClearOverride = { onEvent(EditorUiEvent.ClearWinnerOverride(selectedSlot.id)) },
+                                        onOverrideClip = { onOverrideWinnerClip(explicitSlot.id) },
+                                        onClearOverride = { onEvent(EditorUiEvent.ClearWinnerOverride(explicitSlot.id)) },
                                         onDelete = { onEvent(EditorUiEvent.DeleteSelectedSlot) },
+                                        onDismiss = { onEvent(EditorUiEvent.ClearSlotSelection) },
                                     )
                                 }
                             }
 
                             AnimatedVisibility(
-                                visible = selectedSlot != null && freeClipSlotKind != null,
+                                visible = explicitSlot != null && freeClipSlotKind != null,
                                 enter = fadeIn(tween(motion.durationMs)) + expandVertically(tween(motion.durationMs)),
                                 exit = fadeOut(tween(motion.durationMs)) + shrinkVertically(tween(motion.durationMs)),
                             ) {
-                                if (selectedSlot != null && freeClipSlotKind != null) {
+                                if (explicitSlot != null && freeClipSlotKind != null) {
                                     ClipContextBar(
                                         isMuted = freeClipSlotKind.muted,
                                         onToggleMute = { onEvent(EditorUiEvent.ToggleSelectedSlotMute) },
                                         onAdjustMomentSpeed = onAdjustSelectedSlot,
-                                        onReplaceClip = { onReplaceFreeClip(selectedSlot.id) },
+                                        onReplaceClip = { onReplaceFreeClip(explicitSlot.id) },
                                         onDuplicate = { onEvent(EditorUiEvent.DuplicateSelectedSlot) },
                                         onDelete = { onEvent(EditorUiEvent.DeleteSelectedSlot) },
+                                        onDismiss = { onEvent(EditorUiEvent.ClearSlotSelection) },
                                     )
                                 }
                             }
@@ -982,7 +1017,7 @@ fun EditorScreenContent(
                                 waveformPeaks = if (state.hasAudio) state.waveformPeaks else emptyList(),
                                 totalFrames = state.totalFrames,
                                 fps = state.fpsInt,
-                                selectedSlotId = state.selectedSlotId,
+                                selectedSlotId = state.explicitSelectedSlotId,
                                 snapEnabled = state.snapEnabled,
                                 zoom = state.timelineZoom,
                                 trimMode = state.trimMode,
@@ -1080,6 +1115,9 @@ fun EditorScreenContent(
                 onAssignBoxToSlot = { slotId, boxId ->
                     onEvent(EditorUiEvent.AssignBoxToSlot(slotId, boxId))
                 },
+                onUseBoxHere = { boxId ->
+                    onEvent(EditorUiEvent.UseBoxHere(boxId))
+                },
                 onReplaceBoxClip = onReplaceBoxClip,
                 onAdjustBoxClip = onAdjustBoxClip,
                 onAssignWinner = { slotId, side ->
@@ -1165,7 +1203,7 @@ private fun PlayheadAwareTimelineCanvas(
     trimMode: TimelineTrimMode,
     isPlaying: Boolean,
     onScrubToFrame: (Long) -> Unit,
-    onSelectSlot: (String) -> Unit,
+    onSelectSlot: (String?) -> Unit,
     onToggleSnap: () -> Unit,
     onToggleTrimMode: () -> Unit,
     onZoomChange: (Float) -> Unit,
@@ -1234,9 +1272,10 @@ private fun AudioContextBar(
             .fillMaxWidth()
             .background(TenshiSurface)
             .border(0.5.dp, TenshiAccent.copy(alpha = 0.45f))
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         ContextActionPill(
             label = "Dividir áudio",
@@ -1277,27 +1316,30 @@ private fun ClipContextBar(
     onReplaceClip: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
+    onDismiss: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(TenshiSurface)
             .border(0.5.dp, TenshiBorder)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         ContextActionPill(
             label = if (isMuted) "Mudo" else "Som",
             textColor = if (isMuted) TenshiTextSecondary else TenshiAccent,
             borderColor = if (isMuted) TenshiBorder else TenshiAccent.copy(alpha = 0.5f),
-            modifier = Modifier.weight(0.75f),
+            modifier = Modifier.widthIn(min = 48.dp),
             onClick = onToggleMute,
         )
-        ContextActionPill("Momento", TenshiTextPrimary, TenshiBorder, Modifier.weight(0.95f), onAdjustMomentSpeed)
-        ContextActionPill("Trocar", TenshiAccent, TenshiAccent.copy(alpha = 0.45f), Modifier.weight(0.85f), onReplaceClip)
-        ContextActionPill("Duplicar", TenshiTextPrimary, TenshiBorder, Modifier.weight(0.9f), onDuplicate)
-        ContextActionPill("Excluir", TenshiClipB, TenshiClipB.copy(alpha = 0.45f), Modifier.weight(0.8f), onDelete)
+        ContextActionPill("Momento", TenshiTextPrimary, TenshiBorder, Modifier.widthIn(min = 66.dp), onAdjustMomentSpeed)
+        ContextActionPill("Trocar", TenshiAccent, TenshiAccent.copy(alpha = 0.45f), Modifier.widthIn(min = 56.dp), onReplaceClip)
+        ContextActionPill("Duplicar", TenshiTextPrimary, TenshiBorder, Modifier.widthIn(min = 60.dp), onDuplicate)
+        ContextActionPill("Excluir", TenshiClipB, TenshiClipB.copy(alpha = 0.45f), Modifier.widthIn(min = 56.dp), onDelete)
+        ContextActionPill("OK", TenshiTextSecondary, TenshiBorder, Modifier.widthIn(min = 44.dp), onDismiss)
     }
 }
 
@@ -1313,8 +1355,7 @@ private fun ContextActionPill(
         color = TenshiSurfaceElevated,
         shape = RoundedCornerShape(8.dp),
         modifier = modifier
-            .minimumInteractiveComponentSize()
-            .heightIn(min = 38.dp)
+            .height(38.dp)
             .border(1.dp, borderColor, RoundedCornerShape(8.dp))
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick),
@@ -1341,6 +1382,7 @@ private fun BoxContextBar(
     onSetWinnerA: () -> Unit,
     onSetWinnerB: () -> Unit,
     onDelete: () -> Unit,
+    onDismiss: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier
@@ -1348,17 +1390,18 @@ private fun BoxContextBar(
             .background(TenshiSurface)
             .border(0.5.dp, TenshiBorder)
             .horizontalScroll(rememberScrollState())
-            .padding(start = 8.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = 6.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        ContextActionPill("▲ A", TenshiClipA, TenshiClipA.copy(alpha = 0.5f), Modifier.widthIn(min = 48.dp), onAdjustA)
-        ContextActionPill("▼ B", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.widthIn(min = 48.dp), onAdjustB)
-        ContextActionPill("⇄", TenshiAccent, TenshiAccent.copy(alpha = 0.45f), Modifier.widthIn(min = 42.dp), onInvertSides)
-        ContextActionPill("Caixas", TenshiTextPrimary, TenshiBorder, Modifier.widthIn(min = 60.dp), onOpenBoxes)
-        ContextActionPill("★ A", TenshiClipA, TenshiClipA.copy(alpha = 0.35f), Modifier.widthIn(min = 46.dp), onSetWinnerA)
-        ContextActionPill("★ B", TenshiClipB, TenshiClipB.copy(alpha = 0.35f), Modifier.widthIn(min = 46.dp), onSetWinnerB)
-        ContextActionPill("✕", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.widthIn(min = 44.dp), onDelete)
+        ContextActionPill("▲ A", TenshiClipA, TenshiClipA.copy(alpha = 0.5f), Modifier.widthIn(min = 44.dp), onAdjustA)
+        ContextActionPill("▼ B", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.widthIn(min = 44.dp), onAdjustB)
+        ContextActionPill("⇄", TenshiAccent, TenshiAccent.copy(alpha = 0.45f), Modifier.widthIn(min = 40.dp), onInvertSides)
+        ContextActionPill("Caixas", TenshiTextPrimary, TenshiBorder, Modifier.widthIn(min = 56.dp), onOpenBoxes)
+        ContextActionPill("★ A", TenshiClipA, TenshiClipA.copy(alpha = 0.35f), Modifier.widthIn(min = 44.dp), onSetWinnerA)
+        ContextActionPill("★ B", TenshiClipB, TenshiClipB.copy(alpha = 0.35f), Modifier.widthIn(min = 44.dp), onSetWinnerB)
+        ContextActionPill("Excluir", TenshiClipB, TenshiClipB.copy(alpha = 0.5f), Modifier.widthIn(min = 52.dp), onDelete)
+        ContextActionPill("OK", TenshiTextSecondary, TenshiBorder, Modifier.widthIn(min = 44.dp), onDismiss)
     }
 }
 
@@ -1373,15 +1416,17 @@ private fun WinnerContextBar(
     onOverrideClip: () -> Unit,
     onClearOverride: () -> Unit,
     onDelete: () -> Unit,
+    onDismiss: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(TenshiSurface)
             .border(0.5.dp, TenshiBorder)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             SidePill(
@@ -1401,21 +1446,21 @@ private fun WinnerContextBar(
             label = if (isMuted) "Mudo" else "Som",
             textColor = if (isMuted) TenshiTextSecondary else TenshiAccent,
             borderColor = if (isMuted) TenshiBorder else TenshiAccent.copy(alpha = 0.5f),
-            modifier = Modifier.weight(0.75f),
+            modifier = Modifier.widthIn(min = 48.dp),
             onClick = onToggleMute,
         )
         ContextActionPill(
             label = "Momento",
             textColor = TenshiTextPrimary,
             borderColor = TenshiBorder,
-            modifier = Modifier.weight(0.95f),
+            modifier = Modifier.widthIn(min = 64.dp),
             onClick = onAdjustMomentSpeed,
         )
         ContextActionPill(
             label = "Trocar",
             textColor = TenshiAccent,
             borderColor = TenshiAccent.copy(alpha = 0.45f),
-            modifier = Modifier.weight(0.85f),
+            modifier = Modifier.widthIn(min = 56.dp),
             onClick = onOverrideClip,
         )
         if (hasOverrideClip) {
@@ -1423,16 +1468,23 @@ private fun WinnerContextBar(
                 label = "Restaurar",
                 textColor = TenshiTextPrimary,
                 borderColor = TenshiAccent.copy(alpha = 0.65f),
-                modifier = Modifier.weight(0.95f),
+                modifier = Modifier.widthIn(min = 68.dp),
                 onClick = onClearOverride,
             )
         }
         ContextActionPill(
-            label = "✕",
+            label = "Excluir",
             textColor = TenshiClipB,
             borderColor = TenshiClipB.copy(alpha = 0.5f),
-            modifier = Modifier.weight(0.5f),
+            modifier = Modifier.widthIn(min = 52.dp),
             onClick = onDelete,
+        )
+        ContextActionPill(
+            label = "OK",
+            textColor = TenshiTextSecondary,
+            borderColor = TenshiBorder,
+            modifier = Modifier.widthIn(min = 44.dp),
+            onClick = onDismiss,
         )
     }
 }

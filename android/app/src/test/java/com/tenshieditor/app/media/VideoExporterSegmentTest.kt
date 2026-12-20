@@ -48,4 +48,129 @@ class VideoExporterSegmentTest {
         assertEquals(targetUs, segments.sumOf { it.outputDurationUs })
         assertTrue(segments.all { it.startUs >= 0L && it.endUs <= clipDurUs && it.endUs > it.startUs })
     }
+
+    @Test
+    fun resolve_effective_segment_volume_uses_premultiplied_plan_value_and_clamps() {
+        // Rust build_export_plan already multiplies project.audio_volume * seg.volume.
+        assertEquals(0.25f, Media3VideoExporter.resolveEffectiveSegmentVolume(0.25f), 0.0001f)
+        assertEquals(0f, Media3VideoExporter.resolveEffectiveSegmentVolume(-0.5f), 0.0001f)
+        assertEquals(1.5f, Media3VideoExporter.resolveEffectiveSegmentVolume(2.4f), 0.0001f)
+        assertEquals(1.0f, Media3VideoExporter.resolveEffectiveSegmentVolume(Float.NaN), 0.0001f)
+    }
+
+    @Test
+    fun format_export_error_includes_code_name_and_actionable_root_cause() {
+        val securityMsg = Media3VideoExporter.formatExportError(
+            errorCodeName = "ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE",
+            rawMessage = "Asset loader error",
+            causeClassName = "java.lang.SecurityException",
+            causeMessage = "Permission Denial: opening provider",
+        )
+        assertTrue(securityMsg.contains("Permissão", ignoreCase = true) || securityMsg.contains("permissão", ignoreCase = true))
+        assertTrue(securityMsg.contains("ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE"))
+
+        val decoderMsg = Media3VideoExporter.formatExportError(
+            errorCodeName = "ERROR_CODE_DECODER_INIT_FAILED",
+            rawMessage = "Asset loader error",
+            causeClassName = "android.media.MediaCodec\$CodecException",
+            causeMessage = "No decoders available",
+        )
+        assertTrue(decoderMsg.contains("decoder", ignoreCase = true) || decoderMsg.contains("decodific", ignoreCase = true))
+        assertTrue(decoderMsg.contains("ERROR_CODE_DECODER_INIT_FAILED"))
+
+        val fileMissingMsg = Media3VideoExporter.formatExportError(
+            errorCodeName = "ERROR_CODE_IO_FILE_NOT_FOUND",
+            rawMessage = "Asset loader error",
+            causeClassName = "java.io.FileNotFoundException",
+            causeMessage = "No content provider",
+        )
+        assertTrue(fileMissingMsg.contains("encontrado", ignoreCase = true) || fileMissingMsg.contains("Reimporte", ignoreCase = true))
+    }
+
+    @Test
+    fun verify_readable_media_uris_rejects_unreadable_uri_with_clear_message() {
+        val result = Media3VideoExporter.verifyReadableMediaUris(
+            entries = listOf(
+                Media3VideoExporter.MediaUriCheckEntry(label = "Áudio base", uri = "content://audio/song.m4a"),
+                Media3VideoExporter.MediaUriCheckEntry(label = "Clipe A", uri = "content://video/clipA.mp4"),
+            ),
+            canReadUri = { uri -> uri != "content://video/clipA.mp4" },
+        )
+        assertTrue("Expected failure message for unreadable clip", result != null)
+        assertTrue(result!!.contains("Clipe A"))
+        assertTrue(result.contains("Reimporte", ignoreCase = true) || result.contains("inacess", ignoreCase = true))
+
+        val ok = Media3VideoExporter.verifyReadableMediaUris(
+            entries = listOf(Media3VideoExporter.MediaUriCheckEntry("Clipe A", "content://video/ok.mp4")),
+            canReadUri = { true },
+        )
+        assertEquals(null, ok)
+    }
+
+    @Test
+    fun compute_sequence_audio_policy_forces_audio_track_for_mixed_or_gapped_sequences() {
+        val silent = Media3VideoExporter.computeSequenceAudioPolicy(
+            hasPrimaryClipAudio = false,
+            hasAllPrimaryItemsWithAudio = false,
+            hasSecondaryClipAudio = false,
+            secondaryHasInitialGap = false,
+            hasAudioTrackItems = false,
+            audioHasGapsOrMultipleSegments = false,
+        )
+        assertEquals(false, silent.primaryForceAudioTrack)
+        assertEquals(false, silent.secondaryForceAudioTrack)
+        assertEquals(false, silent.audioForceAudioTrack)
+
+        val mixed = Media3VideoExporter.computeSequenceAudioPolicy(
+            hasPrimaryClipAudio = true,
+            hasAllPrimaryItemsWithAudio = false,
+            hasSecondaryClipAudio = true,
+            secondaryHasInitialGap = true,
+            hasAudioTrackItems = true,
+            audioHasGapsOrMultipleSegments = true,
+        )
+        assertEquals(true, mixed.primaryForceAudioTrack)
+        assertEquals(true, mixed.secondaryForceAudioTrack)
+        assertEquals(true, mixed.audioForceAudioTrack)
+    }
+
+    @Test
+    fun ramp_speed_provider_shifts_by_clip_start_and_sums_to_exact_target_duration() {
+        val clipStartUs = 2_500_000L
+        val targetDurUs = 1_000_000L
+        val ramp = com.tenshieditor.core.SpeedRamp(
+            preset = com.tenshieditor.core.SpeedRampPreset.BULLET,
+            points = SpeedRampMath.presetPoints(com.tenshieditor.core.SpeedRampPreset.BULLET),
+        )
+        val steps = SpeedRampMath.buildSteps(ramp, 1.0f, targetDurUs, stepCount = 24)
+        assertEquals(24, steps.size)
+        val provider = Media3VideoExporter.buildRampSpeedProvider(
+            ramp = ramp,
+            fallbackSpeed = 1.0f,
+            clipStartUs = clipStartUs,
+            targetDurationUs = targetDurUs,
+            stepCount = 24,
+        )
+
+        var prevChange = -1L
+        var timeUs = clipStartUs
+        var count = 0
+        while (true) {
+            val spd = provider.getSpeed(timeUs)
+            assertTrue("Speed $spd must stay in [0.25, 4.0]", spd in 0.25f..4.0f)
+            val next = provider.getNextSpeedChangeTimeUs(timeUs)
+            if (next == androidx.media3.common.C.TIME_UNSET) break
+            assertTrue("Next change $next must exceed current $timeUs", next > timeUs)
+            assertTrue("Next change $next must exceed prev $prevChange", next > prevChange)
+            assertTrue("Timestamp must be shifted by clipStartUs=$clipStartUs", next >= clipStartUs)
+            prevChange = next
+            timeUs = next
+            count++
+            assertTrue(count <= 24)
+        }
+        assertEquals(23, count)
+
+        val sumOutputUs = steps.sumOf { (it.sourceEndUs - it.sourceStartUs).toDouble() / it.speed.toDouble() }
+        assertEquals(targetDurUs.toDouble(), sumOutputUs, 2_000.0)
+    }
 }

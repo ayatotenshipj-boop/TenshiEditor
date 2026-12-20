@@ -18,7 +18,8 @@ use error::CoreError;
 use mp4_inspector::Mp4Metadata;
 use timeline::{
     AudioEditResult, AudioSegment, BoxSplitGeometry, ClipRef, CropTransform, DeviceCapabilities,
-    ExportPlan, ExportProfile, FrameRange, ProjectState, TimelineSlot,
+    ExportPlan, ExportProfile, FrameRange, ProjectState, SpeedRamp, SpeedRampPoint,
+    SpeedRampPreset, SpeedRampStep, TimelineSlot,
 };
 use updater::UpdateInfo;
 
@@ -123,6 +124,50 @@ pub fn ffi_clamp_box_crop_y(crop_y: f32) -> f32 {
 #[uniffi::export]
 pub fn ffi_compute_consumed_source_us(slot_duration_us: i64, speed: f32) -> i64 {
     timeline::compute_consumed_source_us(slot_duration_us, speed)
+}
+
+#[uniffi::export]
+pub fn ffi_speed_ramp_preset_points(preset: SpeedRampPreset) -> Vec<SpeedRampPoint> {
+    timeline::speed_ramp_preset_points(preset)
+}
+
+#[uniffi::export]
+pub fn ffi_evaluate_speed_ramp(ramp: SpeedRamp, fallback_speed: f32, norm_t: f32) -> f32 {
+    timeline::evaluate_speed_ramp(&ramp, fallback_speed, norm_t)
+}
+
+#[uniffi::export]
+pub fn ffi_compute_ramp_source_offset_us(
+    ramp: SpeedRamp,
+    fallback_speed: f32,
+    slot_duration_us: i64,
+    output_offset_us: i64,
+) -> i64 {
+    timeline::compute_ramp_source_offset_us(
+        &ramp,
+        fallback_speed,
+        slot_duration_us,
+        output_offset_us,
+    )
+}
+
+#[uniffi::export]
+pub fn ffi_compute_consumed_source_us_with_ramp(
+    slot_duration_us: i64,
+    fallback_speed: f32,
+    ramp: SpeedRamp,
+) -> i64 {
+    timeline::compute_consumed_source_us_with_ramp(slot_duration_us, fallback_speed, &ramp)
+}
+
+#[uniffi::export]
+pub fn ffi_build_speed_ramp_steps(
+    ramp: SpeedRamp,
+    fallback_speed: f32,
+    slot_duration_us: i64,
+    step_count: u32,
+) -> Vec<SpeedRampStep> {
+    timeline::build_speed_ramp_steps(&ramp, fallback_speed, slot_duration_us, step_count)
 }
 
 #[uniffi::export]

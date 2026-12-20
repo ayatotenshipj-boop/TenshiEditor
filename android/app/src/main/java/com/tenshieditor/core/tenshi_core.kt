@@ -785,6 +785,16 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -808,6 +818,8 @@ fun uniffi_tenshi_core_checksum_func_ffi_build_contiguous_slots_from_beats(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_build_export_plan(
 ): Short
+fun uniffi_tenshi_core_checksum_func_ffi_build_speed_ramp_steps(
+): Short
 fun uniffi_tenshi_core_checksum_func_ffi_clamp_box_crop_y(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_clamp_clip_speed(
@@ -822,7 +834,11 @@ fun uniffi_tenshi_core_checksum_func_ffi_compute_box_split_rects(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_compute_consumed_source_us(
 ): Short
+fun uniffi_tenshi_core_checksum_func_ffi_compute_consumed_source_us_with_ramp(
+): Short
 fun uniffi_tenshi_core_checksum_func_ffi_compute_next_beat_slot_range(
+): Short
+fun uniffi_tenshi_core_checksum_func_ffi_compute_ramp_source_offset_us(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_compute_waveform_peaks(
 ): Short
@@ -844,6 +860,8 @@ fun uniffi_tenshi_core_checksum_func_ffi_detect_beats_pcm_with_offset(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_duplicate_slot(
 ): Short
+fun uniffi_tenshi_core_checksum_func_ffi_evaluate_speed_ramp(
+): Short
 fun uniffi_tenshi_core_checksum_func_ffi_filter_onsets_by_sensitivity(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_inspect_mp4_file(
@@ -859,6 +877,8 @@ fun uniffi_tenshi_core_checksum_func_ffi_parse_sha256_checksum_file(
 fun uniffi_tenshi_core_checksum_func_ffi_serialize_project_json(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_snap_us_to_frame(
+): Short
+fun uniffi_tenshi_core_checksum_func_ffi_speed_ramp_preset_points(
 ): Short
 fun uniffi_tenshi_core_checksum_func_ffi_split_audio_segment_at_frame(
 ): Short
@@ -927,6 +947,8 @@ fun uniffi_tenshi_core_fn_func_ffi_build_contiguous_slots_from_beats(`beatFrames
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_build_export_plan(`project`: RustBuffer.ByValue,`caps`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_tenshi_core_fn_func_ffi_build_speed_ramp_steps(`ramp`: RustBuffer.ByValue,`fallbackSpeed`: Float,`slotDurationUs`: Long,`stepCount`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_clamp_box_crop_y(`cropY`: Float,uniffi_out_err: UniffiRustCallStatus, 
 ): Float
 fun uniffi_tenshi_core_fn_func_ffi_clamp_clip_speed(`speed`: Float,uniffi_out_err: UniffiRustCallStatus, 
@@ -941,8 +963,12 @@ fun uniffi_tenshi_core_fn_func_ffi_compute_box_split_rects(`canvasW`: Int,`canva
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_compute_consumed_source_us(`slotDurationUs`: Long,`speed`: Float,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
+fun uniffi_tenshi_core_fn_func_ffi_compute_consumed_source_us_with_ramp(`slotDurationUs`: Long,`fallbackSpeed`: Float,`ramp`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Long
 fun uniffi_tenshi_core_fn_func_ffi_compute_next_beat_slot_range(`beatFrames`: RustBuffer.ByValue,`currentEndFrame`: Long,`totalFrames`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_tenshi_core_fn_func_ffi_compute_ramp_source_offset_us(`ramp`: RustBuffer.ByValue,`fallbackSpeed`: Float,`slotDurationUs`: Long,`outputOffsetUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Long
 fun uniffi_tenshi_core_fn_func_ffi_compute_waveform_peaks(`monoSamples`: RustBuffer.ByValue,`bucketCount`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_compute_waveform_peaks_i16_bytes(`pcmI16Le`: RustBuffer.ByValue,`bucketCount`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -963,6 +989,8 @@ fun uniffi_tenshi_core_fn_func_ffi_detect_beats_pcm_with_offset(`monoSamples`: R
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_duplicate_slot(`project`: RustBuffer.ByValue,`slotId`: RustBuffer.ByValue,`newSlotId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_tenshi_core_fn_func_ffi_evaluate_speed_ramp(`ramp`: RustBuffer.ByValue,`fallbackSpeed`: Float,`normT`: Float,uniffi_out_err: UniffiRustCallStatus, 
+): Float
 fun uniffi_tenshi_core_fn_func_ffi_filter_onsets_by_sensitivity(`onsets`: RustBuffer.ByValue,`sensitivity`: Float,`fps`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_inspect_mp4_file(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -979,6 +1007,8 @@ fun uniffi_tenshi_core_fn_func_ffi_serialize_project_json(`project`: RustBuffer.
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_snap_us_to_frame(`timestampUs`: Long,`fps`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
+fun uniffi_tenshi_core_fn_func_ffi_speed_ramp_preset_points(`preset`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_split_audio_segment_at_frame(`segments`: RustBuffer.ByValue,`segmentId`: RustBuffer.ByValue,`splitFrame`: Long,`newSegmentId`: RustBuffer.ByValue,`fps`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_tenshi_core_fn_func_ffi_split_slot_at_frame(`project`: RustBuffer.ByValue,`slotId`: RustBuffer.ByValue,`splitFrame`: Long,`newSlotId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1131,6 +1161,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_tenshi_core_checksum_func_ffi_build_export_plan() != 60451.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_build_speed_ramp_steps() != 4107.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_clamp_box_crop_y() != 21974.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1152,7 +1185,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_consumed_source_us() != 53082.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_consumed_source_us_with_ramp() != 6536.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_next_beat_slot_range() != 41814.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_ramp_source_offset_us() != 22623.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_compute_waveform_peaks() != 54682.toShort()) {
@@ -1185,6 +1224,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_tenshi_core_checksum_func_ffi_duplicate_slot() != 57932.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_evaluate_speed_ramp() != 64662.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_filter_onsets_by_sensitivity() != 441.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1207,6 +1249,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_snap_us_to_frame() != 7382.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_tenshi_core_checksum_func_ffi_speed_ramp_preset_points() != 61104.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_tenshi_core_checksum_func_ffi_split_audio_segment_at_frame() != 12248.toShort()) {
@@ -1702,6 +1747,7 @@ data class ClipBox (
     var `clipB`: ClipRef, 
     var `clipASlipFrame`: kotlin.Long, 
     var `clipASpeed`: kotlin.Float, 
+    var `clipASpeedRamp`: SpeedRamp, 
     var `clipAScale`: kotlin.Float, 
     var `clipACropX`: kotlin.Float, 
     var `clipACropY`: kotlin.Float, 
@@ -1709,6 +1755,7 @@ data class ClipBox (
     var `clipAMuted`: kotlin.Boolean, 
     var `clipBSlipFrame`: kotlin.Long, 
     var `clipBSpeed`: kotlin.Float, 
+    var `clipBSpeedRamp`: SpeedRamp, 
     var `clipBScale`: kotlin.Float, 
     var `clipBCropX`: kotlin.Float, 
     var `clipBCropY`: kotlin.Float, 
@@ -1732,6 +1779,7 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
             FfiConverterTypeClipRef.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterFloat.read(buf),
+            FfiConverterTypeSpeedRamp.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
@@ -1739,6 +1787,7 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
             FfiConverterBoolean.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterFloat.read(buf),
+            FfiConverterTypeSpeedRamp.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
             FfiConverterFloat.read(buf),
@@ -1755,6 +1804,7 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
             FfiConverterTypeClipRef.allocationSize(value.`clipB`) +
             FfiConverterLong.allocationSize(value.`clipASlipFrame`) +
             FfiConverterFloat.allocationSize(value.`clipASpeed`) +
+            FfiConverterTypeSpeedRamp.allocationSize(value.`clipASpeedRamp`) +
             FfiConverterFloat.allocationSize(value.`clipAScale`) +
             FfiConverterFloat.allocationSize(value.`clipACropX`) +
             FfiConverterFloat.allocationSize(value.`clipACropY`) +
@@ -1762,6 +1812,7 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
             FfiConverterBoolean.allocationSize(value.`clipAMuted`) +
             FfiConverterLong.allocationSize(value.`clipBSlipFrame`) +
             FfiConverterFloat.allocationSize(value.`clipBSpeed`) +
+            FfiConverterTypeSpeedRamp.allocationSize(value.`clipBSpeedRamp`) +
             FfiConverterFloat.allocationSize(value.`clipBScale`) +
             FfiConverterFloat.allocationSize(value.`clipBCropX`) +
             FfiConverterFloat.allocationSize(value.`clipBCropY`) +
@@ -1777,6 +1828,7 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
             FfiConverterTypeClipRef.write(value.`clipB`, buf)
             FfiConverterLong.write(value.`clipASlipFrame`, buf)
             FfiConverterFloat.write(value.`clipASpeed`, buf)
+            FfiConverterTypeSpeedRamp.write(value.`clipASpeedRamp`, buf)
             FfiConverterFloat.write(value.`clipAScale`, buf)
             FfiConverterFloat.write(value.`clipACropX`, buf)
             FfiConverterFloat.write(value.`clipACropY`, buf)
@@ -1784,6 +1836,7 @@ public object FfiConverterTypeClipBox: FfiConverterRustBuffer<ClipBox> {
             FfiConverterBoolean.write(value.`clipAMuted`, buf)
             FfiConverterLong.write(value.`clipBSlipFrame`, buf)
             FfiConverterFloat.write(value.`clipBSpeed`, buf)
+            FfiConverterTypeSpeedRamp.write(value.`clipBSpeedRamp`, buf)
             FfiConverterFloat.write(value.`clipBScale`, buf)
             FfiConverterFloat.write(value.`clipBCropX`, buf)
             FfiConverterFloat.write(value.`clipBCropY`, buf)
@@ -2430,6 +2483,122 @@ public object FfiConverterTypeSavedCombo: FfiConverterRustBuffer<SavedCombo> {
 
 
 
+data class SpeedRamp (
+    var `preset`: SpeedRampPreset, 
+    var `points`: List<SpeedRampPoint>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSpeedRamp: FfiConverterRustBuffer<SpeedRamp> {
+    override fun read(buf: ByteBuffer): SpeedRamp {
+        return SpeedRamp(
+            FfiConverterTypeSpeedRampPreset.read(buf),
+            FfiConverterSequenceTypeSpeedRampPoint.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SpeedRamp) = (
+            FfiConverterTypeSpeedRampPreset.allocationSize(value.`preset`) +
+            FfiConverterSequenceTypeSpeedRampPoint.allocationSize(value.`points`)
+    )
+
+    override fun write(value: SpeedRamp, buf: ByteBuffer) {
+            FfiConverterTypeSpeedRampPreset.write(value.`preset`, buf)
+            FfiConverterSequenceTypeSpeedRampPoint.write(value.`points`, buf)
+    }
+}
+
+
+
+data class SpeedRampPoint (
+    var `position`: kotlin.Float, 
+    var `speed`: kotlin.Float, 
+    var `inInfluence`: kotlin.Float, 
+    var `outInfluence`: kotlin.Float
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSpeedRampPoint: FfiConverterRustBuffer<SpeedRampPoint> {
+    override fun read(buf: ByteBuffer): SpeedRampPoint {
+        return SpeedRampPoint(
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SpeedRampPoint) = (
+            FfiConverterFloat.allocationSize(value.`position`) +
+            FfiConverterFloat.allocationSize(value.`speed`) +
+            FfiConverterFloat.allocationSize(value.`inInfluence`) +
+            FfiConverterFloat.allocationSize(value.`outInfluence`)
+    )
+
+    override fun write(value: SpeedRampPoint, buf: ByteBuffer) {
+            FfiConverterFloat.write(value.`position`, buf)
+            FfiConverterFloat.write(value.`speed`, buf)
+            FfiConverterFloat.write(value.`inInfluence`, buf)
+            FfiConverterFloat.write(value.`outInfluence`, buf)
+    }
+}
+
+
+
+data class SpeedRampStep (
+    var `outputStartUs`: kotlin.Long, 
+    var `outputEndUs`: kotlin.Long, 
+    var `sourceStartUs`: kotlin.Long, 
+    var `sourceEndUs`: kotlin.Long, 
+    var `speed`: kotlin.Float
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSpeedRampStep: FfiConverterRustBuffer<SpeedRampStep> {
+    override fun read(buf: ByteBuffer): SpeedRampStep {
+        return SpeedRampStep(
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterFloat.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SpeedRampStep) = (
+            FfiConverterLong.allocationSize(value.`outputStartUs`) +
+            FfiConverterLong.allocationSize(value.`outputEndUs`) +
+            FfiConverterLong.allocationSize(value.`sourceStartUs`) +
+            FfiConverterLong.allocationSize(value.`sourceEndUs`) +
+            FfiConverterFloat.allocationSize(value.`speed`)
+    )
+
+    override fun write(value: SpeedRampStep, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`outputStartUs`, buf)
+            FfiConverterLong.write(value.`outputEndUs`, buf)
+            FfiConverterLong.write(value.`sourceStartUs`, buf)
+            FfiConverterLong.write(value.`sourceEndUs`, buf)
+            FfiConverterFloat.write(value.`speed`, buf)
+    }
+}
+
+
+
 data class TimelineSlot (
     var `id`: kotlin.String, 
     var `startFrame`: kotlin.Long, 
@@ -2888,6 +3057,7 @@ sealed class ExportSlotKind {
         val `clipADurationUs`: kotlin.Long, 
         val `clipASlipUs`: kotlin.Long, 
         val `clipASpeed`: kotlin.Float, 
+        val `clipASpeedRamp`: SpeedRamp, 
         val `clipAScale`: kotlin.Float, 
         val `clipACropX`: kotlin.Float, 
         val `clipACropY`: kotlin.Float, 
@@ -2897,6 +3067,7 @@ sealed class ExportSlotKind {
         val `clipBDurationUs`: kotlin.Long, 
         val `clipBSlipUs`: kotlin.Long, 
         val `clipBSpeed`: kotlin.Float, 
+        val `clipBSpeedRamp`: SpeedRamp, 
         val `clipBScale`: kotlin.Float, 
         val `clipBCropX`: kotlin.Float, 
         val `clipBCropY`: kotlin.Float, 
@@ -2911,6 +3082,7 @@ sealed class ExportSlotKind {
         val `clipDurationUs`: kotlin.Long, 
         val `slipUs`: kotlin.Long, 
         val `speed`: kotlin.Float, 
+        val `speedRamp`: SpeedRamp, 
         val `crop`: CropTransform, 
         val `volume`: kotlin.Float, 
         val `muted`: kotlin.Boolean) : ExportSlotKind() {
@@ -2922,6 +3094,7 @@ sealed class ExportSlotKind {
         val `clipDurationUs`: kotlin.Long, 
         val `slipUs`: kotlin.Long, 
         val `speed`: kotlin.Float, 
+        val `speedRamp`: SpeedRamp, 
         val `crop`: CropTransform, 
         val `volume`: kotlin.Float, 
         val `muted`: kotlin.Boolean) : ExportSlotKind() {
@@ -2944,6 +3117,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.read(buf),
                 FfiConverterLong.read(buf),
                 FfiConverterFloat.read(buf),
+                FfiConverterTypeSpeedRamp.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterFloat.read(buf),
@@ -2953,6 +3127,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.read(buf),
                 FfiConverterLong.read(buf),
                 FfiConverterFloat.read(buf),
+                FfiConverterTypeSpeedRamp.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterFloat.read(buf),
@@ -2965,6 +3140,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.read(buf),
                 FfiConverterLong.read(buf),
                 FfiConverterFloat.read(buf),
+                FfiConverterTypeSpeedRamp.read(buf),
                 FfiConverterTypeCropTransform.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterBoolean.read(buf),
@@ -2974,6 +3150,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.read(buf),
                 FfiConverterLong.read(buf),
                 FfiConverterFloat.read(buf),
+                FfiConverterTypeSpeedRamp.read(buf),
                 FfiConverterTypeCropTransform.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterBoolean.read(buf),
@@ -2991,6 +3168,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 + FfiConverterLong.allocationSize(value.`clipADurationUs`)
                 + FfiConverterLong.allocationSize(value.`clipASlipUs`)
                 + FfiConverterFloat.allocationSize(value.`clipASpeed`)
+                + FfiConverterTypeSpeedRamp.allocationSize(value.`clipASpeedRamp`)
                 + FfiConverterFloat.allocationSize(value.`clipAScale`)
                 + FfiConverterFloat.allocationSize(value.`clipACropX`)
                 + FfiConverterFloat.allocationSize(value.`clipACropY`)
@@ -3000,6 +3178,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 + FfiConverterLong.allocationSize(value.`clipBDurationUs`)
                 + FfiConverterLong.allocationSize(value.`clipBSlipUs`)
                 + FfiConverterFloat.allocationSize(value.`clipBSpeed`)
+                + FfiConverterTypeSpeedRamp.allocationSize(value.`clipBSpeedRamp`)
                 + FfiConverterFloat.allocationSize(value.`clipBScale`)
                 + FfiConverterFloat.allocationSize(value.`clipBCropX`)
                 + FfiConverterFloat.allocationSize(value.`clipBCropY`)
@@ -3016,6 +3195,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 + FfiConverterLong.allocationSize(value.`clipDurationUs`)
                 + FfiConverterLong.allocationSize(value.`slipUs`)
                 + FfiConverterFloat.allocationSize(value.`speed`)
+                + FfiConverterTypeSpeedRamp.allocationSize(value.`speedRamp`)
                 + FfiConverterTypeCropTransform.allocationSize(value.`crop`)
                 + FfiConverterFloat.allocationSize(value.`volume`)
                 + FfiConverterBoolean.allocationSize(value.`muted`)
@@ -3029,6 +3209,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 + FfiConverterLong.allocationSize(value.`clipDurationUs`)
                 + FfiConverterLong.allocationSize(value.`slipUs`)
                 + FfiConverterFloat.allocationSize(value.`speed`)
+                + FfiConverterTypeSpeedRamp.allocationSize(value.`speedRamp`)
                 + FfiConverterTypeCropTransform.allocationSize(value.`crop`)
                 + FfiConverterFloat.allocationSize(value.`volume`)
                 + FfiConverterBoolean.allocationSize(value.`muted`)
@@ -3044,6 +3225,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.write(value.`clipADurationUs`, buf)
                 FfiConverterLong.write(value.`clipASlipUs`, buf)
                 FfiConverterFloat.write(value.`clipASpeed`, buf)
+                FfiConverterTypeSpeedRamp.write(value.`clipASpeedRamp`, buf)
                 FfiConverterFloat.write(value.`clipAScale`, buf)
                 FfiConverterFloat.write(value.`clipACropX`, buf)
                 FfiConverterFloat.write(value.`clipACropY`, buf)
@@ -3053,6 +3235,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.write(value.`clipBDurationUs`, buf)
                 FfiConverterLong.write(value.`clipBSlipUs`, buf)
                 FfiConverterFloat.write(value.`clipBSpeed`, buf)
+                FfiConverterTypeSpeedRamp.write(value.`clipBSpeedRamp`, buf)
                 FfiConverterFloat.write(value.`clipBScale`, buf)
                 FfiConverterFloat.write(value.`clipBCropX`, buf)
                 FfiConverterFloat.write(value.`clipBCropY`, buf)
@@ -3067,6 +3250,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.write(value.`clipDurationUs`, buf)
                 FfiConverterLong.write(value.`slipUs`, buf)
                 FfiConverterFloat.write(value.`speed`, buf)
+                FfiConverterTypeSpeedRamp.write(value.`speedRamp`, buf)
                 FfiConverterTypeCropTransform.write(value.`crop`, buf)
                 FfiConverterFloat.write(value.`volume`, buf)
                 FfiConverterBoolean.write(value.`muted`, buf)
@@ -3078,6 +3262,7 @@ public object FfiConverterTypeExportSlotKind : FfiConverterRustBuffer<ExportSlot
                 FfiConverterLong.write(value.`clipDurationUs`, buf)
                 FfiConverterLong.write(value.`slipUs`, buf)
                 FfiConverterFloat.write(value.`speed`, buf)
+                FfiConverterTypeSpeedRamp.write(value.`speedRamp`, buf)
                 FfiConverterTypeCropTransform.write(value.`crop`, buf)
                 FfiConverterFloat.write(value.`volume`, buf)
                 FfiConverterBoolean.write(value.`muted`, buf)
@@ -3168,6 +3353,7 @@ sealed class SlotKind {
         val `overrideClip`: ClipRef?, 
         val `slipFrame`: kotlin.Long, 
         val `speed`: kotlin.Float, 
+        val `speedRamp`: SpeedRamp, 
         val `crop`: CropTransform, 
         val `inheritTiming`: kotlin.Boolean, 
         val `volume`: kotlin.Float, 
@@ -3179,6 +3365,7 @@ sealed class SlotKind {
         val `clip`: ClipRef, 
         val `slipFrame`: kotlin.Long, 
         val `speed`: kotlin.Float, 
+        val `speedRamp`: SpeedRamp, 
         val `crop`: CropTransform, 
         val `volume`: kotlin.Float, 
         val `muted`: kotlin.Boolean) : SlotKind() {
@@ -3209,6 +3396,7 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 FfiConverterOptionalTypeClipRef.read(buf),
                 FfiConverterLong.read(buf),
                 FfiConverterFloat.read(buf),
+                FfiConverterTypeSpeedRamp.read(buf),
                 FfiConverterTypeCropTransform.read(buf),
                 FfiConverterBoolean.read(buf),
                 FfiConverterFloat.read(buf),
@@ -3218,6 +3406,7 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 FfiConverterTypeClipRef.read(buf),
                 FfiConverterLong.read(buf),
                 FfiConverterFloat.read(buf),
+                FfiConverterTypeSpeedRamp.read(buf),
                 FfiConverterTypeCropTransform.read(buf),
                 FfiConverterFloat.read(buf),
                 FfiConverterBoolean.read(buf),
@@ -3247,6 +3436,7 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 + FfiConverterOptionalTypeClipRef.allocationSize(value.`overrideClip`)
                 + FfiConverterLong.allocationSize(value.`slipFrame`)
                 + FfiConverterFloat.allocationSize(value.`speed`)
+                + FfiConverterTypeSpeedRamp.allocationSize(value.`speedRamp`)
                 + FfiConverterTypeCropTransform.allocationSize(value.`crop`)
                 + FfiConverterBoolean.allocationSize(value.`inheritTiming`)
                 + FfiConverterFloat.allocationSize(value.`volume`)
@@ -3260,6 +3450,7 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 + FfiConverterTypeClipRef.allocationSize(value.`clip`)
                 + FfiConverterLong.allocationSize(value.`slipFrame`)
                 + FfiConverterFloat.allocationSize(value.`speed`)
+                + FfiConverterTypeSpeedRamp.allocationSize(value.`speedRamp`)
                 + FfiConverterTypeCropTransform.allocationSize(value.`crop`)
                 + FfiConverterFloat.allocationSize(value.`volume`)
                 + FfiConverterBoolean.allocationSize(value.`muted`)
@@ -3285,6 +3476,7 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 FfiConverterOptionalTypeClipRef.write(value.`overrideClip`, buf)
                 FfiConverterLong.write(value.`slipFrame`, buf)
                 FfiConverterFloat.write(value.`speed`, buf)
+                FfiConverterTypeSpeedRamp.write(value.`speedRamp`, buf)
                 FfiConverterTypeCropTransform.write(value.`crop`, buf)
                 FfiConverterBoolean.write(value.`inheritTiming`, buf)
                 FfiConverterFloat.write(value.`volume`, buf)
@@ -3296,12 +3488,48 @@ public object FfiConverterTypeSlotKind : FfiConverterRustBuffer<SlotKind>{
                 FfiConverterTypeClipRef.write(value.`clip`, buf)
                 FfiConverterLong.write(value.`slipFrame`, buf)
                 FfiConverterFloat.write(value.`speed`, buf)
+                FfiConverterTypeSpeedRamp.write(value.`speedRamp`, buf)
                 FfiConverterTypeCropTransform.write(value.`crop`, buf)
                 FfiConverterFloat.write(value.`volume`, buf)
                 FfiConverterBoolean.write(value.`muted`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+
+enum class SpeedRampPreset {
+    
+    NONE,
+    EASE_IN,
+    EASE_OUT,
+    BULLET,
+    JUMP_CUT,
+    MONTAGE,
+    CUSTOM;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSpeedRampPreset: FfiConverterRustBuffer<SpeedRampPreset> {
+    override fun read(buf: ByteBuffer) = try {
+        SpeedRampPreset.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: SpeedRampPreset) = 4UL
+
+    override fun write(value: SpeedRampPreset, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
     }
 }
 
@@ -3788,6 +4016,62 @@ public object FfiConverterSequenceTypeSavedCombo: FfiConverterRustBuffer<List<Sa
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeSpeedRampPoint: FfiConverterRustBuffer<List<SpeedRampPoint>> {
+    override fun read(buf: ByteBuffer): List<SpeedRampPoint> {
+        val len = buf.getInt()
+        return List<SpeedRampPoint>(len) {
+            FfiConverterTypeSpeedRampPoint.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<SpeedRampPoint>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeSpeedRampPoint.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<SpeedRampPoint>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeSpeedRampPoint.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeSpeedRampStep: FfiConverterRustBuffer<List<SpeedRampStep>> {
+    override fun read(buf: ByteBuffer): List<SpeedRampStep> {
+        val len = buf.getInt()
+        return List<SpeedRampStep>(len) {
+            FfiConverterTypeSpeedRampStep.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<SpeedRampStep>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeSpeedRampStep.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<SpeedRampStep>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeSpeedRampStep.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<TimelineSlot>> {
     override fun read(buf: ByteBuffer): List<TimelineSlot> {
         val len = buf.getInt()
@@ -3842,6 +4126,15 @@ public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<
     uniffiRustCallWithError(CoreException) { _status ->
     UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_build_export_plan(
         FfiConverterTypeProjectState.lower(`project`),FfiConverterTypeDeviceCapabilities.lower(`caps`),FfiConverterTypeExportProfile.lower(`profile`),_status)
+}
+    )
+    }
+    
+ fun `ffiBuildSpeedRampSteps`(`ramp`: SpeedRamp, `fallbackSpeed`: kotlin.Float, `slotDurationUs`: kotlin.Long, `stepCount`: kotlin.UInt): List<SpeedRampStep> {
+            return FfiConverterSequenceTypeSpeedRampStep.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_build_speed_ramp_steps(
+        FfiConverterTypeSpeedRamp.lower(`ramp`),FfiConverterFloat.lower(`fallbackSpeed`),FfiConverterLong.lower(`slotDurationUs`),FfiConverterUInt.lower(`stepCount`),_status)
 }
     )
     }
@@ -3910,11 +4203,29 @@ public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<
     )
     }
     
+ fun `ffiComputeConsumedSourceUsWithRamp`(`slotDurationUs`: kotlin.Long, `fallbackSpeed`: kotlin.Float, `ramp`: SpeedRamp): kotlin.Long {
+            return FfiConverterLong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_compute_consumed_source_us_with_ramp(
+        FfiConverterLong.lower(`slotDurationUs`),FfiConverterFloat.lower(`fallbackSpeed`),FfiConverterTypeSpeedRamp.lower(`ramp`),_status)
+}
+    )
+    }
+    
  fun `ffiComputeNextBeatSlotRange`(`beatFrames`: List<kotlin.Long>, `currentEndFrame`: kotlin.Long, `totalFrames`: kotlin.Long): FrameRange? {
             return FfiConverterOptionalTypeFrameRange.lift(
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_compute_next_beat_slot_range(
         FfiConverterSequenceLong.lower(`beatFrames`),FfiConverterLong.lower(`currentEndFrame`),FfiConverterLong.lower(`totalFrames`),_status)
+}
+    )
+    }
+    
+ fun `ffiComputeRampSourceOffsetUs`(`ramp`: SpeedRamp, `fallbackSpeed`: kotlin.Float, `slotDurationUs`: kotlin.Long, `outputOffsetUs`: kotlin.Long): kotlin.Long {
+            return FfiConverterLong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_compute_ramp_source_offset_us(
+        FfiConverterTypeSpeedRamp.lower(`ramp`),FfiConverterFloat.lower(`fallbackSpeed`),FfiConverterLong.lower(`slotDurationUs`),FfiConverterLong.lower(`outputOffsetUs`),_status)
 }
     )
     }
@@ -4017,6 +4328,15 @@ public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<
     )
     }
     
+ fun `ffiEvaluateSpeedRamp`(`ramp`: SpeedRamp, `fallbackSpeed`: kotlin.Float, `normT`: kotlin.Float): kotlin.Float {
+            return FfiConverterFloat.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_evaluate_speed_ramp(
+        FfiConverterTypeSpeedRamp.lower(`ramp`),FfiConverterFloat.lower(`fallbackSpeed`),FfiConverterFloat.lower(`normT`),_status)
+}
+    )
+    }
+    
  fun `ffiFilterOnsetsBySensitivity`(`onsets`: List<BeatOnset>, `sensitivity`: kotlin.Float, `fps`: kotlin.UInt): List<kotlin.Long> {
             return FfiConverterSequenceLong.lift(
     uniffiRustCall() { _status ->
@@ -4091,6 +4411,15 @@ public object FfiConverterSequenceTypeTimelineSlot: FfiConverterRustBuffer<List<
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_snap_us_to_frame(
         FfiConverterLong.lower(`timestampUs`),FfiConverterUInt.lower(`fps`),_status)
+}
+    )
+    }
+    
+ fun `ffiSpeedRampPresetPoints`(`preset`: SpeedRampPreset): List<SpeedRampPoint> {
+            return FfiConverterSequenceTypeSpeedRampPoint.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_tenshi_core_fn_func_ffi_speed_ramp_preset_points(
+        FfiConverterTypeSpeedRampPreset.lower(`preset`),_status)
 }
     )
     }
