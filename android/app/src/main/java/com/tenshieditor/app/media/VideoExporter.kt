@@ -18,9 +18,12 @@ import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.Clock
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultAssetLoaderFactory
 import androidx.media3.transformer.DefaultDecoderFactory
@@ -367,11 +370,20 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
             val decoderFactory = DefaultDecoderFactory.Builder(context.applicationContext)
                 .setEnableDecoderFallback(true)
                 .build()
+            val extractorsFactory = DefaultExtractorsFactory()
+                .setConstantBitrateSeekingEnabled(true)
+                .setConstantBitrateSeekingAlwaysEnabled(true)
+            val mediaSourceFactory = DefaultMediaSourceFactory(
+                context.applicationContext,
+                extractorsFactory,
+            )
+            val bitmapLoader = DataSourceBitmapLoader.Builder(context.applicationContext).build()
             val assetLoaderFactory = DefaultAssetLoaderFactory(
                 context.applicationContext,
                 decoderFactory,
                 Clock.DEFAULT,
-                null,
+                mediaSourceFactory,
+                bitmapLoader,
             )
 
             val transformerBuilder = Transformer.Builder(context.applicationContext)
@@ -679,10 +691,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                                 MediaItem.Builder()
                                     .setUri(Uri.parse(audioUri))
                                     .setClippingConfiguration(
-                                        MediaItem.ClippingConfiguration.Builder()
-                                            .setStartPositionUs(clipStart)
-                                            .setEndPositionUs(clipEnd)
-                                            .build()
+                                        buildClippingConfiguration(clipStart, clipEnd)
                                     )
                                     .build()
                             )
@@ -712,10 +721,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                         MediaItem.Builder()
                             .setUri(Uri.parse(audioUri))
                             .setClippingConfiguration(
-                                MediaItem.ClippingConfiguration.Builder()
-                                    .setStartPositionUs(0L)
-                                    .setEndPositionUs(audioDurationUs)
-                                    .build()
+                                buildClippingConfiguration(0L, audioDurationUs)
                             )
                             .build()
                     )
@@ -787,10 +793,7 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
             val mediaItem = MediaItem.Builder()
                 .setUri(Uri.parse(uri))
                 .setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionUs(seg.startUs)
-                        .setEndPositionUs(seg.endUs)
-                        .build()
+                    buildClippingConfiguration(seg.startUs, seg.endUs)
                 )
                 .build()
             val provider: SpeedProvider = if (rampActive) {
@@ -962,6 +965,23 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
 
     companion object {
 
+        internal fun buildClippingConfiguration(
+            startPositionUs: Long,
+            endPositionUs: Long,
+        ): MediaItem.ClippingConfiguration {
+            val safeStartUs = startPositionUs.coerceAtLeast(0L)
+            val safeEndUs = if (endPositionUs == C.TIME_END_OF_SOURCE) {
+                C.TIME_END_OF_SOURCE
+            } else {
+                endPositionUs.coerceAtLeast(safeStartUs + 1L)
+            }
+            return MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionUs(safeStartUs)
+                .setEndPositionUs(safeEndUs)
+                .setAllowUnseekableMedia(true)
+                .build()
+        }
+
         internal fun verifyReadableMediaUris(
             entries: List<MediaUriCheckEntry>,
             canReadUri: (String) -> Boolean,
@@ -1005,6 +1025,9 @@ class Media3VideoExporter(private val context: Context) : VideoExportRunner {
                 causeType.contains("FileNotFoundException") ||
                     code.contains("FILE_NOT_FOUND") ->
                     "Arquivo de mídia não encontrado. Reimporte o clipe ou o áudio antes de exportar."
+                causeType.contains("IllegalClippingException") ||
+                    causeDetail.contains("not seekable", ignoreCase = true) ->
+                    "Um dos arquivos de mídia não possui índice de busca compatível com o corte. Tente reimportar ou converter o arquivo."
                 code.contains("DECODER") || code.contains("DECODING") ->
                     "Falha no decodificador de vídeo/áudio do aparelho. Feche outros apps ou ative o modo de compatibilidade."
                 code.contains("ENCODER") || code.contains("ENCODING") ->

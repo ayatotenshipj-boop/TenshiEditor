@@ -173,4 +173,43 @@ class VideoExporterSegmentTest {
         val sumOutputUs = steps.sumOf { (it.sourceEndUs - it.sourceStartUs).toDouble() / it.speed.toDouble() }
         assertEquals(targetDurUs.toDouble(), sumOutputUs, 2_000.0)
     }
+
+    @Test
+    fun build_clipping_configuration_allows_unseekable_media_and_clamps_bounds() {
+        val normal = Media3VideoExporter.buildClippingConfiguration(
+            startPositionUs = 1_500_000L,
+            endPositionUs = 3_000_000L,
+        )
+        assertTrue(normal.allowUnseekableMedia)
+        assertEquals(1_500_000L, normal.startPositionUs)
+        assertEquals(3_000_000L, normal.endPositionUs)
+
+        val clamped = Media3VideoExporter.buildClippingConfiguration(
+            startPositionUs = -500L,
+            endPositionUs = 0L,
+        )
+        assertTrue(clamped.allowUnseekableMedia)
+        assertEquals(0L, clamped.startPositionUs)
+        assertEquals(1L, clamped.endPositionUs)
+
+        val openEnded = Media3VideoExporter.buildClippingConfiguration(
+            startPositionUs = 250_000L,
+            endPositionUs = androidx.media3.common.C.TIME_END_OF_SOURCE,
+        )
+        assertTrue(openEnded.allowUnseekableMedia)
+        assertEquals(250_000L, openEnded.startPositionUs)
+        assertEquals(androidx.media3.common.C.TIME_END_OF_SOURCE, openEnded.endPositionUs)
+    }
+
+    @Test
+    fun format_export_error_handles_illegal_clipping_not_seekable() {
+        val msg = Media3VideoExporter.formatExportError(
+            errorCodeName = "ERROR_CODE_IO_UNSPECIFIED",
+            rawMessage = "Asset loader error",
+            causeClassName = "androidx.media3.exoplayer.source.ClippingMediaSource\$IllegalClippingException",
+            causeMessage = "Illegal clipping: not seekable to start",
+        )
+        assertTrue(msg.contains("índice de busca", ignoreCase = true))
+        assertTrue(msg.contains("ERROR_CODE_IO_UNSPECIFIED"))
+    }
 }
